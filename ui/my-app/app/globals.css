@@ -1,0 +1,156 @@
+@import "tailwindcss";
+
+/*
+ * ============================================================
+ * AutoTrade Design System
+ * ------------------------------------------------------------
+ * Single source of truth for color, radius, shadow and motion
+ * tokens. Components should consume these via Tailwind's
+ * `@theme inline` bridge (bg-brand-500, text-profit, etc.)
+ * instead of hard-coding indigo/emerald/rose ad-hoc.
+ * ============================================================
+ */
+
+:root {
+  /* Brand — deep space indigo/violet with an electric cyan accent.
+     Chosen to feel like a serious trading terminal, not a generic SaaS. */
+  --brand-50: #f0f9ff;
+  --brand-100: #e0f2fe;
+  --brand-200: #bae6fd;
+  --brand-300: #7dd3fc;
+  --brand-400: #38bdf8;
+  --brand-500: #0ea5e9;
+  --brand-600: #0284c7;
+  --brand-700: #0369a1;
+  --brand-800: #075985;
+  --brand-900: #0c4a6e;
+
+  --accent-400: #22d3ee;
+  --accent-500: #06b6d4;
+  --accent-600: #0891b2;
+
+/* Semantic market colors — used everywhere for buy/sell, pnl, etc.
+     Keep these as the ONLY green/red tokens referenced by components. */
+  --profit-400: #86efac;
+  --profit-500: #22c55e;
+  --profit-600: #16a34a;
+  --loss-400: #f87171;
+  --loss-500: #ef4444;
+  --loss-600: #dc2626;
+  --warn-400: #fbbf24;
+  --warn-500: #f59e0b;
+
+  /* Surfaces */
+  --background: #f7f7fb;
+  --surface: #ffffff;
+  --surface-raised: #ffffff;
+  --surface-sunken: #eef0f6;
+  --foreground: #14141f;
+  --muted: #6b6b80;
+  --border-subtle: #e4e4ec;
+  --border-strong: #c8c8d8;
+
+  --radius-sm: 0.5rem;
+  --radius-md: 0.75rem;
+  --radius-lg: 1rem;
+  --radius-xl: 1.25rem;
+
+  --shadow-color: 220 30% 10%;
+  --shadow-elevated: 0 4px 24px -4px rgb(20 20 40 / 0.08), 0 1px 2px rgb(20 20 40 / 0.04);
+  --shadow-floating: 0 16px 40px -12px rgb(20 20 40 / 0.18);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #0a0a12;
+    --surface: #12121c;
+    --surface-raised: #171724;
+    --surface-sunken: #0d0d15;
+    --foreground: #f2f2f7;
+    --muted: #8f8fa3;
+    --border-subtle: #27273a;
+    --border-strong: #3a3a52;
+    --shadow-elevated: 0 4px 24px -4px rgb(0 0 0 / 0.4), 0 1px 2px rgb(0 0 0 / 0.3);
+    --shadow-floating: 0 16px 48px -12px rgb(0 0 0 / 0.6);
+  }
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-surface: var(--surface);
+  --color-surface-raised: var(--surface-raised);
+  --color-surface-sunken: var(--surface-sunken);
+  --color-muted: var(--muted);
+  --color-border-subtle: var(--border-subtle);
+  --color-border-strong: var(--border-strong);
+
+  --color-brand-50: var(--brand-50);
+  --color-brand-100: var(--brand-100);
+  --color-brand-200: var(--brand-200);
+  --color-brand-300: var(--brand-300);
+  --color-brand-400: var(--brand-400);
+  --color-brand-500: var(--brand-500);
+  --color-brand-600: var(--brand-600);
+  --color-brand-700: var(--brand-700);
+  --color-brand-800: var(--brand-800);
+  --color-brand-900: var(--brand-900);
+
+  --color-accent-400: var(--accent-400);
+  --color-accent-500: var(--accent-500);
+  --color-accent-600: var(--accent-600);
+
+  --color-profit-400: var(--profit-400);
+  --color-profit-500: var(--profit-500);
+  --color-profit-600: var(--profit-600);
+  --color-loss-400: var(--loss-400);
+  --color-loss-500: var(--loss-500);
+  --color-loss-600: var(--loss-600);
+  --color-warn-400: var(--warn-400);
+  --color-warn-500: var(--warn-500);
+
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
+}
+
+* {
+  border-color: var(--border-subtle);
+}
+
+html {
+  color-scheme: light dark;
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans), Arial, Helvetica, sans-serif;
+}
+
+/* Subtle animated ambient glow used behind hero/header areas */
+@keyframes ambient-drift {
+  0%, 100% { transform: translate(-50%, 0) scale(1); }
+  50% { transform: translate(-45%, 2%) scale(1.08); }
+}
+.ambient-glow {
+  animation: ambient-drift 14s ease-in-out infinite;
+}
+
+/* Thin, brand-tinted scrollbars for dense trading panels */
+.scroll-thin {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+.scroll-thin::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.scroll-thin::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+}
+
+/* Numeric readouts should never jitter in width */
+.tabular {
+  font-variant-numeric: tabular-nums;
+}

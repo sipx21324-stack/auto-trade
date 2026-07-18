@@ -1,0 +1,50 @@
+import { Module } from '@nestjs/common';
+import { ConfigModule } from '@nestjs/config';
+import { TypeOrmModule } from '@nestjs/typeorm';
+import { AppController } from './app.controller';
+import { AppService } from './app.service';
+import { HealthController } from './health.controller';
+import { RoleModule } from './role/role.module';
+import { UserModule } from './user/user.module';
+import { AuthModule } from './auth/auth.module';
+import { LBankModule } from './lbank/lbank.module';
+import { AccountModule } from './account/account.module';
+import { WalletModule } from './wallet/wallet.module';
+import { PositionModule } from './position/position.module';
+import { AutotradeModule } from './autotrade/autotrade.module';
+import { QuantModule } from './quant/quant.module';
+import { AiModule } from './ai/ai.module';
+import { RedisModule } from './redis/redis.module';
+
+import { ScheduleModule } from '@nestjs/schedule';
+
+@Module({
+  imports: [
+    ConfigModule.forRoot({ isGlobal: true }),
+    ScheduleModule.forRoot(),
+    RedisModule,
+    TypeOrmModule.forRoot({
+      type: 'postgres',
+      host: process.env.POSTGRES_HOST ?? 'localhost',
+      port: parseInt(process.env.POSTGRES_PORT ?? '5432', 10),
+      username: process.env.POSTGRES_USER ?? 'autotrade',
+      password: process.env.POSTGRES_PASSWORD ?? 'autotrade',
+      database: process.env.POSTGRES_DB ?? 'autotrade',
+      autoLoadEntities: true,
+      synchronize: true,
+    }),
+    RoleModule,
+    UserModule,
+    AuthModule,
+    LBankModule,
+    AccountModule,
+    WalletModule,
+    PositionModule,
+    AutotradeModule,
+    QuantModule,
+    AiModule,
+  ],
+  controllers: [AppController, HealthController],
+  providers: [AppService],
+})
+export class AppModule {}

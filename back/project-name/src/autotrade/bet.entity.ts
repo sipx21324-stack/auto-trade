@@ -1,0 +1,56 @@
+import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, Index } from 'typeorm';
+
+@Entity()
+export class Bet {
+  @PrimaryGeneratedColumn()
+  id: number;
+
+  @Index()
+  @Column()
+  userId: string;
+
+  /** The account whose balance is frozen for this bet. Null for anonymous bets. */
+  @Column({ type: 'int', nullable: true })
+  accountId: number | null;
+
+  @Column({ default: 'AUTO' })
+  betDirection: string; // 'AUTO' = bet on next signal direction
+
+  @Column({ type: 'decimal', precision: 18, scale: 2 })
+  amount: number;
+
+  /**
+   * The total amount frozen from the account: amount * leverage.
+   * On resolve, the payout or refund is calculated based on this value.
+   */
+  @Column({ type: 'decimal', precision: 18, scale: 2, nullable: true })
+  frozenAmount: number | null;
+
+  @Column({ default: 'PENDING' })
+  status: string;
+
+  /** Which resolution (candle timeframe) this bet is waiting for: '5' or '30'. */
+  @Column({ type: 'varchar', length: 5, default: '30' })
+  resolution: string;
+
+  @Column({ type: 'decimal', precision: 18, scale: 2, nullable: true })
+  entryPrice: number;
+
+  @Column({ type: 'decimal', precision: 18, scale: 2, nullable: true })
+  resultPrice: number;
+
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true })
+  pnlPercentage: number;
+
+  @Column({ type: 'int', nullable: true })
+  signalId: number | null;
+
+  @Column({ type: 'int', default: 1 })
+  leverage: number;
+
+  @Column({ nullable: true })
+  message: string;
+
+  @CreateDateColumn()
+  createdAt: Date;
+}
