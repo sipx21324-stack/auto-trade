@@ -4,6 +4,7 @@ import { LBankService } from '../lbank/lbank.service';
 import { MarketGateway } from '../lbank/market.gateway';
 import { RedisService } from '../redis/redis.service';
 import { AccountService } from '../account/account.service';
+import { AutoSubscriptionService } from './auto-subscription.service';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { AutotradeSignal } from './autotrade-signal.entity';
@@ -35,6 +36,7 @@ export class AutotradeService implements OnApplicationBootstrap {
     private readonly marketGateway: MarketGateway,
     private readonly redisService: RedisService,
     private readonly accountService: AccountService,
+    private readonly autoSubService: AutoSubscriptionService,
     @InjectRepository(AutotradeSignal)
     private readonly autotradeSignalRepository: Repository<AutotradeSignal>,
     @InjectRepository(Bet)
@@ -45,14 +47,22 @@ export class AutotradeService implements OnApplicationBootstrap {
 
   // ─── Bootstrap ────────────────────────────────────────────────────────
   async onApplicationBootstrap() {
-    this.logger.log('Bootstrap: seeding historical signals…');
+    this.logger.log('Bootstrap: ensuring baseline signals…');
     const symbol = 'btc_usdt';
 
     for (const res of RESOLUTIONS) {
       try {
-        await this.profitHistoryRepository.delete({ resolution: res.value });
-        await this.autotradeSignalRepository.delete({ resolution: res.value });
-        this.logger.log(`[${res.label}] Cleared old data.`);
+        const existing = await this.autotradeSignalRepository.count({
+          where: { resolution: res.value },
+        });
+        if (existing > 0) {
+          this.logger.log(
+            `[${res.label}] ${existing} signal(s) already in DB — skip wipe/reseed`,
+          );
+          // Catch up ACTIVE direction to live last-closed HA (missed while down)
+          await this.runAnalysis(res.value, res.label);
+          continue;
+        }
 
         const klines = await this.lbankService.getKlines(symbol, res.value, 100);
         if (klines.length < 3) {
@@ -61,10 +71,35 @@ export class AutotradeService implements OnApplicationBootstrap {
         }
 
         const haCandles = this.calculateHeikinAshi(klines);
-        const saved = await this.seedHistoricalSignals(haCandles, klines, symbol, res.value);
+        const saved = await this.seedHistoricalSignals(
+          haCandles,
+          klines,
+          symbol,
+          res.value,
+        );
         this.logger.log(`[${res.label}] Seeded ${saved} historical signals.`);
       } catch (error) {
-        this.logger.error(`[${res.label}] Bootstrap failed: ${(error as Error).message}`);
+        this.logger.error(
+          `[${res.label}] Bootstrap failed: ${(error as Error).message}`,
+        );
+      }
+    }
+
+    // Open Start-on-Auto trades for current ACTIVE signals (idempotent)
+    for (const res of RESOLUTIONS) {
+      try {
+        const active = await this.autotradeSignalRepository.find({
+          where: { resolution: res.value, status: 'ACTIVE' },
+          order: { id: 'DESC' },
+          take: 1,
+        });
+        if (active[0]) {
+          await this.openAutoSubscriptionBets(active[0]);
+        }
+      } catch (error) {
+        this.logger.warn(
+          `[${res.label}] Auto-sub join after seed failed: ${(error as Error).message}`,
+        );
       }
     }
   }
@@ -75,17 +110,82 @@ export class AutotradeService implements OnApplicationBootstrap {
     await this.runAnalysis('1', '1m');
   }
 
-  @Cron('0 */5 * * * *')
+  /**
+   * Run every minute (not only on :00/:05/…) so a freshly closed 5m candle is
+   * confirmed within ~60s. processSignal dedupes by candle timestamp.
+   */
+  @Cron(CronExpression.EVERY_MINUTE)
   async handleCron5m() {
     await this.runAnalysis('5', '5m');
   }
 
-  @Cron(CronExpression.EVERY_30_MINUTES)
+  @Cron(CronExpression.EVERY_MINUTE)
   async handleCron30m() {
     await this.runAnalysis('30', '30m');
   }
 
+  /**
+   * Active forming-candle alarms currently stored in Redis.
+   * Used so late-joining clients (sidebar / refresh) see the same alarm
+   * as a live WS listener without waiting for the next color flip.
+   */
+  async getActiveAlarms(): Promise<
+    Array<{
+      resolution: string;
+      signalType: string;
+      price: number;
+      timestamp: string;
+      candleTime: string;
+    }>
+  > {
+    const resolutions = [
+      { value: '5', periodMs: 5 * 60 * 1000 },
+      { value: '30', periodMs: 30 * 60 * 1000 },
+    ];
+    const ticker = await this.lbankService.getTicker('btc_usdt');
+    const price = parseFloat(ticker.price);
+    const now = Date.now();
+    const out: Array<{
+      resolution: string;
+      signalType: string;
+      price: number;
+      timestamp: string;
+      candleTime: string;
+    }> = [];
+
+    for (const res of resolutions) {
+      const candleTime = await this.redisService.get(`alarm:active:${res.value}`);
+      if (!candleTime) continue;
+
+      const start = new Date(candleTime).getTime();
+      // Soft window: keep until ~1 period past open (covers tip lag)
+      if (!Number.isNaN(start) && now > start + res.periodMs + 60_000) {
+        await this.redisService.del(`alarm:active:${res.value}`);
+        await this.redisService.del(`alarm:${res.value}:${candleTime}`);
+        continue;
+      }
+
+      const signalType = await this.redisService.get(
+        `alarm:${res.value}:${candleTime}`,
+      );
+      if (!signalType || (signalType !== 'BUY' && signalType !== 'SELL')) {
+        continue;
+      }
+      out.push({
+        resolution: res.value,
+        signalType,
+        price,
+        timestamp: new Date().toISOString(),
+        candleTime,
+      });
+    }
+    return out;
+  }
+
   // ─── Forming Candle Monitor (every 15s) ────────────────────────────
+  // Alarm ONLY while the forming HA candle differs in color from the last
+  // closed candle. If price flips back, or the candle rolls over without a
+  // confirmed signal, the alarm is cleared.
   @Cron('*/15 * * * * *')
   async monitorFormingCandles() {
     const symbol = 'btc_usdt';
@@ -110,35 +210,88 @@ export class AutotradeService implements OnApplicationBootstrap {
         const forming = haCandles[formingIndex];
         const lastClosed = haCandles[lastClosedIndex];
 
+        // Tip must be the live forming bar. If klines are stale, last bar is
+        // already closed — comparing two closed HA colors causes false alarms.
+        const tipTimeMs = Number(forming.time);
+        const tipAgeMs = Date.now() - tipTimeMs;
+        const periodMs = res.ttlSec * 1000;
+        if (!Number.isFinite(tipTimeMs) || tipAgeMs > periodMs) {
+          const staleActive = await this.redisService.get(
+            `alarm:active:${res.value}`,
+          );
+          if (staleActive) {
+            await this.redisService.del(`alarm:active:${res.value}`);
+            await this.redisService.del(`alarm:${res.value}:${staleActive}`);
+            this.marketGateway.emitAlarmClear({
+              resolution: res.value,
+              reason: 'stale-tip',
+            });
+          }
+          this.logger.debug(
+            `[${res.label}] skip alarm — tip stale age=${Math.round(tipAgeMs / 1000)}s`,
+          );
+          continue;
+        }
+
         const formingIsGreen = forming.close > forming.open;
         const formingIsRed = forming.close < forming.open;
         const closedIsGreen = lastClosed.close > lastClosed.open;
         const closedIsRed = lastClosed.close < lastClosed.open;
 
+        // Doji / flat body on forming → not a clear color change
+        const formingHasColor = formingIsGreen || formingIsRed;
         const colorDiffers =
-          (formingIsGreen && closedIsRed) || (formingIsRed && closedIsGreen);
+          formingHasColor &&
+          ((formingIsGreen && closedIsRed) || (formingIsRed && closedIsGreen));
 
-        if (!colorDiffers) continue;
+        const candleTime = new Date(forming.time).toISOString();
+        const alarmKey = `alarm:${res.value}:${candleTime}`;
+        const activeKey = `alarm:active:${res.value}`;
+        const activeCandle = await this.redisService.get(activeKey);
+
+        // Candle rolled over while an alarm was showing → clear it
+        // (confirmed path also clears; this covers "reverted before close").
+        if (activeCandle && activeCandle !== candleTime) {
+          await this.redisService.del(activeKey);
+          this.marketGateway.emitAlarmClear({
+            resolution: res.value,
+            reason: 'candle-rollover',
+          });
+        }
+
+        if (!colorDiffers) {
+          // Color reverted to match last closed — cancel the alarm
+          if (activeCandle === candleTime) {
+            await this.redisService.del(activeKey);
+            await this.redisService.del(alarmKey);
+            this.logger.log(
+              `[${res.label}] ALARM cleared — forming HA back to ${closedIsGreen ? 'GREEN' : 'RED'} (same as last closed)`,
+            );
+            this.marketGateway.emitAlarmClear({
+              resolution: res.value,
+              reason: 'color-reverted',
+            });
+          }
+          continue;
+        }
 
         const alarmDirection = formingIsGreen ? 'BUY' : 'SELL';
-        const candleTime = new Date(forming.time).toISOString();
 
-        // Dedup: check Redis if we already fired alarm for this candle
-        const alarmKey = `alarm:${res.value}:${candleTime}`;
-        const alreadyFired = await this.redisService.get(alarmKey);
-        if (alreadyFired) continue;
+        // Already alarming this same forming candle — keep UI state, don't spam
+        if (activeCandle === candleTime) {
+          continue;
+        }
 
-        // Mark alarm as fired in Redis (TTL = resolution duration)
-        await this.redisService.set(alarmKey, '1', res.ttlSec);
+        await this.redisService.set(alarmKey, alarmDirection, res.ttlSec);
+        await this.redisService.set(activeKey, candleTime, res.ttlSec);
 
         const ticker = await this.lbankService.getTicker(symbol);
         const currentPrice = parseFloat(ticker.price);
 
         this.logger.warn(
-          `[${res.label}] ALARM: HA color changing to ${alarmDirection} (forming candle, not yet closed) | price: $${currentPrice}`,
+          `[${res.label}] ALARM: HA color changing ${closedIsGreen ? 'GREEN' : 'RED'} → ${formingIsGreen ? 'GREEN' : 'RED'} = ${alarmDirection} (forming, not closed) | price: $${currentPrice}`,
         );
 
-        // Emit Socket.IO event
         this.marketGateway.emitAlarm({
           resolution: res.value,
           signalType: alarmDirection,
@@ -147,7 +300,6 @@ export class AutotradeService implements OnApplicationBootstrap {
           candleTime,
         });
 
-        // Send webhook
         await this.sendWebhook('alarm', {
           resolution: res.value,
           signalType: alarmDirection,
@@ -261,48 +413,118 @@ export class AutotradeService implements OnApplicationBootstrap {
     const colorChanged =
       (lastIsGreen && prevIsRed) || (lastIsRed && prevIsGreen);
 
-    if (!colorChanged) {
-      this.logger.debug(`[${label}] No color change — last: ${lastIsGreen ? 'GREEN' : 'RED'}, prev: ${prevIsGreen ? 'GREEN' : 'RED'}`);
+    if (colorChanged) {
+      const newDirection = lastIsGreen ? 'BUY' : 'SELL';
+      await this.confirmClosedColorChange(
+        haCandles,
+        rawKlines,
+        symbol,
+        resolution,
+        label,
+        lastClosedIndex,
+        newDirection,
+        prevIsGreen,
+        lastIsGreen,
+      );
       return;
     }
 
-    const newDirection = lastIsGreen ? 'BUY' : 'SELL';
+    this.logger.debug(
+      `[${label}] No adjacent color change — last: ${lastIsGreen ? 'GREEN' : 'RED'}, prev: ${prevIsGreen ? 'GREEN' : 'RED'}`,
+    );
 
+    // If ACTIVE is out of sync with last-closed HA (e.g. stale cache / missed cron),
+    // walk back to the candle that started the current color and confirm it.
+    await this.reconcileActiveWithLastClosed(
+      haCandles,
+      rawKlines,
+      symbol,
+      resolution,
+      label,
+      lastClosedIndex,
+    );
+  }
+
+  /**
+   * Confirms a trade signal on a CLOSED HA candle that flipped color vs the
+   * previous closed candle. The forming candle only triggers ALARM (monitor).
+   */
+  private async confirmClosedColorChange(
+    haCandles: HeikinAshiCandle[],
+    rawKlines: Array<{ time: number; open: number; high: number; low: number; close: number; volume: number }>,
+    symbol: string,
+    resolution: string,
+    label: string,
+    flipIndex: number,
+    newDirection: string,
+    prevIsGreen: boolean,
+    lastIsGreen: boolean,
+  ) {
+    const lastClosed = haCandles[flipIndex];
     const candleTime = new Date(lastClosed.time);
+
     const duplicateSignal = await this.autotradeSignalRepository.findOne({
       where: { resolution, timestamp: candleTime },
     });
 
-    if (duplicateSignal) {
-      this.logger.debug(`[${label}] Signal already exists for candle ${candleTime.toISOString()}, skipping.`);
+    // Already ACTIVE in this direction — nothing to do
+    const [active] = await this.autotradeSignalRepository.find({
+      where: { resolution, status: 'ACTIVE' },
+      order: { id: 'DESC' },
+      take: 1,
+    });
+    if (active?.signalType === newDirection) {
+      this.logger.debug(
+        `[${label}] ACTIVE already ${newDirection} — in sync with last closed HA`,
+      );
       return;
     }
 
-    this.logger.log(`[${label}] Color changed: ${prevIsGreen ? 'GREEN' : 'RED'} → ${lastIsGreen ? 'GREEN' : 'RED'} = ${newDirection}`);
+    if (duplicateSignal?.status === 'ACTIVE') {
+      this.logger.debug(
+        `[${label}] Signal already ACTIVE for candle ${candleTime.toISOString()}, skipping.`,
+      );
+      return;
+    }
 
-    // Close existing ACTIVE signal → flush Redis to Postgres
+    this.logger.log(
+      `[${label}] Color changed: ${prevIsGreen ? 'GREEN' : 'RED'} → ${lastIsGreen ? 'GREEN' : 'RED'} = ${newDirection}`,
+    );
+
     await this.closeActiveSignals(resolution, newDirection, label);
 
-    const rawCandle = rawKlines[lastClosedIndex];
+    const rawCandle = rawKlines[flipIndex];
     const tradeParams = this.computeTradeParams(lastClosed, newDirection, rawCandle);
 
-    const signal = this.autotradeSignalRepository.create({
-      symbol,
-      signalType: newDirection,
-      timestamp: candleTime,
-      candleData: lastClosed,
-      status: 'ACTIVE',
-      message: `HA color change: ${prevIsGreen ? 'GREEN' : 'RED'} → ${lastIsGreen ? 'GREEN' : 'RED'} (closed candle)`,
-      resolution,
-      ...tradeParams,
-    });
-
-    await this.autotradeSignalRepository.save(signal);
+    let signal = duplicateSignal;
+    if (signal) {
+      // Re-open a previously EXITED row for this candle
+      signal.status = 'ACTIVE';
+      signal.signalType = newDirection;
+      signal.message = `HA color change: ${prevIsGreen ? 'GREEN' : 'RED'} → ${lastIsGreen ? 'GREEN' : 'RED'} (closed candle)`;
+      Object.assign(signal, tradeParams);
+      signal.exitPrice = null as any;
+      signal.exitedAt = null as any;
+      signal.pnlPercentage = null as any;
+      await this.autotradeSignalRepository.save(signal);
+    } else {
+      signal = await this.autotradeSignalRepository.save(
+        this.autotradeSignalRepository.create({
+          symbol,
+          signalType: newDirection,
+          timestamp: candleTime,
+          candleData: lastClosed,
+          status: 'ACTIVE',
+          message: `HA color change: ${prevIsGreen ? 'GREEN' : 'RED'} → ${lastIsGreen ? 'GREEN' : 'RED'} (closed candle)`,
+          resolution,
+          ...tradeParams,
+        }),
+      );
+    }
     this.logger.log(
       `[${label}] NEW ${newDirection} signal #${signal.id} | Entry: ${tradeParams.entryPrice} | SL: ${tradeParams.stopLoss} | TP: ${tradeParams.takeProfit}`,
     );
 
-    // Emit signal-confirmed event
     this.marketGateway.emitSignalConfirmed({
       signalId: signal.id,
       resolution,
@@ -310,7 +532,12 @@ export class AutotradeService implements OnApplicationBootstrap {
       entryPrice: tradeParams.entryPrice,
     });
 
-    // Send webhook
+    await this.redisService.del(`alarm:active:${resolution}`);
+    this.marketGateway.emitAlarmClear({
+      resolution,
+      reason: 'signal-confirmed',
+    });
+
     await this.sendWebhook('confirmed', {
       signalId: signal.id,
       resolution,
@@ -321,19 +548,90 @@ export class AutotradeService implements OnApplicationBootstrap {
       timestamp: new Date().toISOString(),
     });
 
-    // Record initial profit point immediately (pnl = 0% at entry)
     try {
       await this.redisService.appendProfitPoint(signal.id, {
         pnl: 0,
         price: tradeParams.entryPrice,
         time: new Date().toISOString(),
       });
-      this.logger.log(`[${label}] First profit point recorded in Redis for signal #${signal.id}`);
+      this.logger.log(
+        `[${label}] First profit point recorded in Redis for signal #${signal.id}`,
+      );
     } catch (err) {
-      this.logger.warn(`[${label}] Failed to record initial profit point: ${(err as Error).message}`);
+      this.logger.warn(
+        `[${label}] Failed to record initial profit point: ${(err as Error).message}`,
+      );
     }
 
+    await this.openAutoSubscriptionBets(signal);
     await this.resolvePendingBets(signal);
+  }
+
+  /**
+   * If ACTIVE direction != last-closed HA color, find the closed candle where
+   * that color started and open the missing trade signal.
+   */
+  private async reconcileActiveWithLastClosed(
+    haCandles: HeikinAshiCandle[],
+    rawKlines: Array<{ time: number; open: number; high: number; low: number; close: number; volume: number }>,
+    symbol: string,
+    resolution: string,
+    label: string,
+    lastClosedIndex: number,
+  ) {
+    const lastClosed = haCandles[lastClosedIndex];
+    const liveDir =
+      lastClosed.close > lastClosed.open
+        ? 'BUY'
+        : lastClosed.close < lastClosed.open
+          ? 'SELL'
+          : null;
+    if (!liveDir) return;
+
+    const [active] = await this.autotradeSignalRepository.find({
+      where: { resolution, status: 'ACTIVE' },
+      order: { id: 'DESC' },
+      take: 1,
+    });
+    if (active?.signalType === liveDir) return;
+
+    // Walk back to the first closed candle of this color (the flip bar)
+    let flipIndex = lastClosedIndex;
+    for (let i = lastClosedIndex; i >= 1; i--) {
+      const curr = haCandles[i];
+      const prev = haCandles[i - 1];
+      const currDir =
+        curr.close > curr.open ? 'BUY' : curr.close < curr.open ? 'SELL' : null;
+      const prevDir =
+        prev.close > prev.open ? 'BUY' : prev.close < prev.open ? 'SELL' : null;
+      if (currDir === liveDir && prevDir && prevDir !== liveDir) {
+        flipIndex = i;
+        break;
+      }
+    }
+
+    const flip = haCandles[flipIndex];
+    const prev = haCandles[flipIndex - 1];
+    if (!prev) return;
+
+    const prevIsGreen = prev.close > prev.open;
+    const lastIsGreen = flip.close > flip.open;
+
+    this.logger.warn(
+      `[${label}] RECONCILE: ACTIVE was ${active?.signalType ?? 'none'}, live last-closed HA is ${liveDir} — confirming flip at ${new Date(flip.time).toISOString()}`,
+    );
+
+    await this.confirmClosedColorChange(
+      haCandles,
+      rawKlines,
+      symbol,
+      resolution,
+      label,
+      flipIndex,
+      liveDir,
+      prevIsGreen,
+      lastIsGreen,
+    );
   }
 
   // ─── Close Active Signals ─────────────────────────────────────────────
@@ -374,25 +672,35 @@ export class AutotradeService implements OnApplicationBootstrap {
     });
 
     for (const bet of openBets) {
-      const entryPrice = Number(bet.entryPrice);
-      const leverage = bet.leverage ?? 1;
-      const pnlPct = bet.betDirection === 'BUY'
+      await this.closeSingleBet(bet, currentPrice);
+    }
+  }
+
+  private async closeSingleBet(bet: Bet, currentPrice: number) {
+    const entryPrice = Number(bet.entryPrice);
+    const leverage = bet.leverage ?? 1;
+    const pnlPct =
+      bet.betDirection === 'BUY'
         ? ((currentPrice - entryPrice) / entryPrice) * 100 * leverage
         : ((entryPrice - currentPrice) / entryPrice) * 100 * leverage;
 
-      bet.status = pnlPct >= 0 ? 'WON' : 'LOST';
-      bet.resultPrice = currentPrice;
-      bet.pnlPercentage = parseFloat(pnlPct.toFixed(2));
-      bet.message = `CLOSED by signal exit | Entry: $${entryPrice} → Close: $${currentPrice} (${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(2)}%)`;
+    bet.status = pnlPct >= 0 ? 'WON' : 'LOST';
+    bet.resultPrice = currentPrice;
+    bet.pnlPercentage = parseFloat(pnlPct.toFixed(2));
+    bet.message = `CLOSED by signal exit | Entry: $${entryPrice} → Close: $${currentPrice} (${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(2)}%)`;
 
-      await this.betRepository.save(bet);
-      this.logger.log(`Bet #${bet.id} → ${bet.status}: ${bet.message}`);
+    await this.betRepository.save(bet);
+    this.logger.log(`Bet #${bet.id} → ${bet.status}: ${bet.message}`);
 
-      // Resolve payout: unfreeze + pay out to account
-      if (bet.accountId != null && bet.frozenAmount != null) {
-        await this.accountService.resolvePayout(bet.accountId, Number(bet.frozenAmount), pnlPct);
-        this.logger.log(`Payout resolved for bet #${bet.id}: frozen $${Number(bet.frozenAmount).toLocaleString()}, PnL ${pnlPct.toFixed(2)}%`);
-      }
+    if (bet.accountId != null && bet.frozenAmount != null) {
+      await this.accountService.resolvePayout(
+        bet.accountId,
+        Number(bet.frozenAmount),
+        pnlPct,
+      );
+      this.logger.log(
+        `Payout resolved for bet #${bet.id}: frozen $${Number(bet.frozenAmount).toLocaleString()}, PnL ${pnlPct.toFixed(2)}%`,
+      );
     }
   }
 
@@ -556,6 +864,131 @@ export class AutotradeService implements OnApplicationBootstrap {
     return drafts.length;
   }
 
+  /**
+   * Opens a trade for every ACTIVE "Start on Auto" subscription on this
+   * resolution when a signal is confirmed. Previous OPEN bets for the prior
+   * signal were already closed in closeActiveSignals.
+   */
+  private async openAutoSubscriptionBets(signal: AutotradeSignal) {
+    const subs = await this.autoSubService.findActiveByResolution(signal.resolution);
+    if (subs.length === 0) {
+      this.logger.debug(
+        `[${signal.resolution}m] No active auto-subscriptions for signal #${signal.id}`,
+      );
+      return;
+    }
+
+    this.logger.log(
+      `[${signal.resolution}m] Opening auto trades for ${subs.length} subscriber(s) on signal #${signal.id} (${signal.signalType})`,
+    );
+
+    const ticker = await this.lbankService.getTicker('btc_usdt');
+    const currentPrice = parseFloat(ticker.price);
+
+    for (const sub of subs) {
+      try {
+        // Don't double-open if the user already queued a manual PENDING bet
+        const pending = await this.betRepository.findOne({
+          where: {
+            userId: sub.userId,
+            resolution: signal.resolution,
+            status: 'PENDING',
+          },
+        });
+        if (pending) {
+          this.logger.log(
+            `Auto-sub #${sub.id}: skip — user ${sub.userId} already has PENDING bet #${pending.id}`,
+          );
+          continue;
+        }
+
+        // Already on this signal — skip. Otherwise close any leftover OPEN bet.
+        const existingOpen = await this.betRepository.findOne({
+          where: {
+            userId: sub.userId,
+            resolution: signal.resolution,
+            status: 'OPEN',
+          },
+        });
+        if (existingOpen) {
+          if (existingOpen.signalId === signal.id) {
+            this.logger.log(
+              `Auto-sub #${sub.id}: already OPEN on signal #${signal.id} (bet #${existingOpen.id})`,
+            );
+            continue;
+          }
+          await this.closeSingleBet(existingOpen, currentPrice);
+        }
+
+        const amount = Number(sub.amount);
+        const leverage = sub.leverage ?? 1;
+        const frozenAmount = amount * leverage;
+
+        const frozen = await this.accountService.freezeBalance(
+          sub.accountId,
+          frozenAmount,
+        );
+        if (!frozen) {
+          this.logger.warn(
+            `Auto-sub #${sub.id}: insufficient balance for user ${sub.userId} account #${sub.accountId} (need $${frozenAmount})`,
+          );
+          continue;
+        }
+
+        const orderResult = await this.lbankService.placeMarketOrder(
+          'btc_usdt',
+          signal.signalType === 'BUY' ? 'buy' : 'sell',
+          amount / currentPrice,
+        );
+
+        const bet = this.betRepository.create({
+          userId: sub.userId,
+          accountId: sub.accountId,
+          betDirection: signal.signalType,
+          amount,
+          frozenAmount,
+          entryPrice: currentPrice,
+          status: 'OPEN',
+          signalId: signal.id,
+          leverage,
+          resolution: signal.resolution,
+          message: orderResult
+            ? `AUTO OPEN | Signal: ${signal.signalType} ${signal.resolution}m | LBank orderId: ${orderResult.orderId} | Entry: $${currentPrice}`
+            : `AUTO OPEN (simulated) | Signal: ${signal.signalType} ${signal.resolution}m | Entry: $${currentPrice}`,
+        });
+        const saved = await this.betRepository.save(bet);
+
+        this.logger.log(
+          `Auto-sub #${sub.id} → Bet #${saved.id} OPEN | ${sub.userId} | ${signal.signalType} ${signal.resolution}m | $${amount} x${leverage} @ $${currentPrice}`,
+        );
+
+        this.marketGateway.emitBetOpened({
+          betId: saved.id,
+          userId: sub.userId,
+          resolution: signal.resolution,
+          signalType: signal.signalType,
+          entryPrice: currentPrice,
+        });
+
+        await this.sendWebhook('bet-opened', {
+          betId: saved.id,
+          userId: sub.userId,
+          resolution: signal.resolution,
+          signalType: signal.signalType,
+          entryPrice: currentPrice,
+          amount,
+          leverage,
+          auto: true,
+          simulated: !orderResult,
+        });
+      } catch (err) {
+        this.logger.error(
+          `Auto-sub #${sub.id} failed for ${sub.userId}: ${(err as Error).message}`,
+        );
+      }
+    }
+  }
+
   // ─── Resolve Pending Bets ─────────────────────────────────────────────
   private async resolvePendingBets(signal: AutotradeSignal) {
     // Only pick PENDING bets whose resolution matches this signal's resolution.
@@ -619,6 +1052,90 @@ export class AutotradeService implements OnApplicationBootstrap {
     }
 
     this.logger.log(`[${signal.resolution}] Resolved ${pendingBets.length} bet(s) for signal #${signal.id}`);
+  }
+
+  /**
+   * If the user just enabled Start-on-Auto and there is already an ACTIVE
+   * signal for that resolution, open a trade immediately (don't wait for the
+   * next color change).
+   */
+  async joinActiveSignalForSubscription(
+    userId: string,
+    accountId: number,
+    resolution: string,
+    amount: number,
+    leverage: number,
+  ): Promise<Bet | null> {
+    const signals = await this.autotradeSignalRepository.find({
+      where: { resolution, status: 'ACTIVE' },
+      order: { id: 'DESC' },
+      take: 1,
+    });
+    const signal = signals[0];
+    if (!signal) return null;
+
+    const ticker = await this.lbankService.getTicker('btc_usdt');
+    const currentPrice = parseFloat(ticker.price);
+
+    const existingOpen = await this.betRepository.findOne({
+      where: { userId, resolution, status: 'OPEN' },
+    });
+    if (existingOpen) {
+      if (existingOpen.signalId === signal.id) {
+        this.logger.log(
+          `joinActive: user ${userId} already has OPEN bet #${existingOpen.id} on ${resolution}m`,
+        );
+        return existingOpen;
+      }
+      await this.closeSingleBet(existingOpen, currentPrice);
+    }
+
+    const frozenAmount = amount * leverage;
+
+    const frozen = await this.accountService.freezeBalance(accountId, frozenAmount);
+    if (!frozen) {
+      this.logger.warn(
+        `joinActive: insufficient balance user=${userId} account=#${accountId} need=$${frozenAmount}`,
+      );
+      return null;
+    }
+
+    const orderResult = await this.lbankService.placeMarketOrder(
+      'btc_usdt',
+      signal.signalType === 'BUY' ? 'buy' : 'sell',
+      amount / currentPrice,
+    );
+
+    const bet = this.betRepository.create({
+      userId,
+      accountId,
+      betDirection: signal.signalType,
+      amount,
+      frozenAmount,
+      entryPrice: currentPrice,
+      status: 'OPEN',
+      signalId: signal.id,
+      leverage,
+      resolution,
+      message: orderResult
+        ? `AUTO JOIN | Signal #${signal.id} ${signal.signalType} ${resolution}m | LBank: ${orderResult.orderId} | Entry: $${currentPrice}`
+        : `AUTO JOIN (simulated) | Signal #${signal.id} ${signal.signalType} ${resolution}m | Entry: $${currentPrice}`,
+    });
+    const saved = await this.betRepository.save(bet);
+
+    this.logger.log(
+      `joinActive → Bet #${saved.id} OPEN | ${userId} | ${signal.signalType} ${resolution}m | $${amount} x${leverage}`,
+    );
+
+    this.marketGateway.emitBetOpened({
+      betId: saved.id,
+      userId,
+      resolution,
+      signalType: signal.signalType,
+      entryPrice: currentPrice,
+    });
+
+    return saved;
   }
 
   // ─── Live Profit Recording → REDIS ────────────────────────────────────

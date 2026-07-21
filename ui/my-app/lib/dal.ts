@@ -240,3 +240,33 @@ export async function getRealAccountsWithWallet(): Promise<
     return [];
   }
 }
+
+export type AutoSubscriptionView = {
+  id: number;
+  userId: string;
+  accountId: number;
+  resolution: string;
+  amount: number;
+  leverage: number;
+  status: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+/** All "Start on Auto" subscriptions (admin-only). */
+export async function getAdminAutoSubscriptions(): Promise<AutoSubscriptionView[]> {
+  const token = await getAdminToken();
+  if (!token) throw new Error("unauthenticated");
+  const res = await fetch(`${BACKEND_URL}/auto-subscriptions`, {
+    headers: { Authorization: `Bearer ${token}` },
+    cache: "no-store",
+    signal: AbortSignal.timeout(5000),
+  });
+  if (res.status === 401 || res.status === 403) {
+    throw new Error("Access denied");
+  }
+  if (!res.ok) {
+    throw new Error("Failed to fetch auto subscriptions.");
+  }
+  return (await res.json()) as AutoSubscriptionView[];
+}

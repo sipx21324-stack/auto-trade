@@ -89,8 +89,8 @@ export default function BetPanel({
 
   /**
    * Toggles "Start on Auto" for the currently selected timeframe using the
-   * amount + leverage. Calls the auto-subscription endpoint so the backend
-   * can open a trade on every matching signal (engine coded later).
+   * amount + leverage. Backend opens a trade on the current active signal
+   * (if any) and on every confirmed signal after that.
    */
   const handleStartAuto = async () => {
     if (!account) {

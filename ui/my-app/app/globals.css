@@ -1,5 +1,58 @@
 @import "tailwindcss";
 
+/* ============================================================
+ * Kalameh — Persian/Arabic web font
+ * ============================================================ */
+@font-face {
+  font-family: "Kalameh";
+  src: url("/fonts/kalame/KalamehWeb-Light.woff2") format("woff2"),
+       url("/fonts/kalame/KalamehWeb-Light.woff") format("woff"),
+       url("/fonts/kalame/KalamehWeb-Light.ttf") format("truetype");
+  font-weight: 300;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Kalameh";
+  src: url("/fonts/kalame/KalamehWeb-Regular.woff2") format("woff2"),
+       url("/fonts/kalame/KalamehWeb-Regular.woff") format("woff"),
+       url("/fonts/kalame/KalamehWeb-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Kalameh";
+  src: url("/fonts/kalame/KalamehWeb-Medium.woff2") format("woff2"),
+       url("/fonts/kalame/KalamehWeb-Medium.woff") format("woff"),
+       url("/fonts/kalame/KalamehWeb-Medium.ttf") format("truetype");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Kalameh";
+  src: url("/fonts/kalame/KalamehWeb-SemiBold.woff2") format("woff2"),
+       url("/fonts/kalame/KalamehWeb-SemiBold.woff") format("woff"),
+       url("/fonts/kalame/KalamehWeb-SemiBold.ttf") format("truetype");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Kalameh";
+  src: url("/fonts/kalame/KalamehWeb-Bold.woff2") format("woff2"),
+       url("/fonts/kalame/KalamehWeb-Bold.woff") format("woff"),
+       url("/fonts/kalame/KalamehWeb-Bold.ttf") format("truetype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
 /*
  * ============================================================
  * AutoTrade Design System
@@ -124,7 +177,15 @@ html {
 body {
   background: var(--background);
   color: var(--foreground);
-  font-family: var(--font-sans), Arial, Helvetica, sans-serif;
+  font-family: var(--font-sans), "Kalameh", Arial, Helvetica, sans-serif;
+}
+
+[dir="rtl"],
+[dir="rtl"] input,
+[dir="rtl"] button,
+[dir="rtl"] textarea,
+[dir="rtl"] select {
+  font-family: "Kalameh", var(--font-sans), Arial, Helvetica, sans-serif;
 }
 
 /* Subtle animated ambient glow used behind hero/header areas */

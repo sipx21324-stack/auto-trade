@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useRef, useState, useCallback } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 import { io, type Socket } from "socket.io-client";
+import { api } from "./api-client";
 
 const WS_BASE = process.env.NEXT_PUBLIC_WS_URL ?? "http://localhost:5000";
 
@@ -28,70 +29,169 @@ export interface BetOpened {
   entryPrice: number;
 }
 
+type Store = {
+  alarms: SignalAlarm[];
+  confirmedSignals: SignalConfirmed[];
+  betOpeneds: BetOpened[];
+};
+
+const listeners = new Set<() => void>();
+let store: Store = {
+  alarms: [],
+  confirmedSignals: [],
+  betOpeneds: [],
+};
+let socket: Socket | null = null;
+let started = false;
+
+function emit() {
+  listeners.forEach((l) => l());
+}
+
+function setStore(patch: Partial<Store> | ((prev: Store) => Store)) {
+  store = typeof patch === "function" ? patch(store) : { ...store, ...patch };
+  emit();
+}
+
+function upsertAlarm(data: SignalAlarm) {
+  setStore((prev) => {
+    const filtered = prev.alarms.filter((a) => a.resolution !== data.resolution);
+    return { ...prev, alarms: [...filtered, data] };
+  });
+}
+
+function removeAlarm(resolution: string) {
+  setStore((prev) => ({
+    ...prev,
+    alarms: prev.alarms.filter((a) => a.resolution !== resolution),
+  }));
+}
+
 /**
- * Listens for real-time trade events from the backend via Socket.IO.
- * - signal-alarm: forming candle HA color changed (not yet closed)
- * - signal-confirmed: candle closed with confirmed color change
- * - bet-opened: a pending bet was opened
+ * Remaining ms until forming candle close.
+ * Returns 0 when at/past close — do NOT use this to hide alarms;
+ * backend clear / hydrate empty is the source of truth.
+ */
+export function alarmRemainingMs(alarm: SignalAlarm): number {
+  const resolutionMin = parseInt(alarm.resolution, 10) || 30;
+  const totalMs = resolutionMin * 60 * 1000;
+  const candleStart = new Date(alarm.candleTime).getTime();
+  if (Number.isNaN(candleStart)) return 0;
+  return Math.max(0, totalMs - (Date.now() - candleStart));
+}
+
+async function hydrateAlarms() {
+  try {
+    const res = await api.get<SignalAlarm[]>("/autotrade-signals/alarms");
+    const fromServer = Array.isArray(res.data) ? res.data : [];
+    // Trust backend Redis presence — do not client-expire by candle clock
+    // (clock skew / tip lag otherwise hides a still-active alarm).
+    setStore((prev) => ({ ...prev, alarms: fromServer }));
+  } catch (err) {
+    console.warn("[SignalEvents] hydrate alarms failed:", err);
+  }
+}
+
+function ensureSocket() {
+  if (started) return;
+  started = true;
+
+  socket = io(WS_BASE, {
+    path: "/market-ws",
+    transports: ["polling", "websocket"],
+  });
+
+  socket.on("connect", () => {
+    console.log("[SignalEvents] connected", socket?.id);
+    hydrateAlarms();
+  });
+
+  socket.on("connect_error", (err) => {
+    console.warn("[SignalEvents] connect_error:", err.message);
+  });
+
+  socket.on("signal-alarm", (data: SignalAlarm) => {
+    console.log("[SignalEvents] ALARM:", data);
+    upsertAlarm(data);
+  });
+
+  socket.on(
+    "signal-alarm-clear",
+    (data: { resolution: string; reason?: string }) => {
+      console.log("[SignalEvents] ALARM CLEAR:", data);
+      removeAlarm(data.resolution);
+    },
+  );
+
+  socket.on("signal-confirmed", (data: SignalConfirmed) => {
+    console.log("[SignalEvents] CONFIRMED:", data);
+    setStore((prev) => ({
+      ...prev,
+      confirmedSignals: [...prev.confirmedSignals, data],
+      alarms: prev.alarms.filter((a) => a.resolution !== data.resolution),
+    }));
+  });
+
+  socket.on("bet-opened", (data: BetOpened) => {
+    console.log("[SignalEvents] BET OPENED:", data);
+    setStore((prev) => ({
+      ...prev,
+      betOpeneds: [...prev.betOpeneds, data],
+    }));
+  });
+
+  // Re-sync with Redis every 10s so late join / missed WS still shows alarms
+  setInterval(() => {
+    hydrateAlarms();
+  }, 10_000);
+
+  hydrateAlarms();
+}
+
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  ensureSocket();
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+function getSnapshot(): Store {
+  return store;
+}
+
+/**
+ * Shared real-time trade events (single Socket.IO connection).
+ * Active alarms hydrate from REST (`/autotrade-signals/alarms`) so the
+ * sidebar shows the same Redis-backed alarm as the autotrade cards.
  */
 export function useSignalEvents() {
-  const [alarms, setAlarms] = useState<SignalAlarm[]>([]);
-  const [confirmedSignals, setConfirmedSignals] = useState<SignalConfirmed[]>([]);
-  const [betOpeneds, setBetOpeneds] = useState<BetOpened[]>([]);
-  const socketRef = useRef<Socket | null>(null);
+  const state = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 
-  // Clear a specific alarm by resolution
   const clearAlarm = useCallback((resolution: string) => {
-    setAlarms((prev) => prev.filter((a) => a.resolution !== resolution));
+    removeAlarm(resolution);
   }, []);
 
-  // Clear confirmed signal after consuming
   const clearConfirmed = useCallback((signalId: number) => {
-    setConfirmedSignals((prev) => prev.filter((s) => s.signalId !== signalId));
+    setStore((prev) => ({
+      ...prev,
+      confirmedSignals: prev.confirmedSignals.filter(
+        (s) => s.signalId !== signalId,
+      ),
+    }));
   }, []);
 
-  // Clear bet opened after consuming
   const clearBetOpened = useCallback((betId: number) => {
-    setBetOpeneds((prev) => prev.filter((b) => b.betId !== betId));
-  }, []);
-
-  useEffect(() => {
-    const socket = io(WS_BASE, {
-      path: "/market-ws",
-      transports: ["polling", "websocket"],
-    });
-    socketRef.current = socket;
-
-    socket.on("signal-alarm", (data: SignalAlarm) => {
-      console.log("[SignalEvents] ALARM:", data);
-      setAlarms((prev) => {
-        // Replace existing alarm for same resolution
-        const filtered = prev.filter((a) => a.resolution !== data.resolution);
-        return [...filtered, data];
-      });
-    });
-
-    socket.on("signal-confirmed", (data: SignalConfirmed) => {
-      console.log("[SignalEvents] CONFIRMED:", data);
-      setConfirmedSignals((prev) => [...prev, data]);
-      // Auto-clear alarm for this resolution
-      setAlarms((prev) => prev.filter((a) => a.resolution !== data.resolution));
-    });
-
-    socket.on("bet-opened", (data: BetOpened) => {
-      console.log("[SignalEvents] BET OPENED:", data);
-      setBetOpeneds((prev) => [...prev, data]);
-    });
-
-    return () => {
-      socket.disconnect();
-    };
+    setStore((prev) => ({
+      ...prev,
+      betOpeneds: prev.betOpeneds.filter((b) => b.betId !== betId),
+    }));
   }, []);
 
   return {
-    alarms,
-    confirmedSignals,
-    betOpeneds,
+    alarms: state.alarms,
+    confirmedSignals: state.confirmedSignals,
+    betOpeneds: state.betOpeneds,
     clearAlarm,
     clearConfirmed,
     clearBetOpened,

@@ -1,16 +1,21 @@
 import { Module } from '@nestjs/common';
 import { JwtModule } from '@nestjs/jwt';
 import { PassportModule } from '@nestjs/passport';
+import { TypeOrmModule } from '@nestjs/typeorm';
 import { UserModule } from '../user/user.module';
 import { RoleModule } from '../role/role.module';
+import { User } from '../user/user.entity';
+import { Role } from '../role/role.entity';
 import { AuthService } from './auth.service';
 import { AuthController } from './auth.controller';
 import { JwtStrategy } from './guards/jwt.strategy';
+import { SeedService } from './seed.service';
 
 @Module({
   imports: [
     UserModule,
     RoleModule,
+    TypeOrmModule.forFeature([User, Role]),
     PassportModule,
     JwtModule.register({
       global: true,
@@ -19,7 +24,7 @@ import { JwtStrategy } from './guards/jwt.strategy';
     }),
   ],
   controllers: [AuthController],
-  providers: [AuthService, JwtStrategy],
+  providers: [AuthService, JwtStrategy, SeedService],
   exports: [AuthService],
 })
 export class AuthModule {}

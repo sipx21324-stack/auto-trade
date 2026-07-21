@@ -11,6 +11,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import { AutoSubscriptionService } from './auto-subscription.service';
+import { AutotradeService } from './autotrade.service';
 import { AccountService } from '../account/account.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
@@ -22,6 +23,7 @@ export class AutoSubscriptionController {
 
   constructor(
     private readonly subService: AutoSubscriptionService,
+    private readonly autotradeService: AutotradeService,
     private readonly accountService: AccountService,
   ) {}
 
@@ -41,13 +43,36 @@ export class AutoSubscriptionController {
     const account = await this.accountService.findOne(body.accountId, user);
     this.logger.log(`[AUTO-SUB] Account found: account.id=${account.id} | account.userId=${account.userId} (${typeof account.userId}) | user.id=${user.id} (${typeof user.id})`);
 
-    return this.subService.setAuto(
+    const leverage = body.leverage ?? 1;
+    const sub = await this.subService.setAuto(
       `u:${user.id}`,
       account.id,
       body.resolution,
       body.amount,
-      body.leverage ?? 1,
+      leverage,
     );
+
+    // If a signal is already ACTIVE on this TF, open the trade now.
+    try {
+      const bet = await this.autotradeService.joinActiveSignalForSubscription(
+        `u:${user.id}`,
+        account.id,
+        body.resolution,
+        body.amount,
+        leverage,
+      );
+      if (bet) {
+        this.logger.log(
+          `[AUTO-SUB] Joined active signal via bet #${bet.id} for user u:${user.id}`,
+        );
+      }
+    } catch (err) {
+      this.logger.warn(
+        `[AUTO-SUB] Could not join active signal: ${(err as Error).message}`,
+      );
+    }
+
+    return sub;
   }
 
   @Delete(':resolution')

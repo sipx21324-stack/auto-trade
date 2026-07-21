@@ -8,6 +8,7 @@ interface OtpInputProps {
   onChange: (value: string) => void;
   disabled?: boolean;
   autoFocus?: boolean;
+  dir?: "ltr" | "rtl";
 }
 
 /** Minimal 6-box one-time-code input with auto-advance and paste support. */
@@ -17,6 +18,7 @@ export default function OtpInput({
   onChange,
   disabled = false,
   autoFocus = false,
+  dir,
 }: OtpInputProps) {
   const refs = useRef<Array<HTMLInputElement | null>>([]);
 
@@ -63,7 +65,7 @@ export default function OtpInput({
   }
 
   return (
-    <div className="flex gap-2" onPaste={handlePaste}>
+    <div className="flex gap-2" dir={dir} onPaste={handlePaste}>
       {Array.from({ length }).map((_, i) => (
         <input
           key={i}

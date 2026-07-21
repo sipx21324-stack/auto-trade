@@ -29,6 +29,9 @@ export class LBankService implements OnModuleDestroy {
   private ws: WebSocket | null = null;
   private reconnectTimer: NodeJS.Timeout | null = null;
   private pingTimer: NodeJS.Timeout | null = null;
+  private healthTimer: NodeJS.Timeout | null = null;
+  private connectStartedAt = 0;
+  private wsUrlIndex = 0;
   private subscribers = new Set<(msg: TickMessage) => void>();
   private subscribedPairs = new Set<string>();
   // Last price seen from the live WS feed, used as a fallback when the
@@ -69,24 +72,13 @@ export class LBankService implements OnModuleDestroy {
     let lastErr: unknown = null;
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        const url = `${LBankConfig.restBaseUrl}/v2/ticker/24hr.do?symbol=${symbol}`;
-        const res = await axios.get(url, { timeout: 5000 });
-        const data = res.data as Array<{
-          symbol: string;
-          ticker: {
-            low: string;
-            high: string;
-            change: string;
-            vol: string;
-            turnover: string;
-            latest: string;
-          };
-          timestamp: number;
-        }>;
-        const row = data[0];
+        const row = await this.fetchRestTickerRow(symbol);
         if (!row) throw new Error(`No ticker for ${symbol}`);
         const price = Number(row.ticker.latest);
-        if (Number.isFinite(price)) { this.lastPrice.set(symbol, price); this.lastPriceTime.set(symbol, Date.now()); }
+        if (Number.isFinite(price)) {
+          this.lastPrice.set(symbol, price);
+          this.lastPriceTime.set(symbol, Date.now());
+        }
         this.logger.log(`LBank REST ticker for ${symbol}: ${price}`);
         return {
           symbol: row.symbol,
@@ -134,7 +126,9 @@ export class LBankService implements OnModuleDestroy {
     }
 
     // Absolute last resort: return a dummy price so the API never 500s.
-    this.logger.error(`All ticker methods failed for ${symbol}, returning stale price`);
+    this.logger.error(
+      `All ticker methods failed for ${symbol}, returning stale price${lastErr ? `: ${lastErr instanceof Error ? lastErr.message : lastErr}` : ''}`,
+    );
     const fallbackPrice = wsPrice ?? 0;
     return {
       symbol,
@@ -148,20 +142,43 @@ export class LBankService implements OnModuleDestroy {
     };
   }
 
+  /**
+   * LBank wraps the ticker array in `{ data: [...] }`. Older responses were a
+   * bare array — accept both so parsing never silently returns undefined.
+   */
+  private async fetchRestTickerRow(symbol: string): Promise<{
+    symbol: string;
+    ticker: {
+      low: string;
+      high: string;
+      change: string;
+      vol: string;
+      turnover: string;
+      latest: string;
+    };
+    timestamp: number;
+  } | null> {
+    const url = `${LBankConfig.restBaseUrl}/v2/ticker/24hr.do?symbol=${symbol}`;
+    const res = await axios.get(url, { timeout: 5000 });
+    const body = res.data as
+      | { data?: Array<any> }
+      | Array<any>
+      | null
+      | undefined;
+    const rows = Array.isArray(body) ? body : body?.data;
+    return rows?.[0] ?? null;
+  }
+
   /** Background refresh — updates REST ticker data without blocking the caller. */
   private async refreshTickerAsync(symbol: string): Promise<void> {
     try {
-      const url = `${LBankConfig.restBaseUrl}/v2/ticker/24hr.do?symbol=${symbol}`;
-      const res = await axios.get(url, { timeout: 5000 });
-      const data = res.data as Array<{
-        symbol: string;
-        ticker: { low: string; high: string; change: string; vol: string; turnover: string; latest: string };
-        timestamp: number;
-      }>;
-      const row = data[0];
+      const row = await this.fetchRestTickerRow(symbol);
       if (row) {
         const price = Number(row.ticker.latest);
-        if (Number.isFinite(price)) { this.lastPrice.set(symbol, price); this.lastPriceTime.set(symbol, Date.now()); }
+        if (Number.isFinite(price)) {
+          this.lastPrice.set(symbol, price);
+          this.lastPriceTime.set(symbol, Date.now());
+        }
       }
     } catch {
       // Silent — we already returned a valid price from WS.
@@ -209,8 +226,8 @@ export class LBankService implements OnModuleDestroy {
   }
 
   /** REST: fetch historical OHLCV candles (TradingView bar format).
-   *  Reads from the database cache first; back-fills any missing window from
-   *  LBank and persists the result so subsequent requests are instant. */
+   *  Uses DB cache for history, but ALWAYS refreshes the tip from LBank so
+   *  the forming + last-closed bars stay live (critical for HA signals). */
   async getKlines(
     symbol = 'btc_usdt',
     resolution = '60',
@@ -220,13 +237,10 @@ export class LBankService implements OnModuleDestroy {
     const interval = this.toLBankType(resolution);
     const now = Math.floor(Date.now() / 1000);
     const end = Math.floor(to ?? now);
-    // LBank treats `time` as the START of the window and returns `size`
-    // candles *after* it. To cover the [from, to] range we request from
-    // `from` (= end - size*barSeconds); the DB/frontend then trims to `to`.
     const barSec = this.secondsPerResolution(resolution);
     const from = end - size * barSec;
 
-    // 1) Try the DB cache for the requested window.
+    // 1) Read whatever we already have in cache for this window.
     const cached = await this.candleRepo
       .createQueryBuilder('c')
       .where('c.symbol = :symbol AND c.interval = :interval', { symbol, interval })
@@ -234,20 +248,61 @@ export class LBankService implements OnModuleDestroy {
       .orderBy('c.time', 'ASC')
       .getMany();
 
-    // Trust the cache only when it already covers (almost) the whole window.
-    // Otherwise back-fill from LBank so a half-populated cache doesn't stick.
-    const needFromLBank = cached.length < Math.max(1, Math.floor(size * 0.9));
-    if (!needFromLBank) {
-      this.logger.log(`klines cache hit ${symbol}/${interval}: ${cached.length} bars`);
-      return cached.map((c) => this.toBar(c));
+    const newestCachedSec = cached.length
+      ? Number(cached[cached.length - 1].time)
+      : 0;
+    // Current bar open (seconds). If cache tip is older than this, we're stale.
+    const currentBarOpen = Math.floor(end / barSec) * barSec;
+    const tipStale = newestCachedSec < currentBarOpen;
+    const thinCache = cached.length < Math.max(1, Math.floor(size * 0.9));
+
+    // Always refresh from LBank when cache is thin OR tip is behind the live bar.
+    // Forming-candle OHLC also changes continuously — upsert overwrites it.
+    if (thinCache || tipStale || cached.length === 0) {
+      this.logger.log(
+        `klines fetch ${symbol}/${interval} from LBank (thin=${thinCache} tipStale=${tipStale})`,
+      );
+      try {
+        await this.fetchAndUpsertKlines(symbol, interval, size, from);
+      } catch (err) {
+        if (cached.length) {
+          this.logger.warn(
+            `klines fetch failed, serving stale cache: ${err instanceof Error ? err.message : err}`,
+          );
+          return cached.map((c) => this.toBar(c));
+        }
+        throw err;
+      }
+    } else {
+      // Cache looks complete — still refresh the last few bars so forming OHLC
+      // and the just-closed bar aren't frozen at first-seen values (orIgnore bug).
+      const tipFrom = currentBarOpen - barSec * 5;
+      try {
+        await this.fetchAndUpsertKlines(symbol, interval, 8, tipFrom);
+        this.logger.debug(`klines tip refresh ${symbol}/${interval}`);
+      } catch {
+        /* keep cache */
+      }
     }
 
-    // 2) Cache miss / insufficient — fetch from LBank (and persist).
-    this.logger.log(`klines fetch ${symbol}/${interval} from LBank`);
-    // Clear any partial cache so we don't keep serving stale/incomplete data.
-    await this.clearStaleCache(symbol, interval);
-    const time = from;
-    const url = `${LBankConfig.restBaseUrl}/v2/kline.do?symbol=${symbol}&size=${size}&type=${interval}&time=${time}`;
+    const fresh = await this.candleRepo
+      .createQueryBuilder('c')
+      .where('c.symbol = :symbol AND c.interval = :interval', { symbol, interval })
+      .andWhere('c.time <= :end AND c.time >= :from', { end, from })
+      .orderBy('c.time', 'ASC')
+      .getMany();
+
+    return fresh.map((c) => this.toBar(c));
+  }
+
+  /** Fetch a window from LBank and upsert OHLC (updates forming bar in place). */
+  private async fetchAndUpsertKlines(
+    symbol: string,
+    interval: string,
+    size: number,
+    timeFromSec: number,
+  ): Promise<void> {
+    const url = `${LBankConfig.restBaseUrl}/v2/kline.do?symbol=${symbol}&size=${size}&type=${interval}&time=${timeFromSec}`;
     const res = await axios.get(url, { timeout: 8000 });
     const payload = res.data as
       | Array<[number, string, string, string, string, string]>
@@ -259,14 +314,9 @@ export class LBankService implements OnModuleDestroy {
       rows = (payload as { data: Array<[number, string, string, string, string, string]> }).data;
     } else {
       const code = (payload as { error_code?: number | string })?.error_code;
-      // If we still have cached data, serve that instead of throwing.
-      if (cached.length) return cached.map((c) => this.toBar(c));
       throw new Error(`No klines for ${symbol}${code ? ` (error_code ${code})` : ''}`);
     }
-    if (!rows.length) {
-      if (cached.length) return cached.map((c) => this.toBar(c));
-      throw new Error(`No klines for ${symbol}`);
-    }
+    if (!rows.length) throw new Error(`No klines for ${symbol}`);
 
     const bars = rows
       .map(([ts, open, high, low, close, volume]) => ({
@@ -281,20 +331,16 @@ export class LBankService implements OnModuleDestroy {
       }))
       .sort((a, b) => a.time - b.time);
 
-    // 3) Upsert into DB for next time (ignore duplicates).
     await this.candleRepo
       .createQueryBuilder()
       .insert()
       .into(Candle)
       .values(bars)
-      .orIgnore()
+      .orUpdate(
+        ['open', 'high', 'low', 'close', 'volume'],
+        ['symbol', 'interval', 'time'],
+      )
       .execute();
-
-    // Return TradingView bars (time in ms).
-    return bars.map(({ symbol: _s, interval: _i, time, ...rest }) => ({
-      time: Number(time) * 1000,
-      ...rest,
-    }));
   }
 
   /** Minimum cached bars required before we trust the DB cache alone. */
@@ -332,50 +378,145 @@ export class LBankService implements OnModuleDestroy {
       this.ensureConnection();
       this.sendSubscribe(symbol);
     }
+    // Start periodic health check if not already running
+    if (!this.healthTimer) {
+      this.healthTimer = setInterval(() => this.ensureConnection(), 10_000);
+    }
     // unsubscribe handler
     return () => {
       this.subscribers.delete(cb);
+      if (this.subscribers.size === 0 && this.healthTimer) {
+        clearInterval(this.healthTimer);
+        this.healthTimer = null;
+      }
     };
   }
 
   private ensureConnection() {
     const rs = this.ws?.readyState;
-    if (rs === WebSocket.OPEN || rs === WebSocket.CONNECTING) {
-      // Even if OPEN, check if ticks are flowing
-      const lastTick = Array.from(this.lastPriceTime.values())[0] ?? 0;
-      const tickAge = Date.now() - lastTick;
-      if (tickAge > 60_000 && rs === WebSocket.OPEN) {
-        this.logger.warn(`WS open but no tick for ${(tickAge / 1000).toFixed(0)}s, forcing reconnect`);
-        this.ws?.close();
+    const stateName =
+      rs === WebSocket.OPEN
+        ? 'OPEN'
+        : rs === WebSocket.CONNECTING
+          ? 'CONNECTING'
+          : rs === WebSocket.CLOSING
+            ? 'CLOSING'
+            : rs === WebSocket.CLOSED
+              ? 'CLOSED'
+              : 'NO_SOCKET';
+    const lastTick = Array.from(this.lastPriceTime.values())[0] ?? 0;
+    const tickAge = Date.now() - lastTick;
+
+    if (rs === WebSocket.CONNECTING) {
+      const connectingFor = Date.now() - this.connectStartedAt;
+      // A hung handshake used to be treated as "healthy" forever, freezing ticks.
+      if (connectingFor > 10_000) {
+        this.logger.warn(
+          `[WS] stuck CONNECTING for ${(connectingFor / 1000).toFixed(0)}s — forcing reconnect`,
+        );
+        this.forceReconnect();
         return;
       }
+      this.logger.debug(
+        `[WS] connecting: elapsed=${(connectingFor / 1000).toFixed(0)}s, lastTick=${(tickAge / 1000).toFixed(0)}s ago`,
+      );
       return;
     }
+
+    if (rs === WebSocket.OPEN) {
+      if (tickAge > 15_000) {
+        this.logger.warn(
+          `[WS] state=${stateName} but no tick for ${(tickAge / 1000).toFixed(0)}s — forcing reconnect`,
+        );
+        this.forceReconnect();
+        return;
+      }
+      this.logger.debug(
+        `[WS] healthy: state=${stateName}, lastTick=${(tickAge / 1000).toFixed(0)}s ago`,
+      );
+      return;
+    }
+
+    this.logger.warn(
+      `[WS] state=${stateName}, lastTick=${(tickAge / 1000).toFixed(0)}s ago — connecting`,
+    );
     this.connect();
   }
 
+  private forceReconnect() {
+    this.stopPing();
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.teardownSocket();
+    // Rotate endpoint after a hung/failed socket so we don't hammer a dead host.
+    const urls = LBankConfig.wsUrls;
+    this.wsUrlIndex = (this.wsUrlIndex + 1) % urls.length;
+    this.connect();
+  }
+
+  private teardownSocket() {
+    if (!this.ws) return;
+    const socket = this.ws;
+    this.ws = null;
+    try {
+      socket.removeAllListeners();
+      // `terminate()` on a CONNECTING socket emits an 'error' — swallow it so
+      // the Nest process doesn't crash with an unhandled 'error' event.
+      socket.on('error', () => undefined);
+      if (
+        socket.readyState === WebSocket.OPEN ||
+        socket.readyState === WebSocket.CONNECTING
+      ) {
+        socket.terminate();
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+
   private connect() {
-    this.logger.log(`Connecting to LBank WS ${LBankConfig.wsUrl}`);
-    const ws = new WebSocket(LBankConfig.wsUrl);
+    this.teardownSocket();
+    this.stopPing();
+    const urls = LBankConfig.wsUrls;
+    const url = urls[this.wsUrlIndex] ?? LBankConfig.wsUrl;
+    this.logger.log(`[WS] Connecting to ${url}`);
+    const ws = new WebSocket(url);
     this.ws = ws;
+    this.connectStartedAt = Date.now();
 
     ws.on('open', () => {
-      this.logger.log('LBank WS connected');
+      if (this.ws !== ws) return;
+      this.logger.log(
+        `[WS] Connected (readyState=${ws.readyState}), subscribing to ${[...this.subscribedPairs].join(', ')}`,
+      );
       // reconnect-subscribe any pairs we already track
       for (const pair of this.subscribedPairs) this.sendSubscribe(pair);
       this.startPing();
     });
 
-    ws.on('message', (raw) => this.handleMessage(raw.toString()));
+    ws.on('message', (raw) => {
+      if (this.ws !== ws) return;
+      this.handleMessage(raw.toString());
+    });
 
-    ws.on('close', () => {
-      this.logger.warn('LBank WS closed, scheduling reconnect');
+    ws.on('close', (code, reason) => {
+      if (this.ws !== ws) return;
+      this.logger.warn(
+        `[WS] Closed code=${code} reason=${reason?.toString() ?? 'none'}`,
+      );
       this.stopPing();
+      this.ws = null;
       this.scheduleReconnect();
     });
 
     ws.on('error', (err) => {
-      this.logger.error(`LBank WS error: ${err.message}`);
+      this.logger.error(`[WS] Error: ${err.message}`);
+    });
+
+    ws.on('unexpected-response', (_req, res) => {
+      this.logger.error(`[WS] Unexpected HTTP response: ${res.statusCode}`);
     });
   }
 
@@ -384,7 +525,9 @@ export class LBankService implements OnModuleDestroy {
     if (raw.includes('"ping"')) {
       try {
         const { ping } = JSON.parse(raw);
-        this.ws?.send(JSON.stringify({ pong: ping, action: 'pong' }));
+        if (this.ws?.readyState === WebSocket.OPEN) {
+          this.ws.send(JSON.stringify({ pong: ping, action: 'pong' }));
+        }
       } catch {
         /* ignore */
       }
@@ -393,7 +536,28 @@ export class LBankService implements OnModuleDestroy {
 
     try {
       const msg = JSON.parse(raw);
-      // LBank tick push shape: { action:"tick", pair, data:{ ticker:{...}, ts } }
+
+      // LBank V2 format: { SERVER:"V2", tick:{ latest, high, low, vol, ... } }
+      // Note: V2 doesn't include pair — assume the first subscribed pair.
+      const v2Tick = msg?.tick;
+      if (v2Tick && typeof v2Tick.latest !== 'undefined') {
+        const pair = [...this.subscribedPairs][0] ?? 'btc_usdt';
+        const tickPrice = Number(v2Tick.latest);
+        if (tickPrice > 0) {
+          const oldPrice = this.lastPrice.get(pair);
+          this.lastPrice.set(pair, tickPrice);
+          this.lastPriceTime.set(pair, Date.now());
+          this.logger.log(`[WS] TICK ${pair}: ${oldPrice} → ${tickPrice}`);
+          for (const cb of this.subscribers) cb({
+            symbol: pair,
+            price: String(tickPrice),
+            ts: Date.now(),
+          });
+        }
+        return;
+      }
+
+      // Legacy V1 format: { action:"tick", pair, data:{ ticker:{...}, ts } }
       if (msg?.action === 'tick' && msg?.pair) {
         const pair: string = msg.pair;
         const ticker = msg.data?.ticker ?? {};
@@ -402,26 +566,30 @@ export class LBankService implements OnModuleDestroy {
           const oldPrice = this.lastPrice.get(pair);
           this.lastPrice.set(pair, tickPrice);
           this.lastPriceTime.set(pair, Date.now());
-          if (oldPrice !== tickPrice) {
-            this.logger.debug(`WS tick ${pair}: ${oldPrice} → ${tickPrice}`);
-          }
+          this.logger.log(`[WS] TICK ${pair}: ${oldPrice} → ${tickPrice}`);
           for (const cb of this.subscribers) cb({
             symbol: pair,
             price: String(tickPrice),
             ts: msg.data?.ts ?? Date.now(),
           });
         }
+        return;
       }
+
+      // Subscription confirmations or other control messages
+      this.logger.debug(`[WS] other: ${raw.substring(0, 150)}`);
     } catch {
-      /* non-JSON or unrelated message */
+      this.logger.warn(`[WS] non-JSON: ${raw.substring(0, 150)}`);
     }
   }
 
   private sendSubscribe(symbol: string) {
     if (this.ws?.readyState === WebSocket.OPEN) {
-      this.ws.send(
-        JSON.stringify({ action: 'subscribe', subscribe: 'tick', pair: symbol }),
-      );
+      const msg = JSON.stringify({ action: 'subscribe', subscribe: 'tick', pair: symbol });
+      this.logger.log(`[WS] Sending subscribe: ${msg}`);
+      this.ws.send(msg);
+    } else {
+      this.logger.warn(`[WS] Cannot subscribe to ${symbol}: readyState=${this.ws?.readyState}`);
     }
   }
 
@@ -429,7 +597,9 @@ export class LBankService implements OnModuleDestroy {
     this.stopPing();
     // LBank expects client pong within 1 min; send a ping periodically.
     this.pingTimer = setInterval(() => {
-      this.ws?.send(JSON.stringify({ ping: Date.now() }));
+      if (this.ws?.readyState === WebSocket.OPEN) {
+        this.ws.send(JSON.stringify({ ping: Date.now() }));
+      }
     }, 30_000);
   }
 
@@ -514,9 +684,28 @@ export class LBankService implements OnModuleDestroy {
     }
   }
 
+  /** Diagnostic info for the WS connection and price state. */
+  getWsDiagnostics() {
+    const rs = this.ws?.readyState;
+    const stateName = rs === WebSocket.OPEN ? 'OPEN' : rs === WebSocket.CONNECTING ? 'CONNECTING' : rs === WebSocket.CLOSING ? 'CLOSING' : rs === WebSocket.CLOSED ? 'CLOSED' : 'NO_SOCKET';
+    const now = Date.now();
+    const prices: Record<string, { price: number; ageSec: number }> = {};
+    for (const [symbol, price] of this.lastPrice) {
+      const time = this.lastPriceTime.get(symbol) ?? 0;
+      prices[symbol] = { price, ageSec: Math.round((now - time) / 1000) };
+    }
+    return {
+      wsState: stateName,
+      subscribedPairs: [...this.subscribedPairs],
+      subscribers: this.subscribers.size,
+      prices,
+    };
+  }
+
   onModuleDestroy() {
     this.stopPing();
+    if (this.healthTimer) clearInterval(this.healthTimer);
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
-    this.ws?.close();
+    this.teardownSocket();
   }
 }

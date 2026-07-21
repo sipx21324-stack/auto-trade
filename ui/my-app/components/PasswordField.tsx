@@ -31,10 +31,12 @@ export default function PasswordField({
   name = "password",
   required,
   minLength = 6,
+  label,
 }: {
   name?: string;
   required?: boolean;
   minLength?: number;
+  label?: string;
 }) {
   const [value, setValue] = useState("");
   const [visible, setVisible] = useState(false);
@@ -42,7 +44,7 @@ export default function PasswordField({
 
   return (
     <label className="flex flex-col gap-1.5">
-      <span className="text-sm font-medium text-foreground">Password</span>
+      <span className="text-sm font-medium text-foreground">{label ?? "Password"}</span>
 
       <div className="relative">
         <input

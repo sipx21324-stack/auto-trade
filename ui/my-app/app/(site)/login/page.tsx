@@ -5,20 +5,25 @@ import { userLogin, type LoginState } from "./actions";
 import { AuthCard, Button, ErrorState } from "@/components/ui";
 import { Eye, EyeOff } from "lucide-react";
 import Link from "next/link";
+import { t, langMeta, translateError } from "@/lib/i18n/register";
+import { useLanguage } from "@/lib/i18n/context";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export default function LoginPage() {
+  const { lang } = useLanguage();
   const [state, setState] = useState<LoginState>(undefined);
   const [pending, startTransition] = useTransition();
   const [emailValue, setEmailValue] = useState("");
   const [pwVisible, setPwVisible] = useState(false);
 
+  const dir = langMeta[lang].dir;
+
   const emailError = useMemo(() => {
     if (!emailValue) return "";
-    if (!EMAIL_RE.test(emailValue)) return "Please enter a valid email address.";
+    if (!EMAIL_RE.test(emailValue)) return t(lang, "step1.emailError");
     return "";
-  }, [emailValue]);
+  }, [emailValue, lang]);
 
   function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -33,19 +38,20 @@ export default function LoginPage() {
 
   return (
     <AuthCard
-      title="Welcome back"
-      subtitle="Sign in to your AutoTrade account."
-      footer={{ text: "Don't have an account?", linkHref: "/register", linkLabel: "Register" }}
+      title={t(lang, "login.title")}
+      subtitle={t(lang, "login.subtitle")}
+      footer={{ text: t(lang, "login.footer"), linkHref: "/register", linkLabel: t(lang, "login.footerLink") }}
+      dir={dir}
     >
-      <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+      <form onSubmit={handleSubmit} className="flex flex-col gap-4" dir={dir}>
         {/* Email with live validation */}
         <div className="flex flex-col gap-1.5">
-          <span className="text-sm font-medium text-foreground">Email</span>
+          <span className="text-sm font-medium text-foreground">{t(lang, "login.email")}</span>
           <input
             name="email"
             type="email"
             required
-            placeholder="you@example.com"
+            placeholder={t(lang, "login.emailPlaceholder")}
             value={emailValue}
             onChange={(e) => setEmailValue(e.target.value)}
             className={`rounded-lg border bg-transparent px-3 py-2.5 text-sm text-foreground outline-none transition focus:ring-2 ${
@@ -62,12 +68,12 @@ export default function LoginPage() {
         {/* Password with show/hide toggle */}
         <div className="flex flex-col gap-1.5">
           <div className="flex items-center justify-between">
-            <span className="text-sm font-medium text-foreground">Password</span>
+            <span className="text-sm font-medium text-foreground">{t(lang, "login.password")}</span>
             <Link
               href="/forgot-password"
               className="text-xs font-medium text-brand-600 hover:underline dark:text-brand-300"
             >
-              Forgot password?
+              {t(lang, "login.forgotPassword")}
             </Link>
           </div>
           <div className="relative">
@@ -91,10 +97,10 @@ export default function LoginPage() {
           </div>
         </div>
 
-        {state?.error && <ErrorState message={state.error} />}
+        {state?.error && <ErrorState message={translateError(lang, state.error)} />}
 
         <Button type="submit" loading={pending} className="mt-2" size="lg">
-          {pending ? "Signing in…" : "Sign in"}
+          {pending ? t(lang, "login.submitting") : t(lang, "login.submit")}
         </Button>
       </form>
     </AuthCard>

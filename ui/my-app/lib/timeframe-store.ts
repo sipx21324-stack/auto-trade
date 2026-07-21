@@ -2,7 +2,7 @@
 
 import { useSyncExternalStore } from "react";
 
-export type Timeframe = "5" | "30";
+export type Timeframe = "1" | "5" | "30";
 
 let activeTimeframe: Timeframe = "5";
 const listeners = new Set<() => void>();

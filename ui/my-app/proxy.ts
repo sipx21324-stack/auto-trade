@@ -8,14 +8,12 @@ export function proxy(req: NextRequest) {
   const { pathname } = req.nextUrl;
 
   // ── /api/* requests: inject Authorization header from cookie ──
-  if (pathname.startsWith("/api/")) {
+    if (pathname.startsWith("/api/")) {
     const adminToken = req.cookies.get(ADMIN_SESSION_COOKIE)?.value;
     const userToken = req.cookies.get(USER_SESSION_COOKIE)?.value;
+    // Prefer admin cookie so admin-panel API calls are not authenticated as a
+    // regular user when both sessions exist (would 403 on @Roles('admin')).
     const token = adminToken ?? userToken;
-
-    if (pathname.includes("auto-subscriptions")) {
-      console.log(`[PROXY] ${pathname} | adminCookie=${adminToken ? "YES" : "NO"} | userCookie=${userToken ? "YES" : "NO"} | token=${token ? token.substring(0, 20) + "..." : "NONE"}`);
-    }
 
     if (token) {
       const requestHeaders = new Headers(req.headers);

@@ -15,6 +15,7 @@ import { AutotradeModule } from './autotrade/autotrade.module';
 import { QuantModule } from './quant/quant.module';
 import { AiModule } from './ai/ai.module';
 import { RedisModule } from './redis/redis.module';
+import { DerafeedModule } from './v2/derafeed/derafeed.module';
 
 import { ScheduleModule } from '@nestjs/schedule';
 
@@ -43,6 +44,7 @@ import { ScheduleModule } from '@nestjs/schedule';
     AutotradeModule,
     QuantModule,
     AiModule,
+    DerafeedModule,
   ],
   controllers: [AppController, HealthController],
   providers: [AppService],

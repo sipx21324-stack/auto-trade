@@ -40,7 +40,7 @@ export type Position = {
 };
 
 export type BetStatus = "PENDING" | "OPEN" | "WON" | "LOST" | "CANCELLED";
-export type BetDirection = "BUY" | "SELL";
+export type BetDirection = "BUY" | "SELL" | "AUTO";
 export type BetResolution = "5" | "30";
 
 /** Authenticated user profile returned by /auth/profile. */

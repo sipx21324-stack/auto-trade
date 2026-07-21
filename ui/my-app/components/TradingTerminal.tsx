@@ -1,6 +1,13 @@
 "use client";
 
-import { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import {
+  useState,
+  useEffect,
+  useCallback,
+  useMemo,
+  useRef,
+  type ReactNode,
+} from "react";
 import {
   fetchActiveBets,
   fetchOpenBets,
@@ -10,51 +17,100 @@ import {
   closeBet,
   closeAllBets,
 } from "@/lib/bets";
-import { LoadingState, Badge } from "@/components/ui";
 import { useSignalEvents } from "@/lib/useSignalEvents";
+import { useLivePrice } from "@/lib/useLivePrice";
 import type { Bet } from "@/lib/types";
 
-type Tab = "open" | "history";
+type Tab = "positions" | "pending" | "history";
 
 export type TerminalProfile = {
   id: number;
   role?: { name: string; slug: string } | null;
 } | null;
 
-function computePnl(bet: Bet, currentPrice: number | null) {
-  const entry = bet.entryPrice ? Number(bet.entryPrice) : null;
-  const amount = Number(bet.amount);
-  if (!entry || !currentPrice) return { pct: null, usd: null };
-  const pct =
-    bet.betDirection === "BUY"
-      ? ((currentPrice - entry) / entry) * 100
-      : ((entry - currentPrice) / entry) * 100;
-  return { pct, usd: (pct / 100) * amount };
+/** Matches backend closeAssociatedBets / resolvePayout math. */
+export function computePositionPnl(
+  bet: Bet,
+  markPrice: number | null,
+): { pricePct: number | null; roePct: number | null; usd: number | null } {
+  const entry = bet.entryPrice != null ? Number(bet.entryPrice) : null;
+  const leverage = Math.max(1, Number(bet.leverage) || 1);
+  const notional =
+    bet.frozenAmount != null
+      ? Number(bet.frozenAmount)
+      : Number(bet.amount) * leverage;
+
+  if (bet.status === "WON" || bet.status === "LOST") {
+    const roePct =
+      bet.pnlPercentage != null ? Number(bet.pnlPercentage) : null;
+    if (roePct == null) return { pricePct: null, roePct: null, usd: null };
+    return {
+      pricePct: leverage > 0 ? roePct / leverage : roePct,
+      roePct,
+      usd: (roePct / 100) * notional,
+    };
+  }
+
+  if (!entry || entry <= 0 || markPrice == null || markPrice <= 0) {
+    return { pricePct: null, roePct: null, usd: null };
+  }
+
+  const dir = bet.betDirection === "SELL" ? -1 : 1;
+  const pricePct = ((markPrice - entry) / entry) * 100 * dir;
+  const roePct = pricePct * leverage;
+  const usd = (roePct / 100) * notional;
+  return { pricePct, roePct, usd };
+}
+
+function fmtUsd(n: number, digits = 2): string {
+  const abs = Math.abs(n);
+  return `${n < 0 ? "-" : n > 0 ? "+" : ""}$${abs.toLocaleString(undefined, {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  })}`;
+}
+
+function fmtPrice(n: number): string {
+  return n.toLocaleString(undefined, {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+}
+
+function fmtTime(iso: string): string {
+  const d = new Date(iso);
+  return d.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
 }
 
 export default function TradingTerminal({
-  currentPrice,
+  currentPrice: priceProp,
   profile,
 }: {
-  currentPrice: number | null;
+  currentPrice?: number | null;
   profile?: TerminalProfile;
 }) {
-  const [tab, setTab] = useState<Tab>("open");
+  const livePrice = useLivePrice();
+  const markPrice = livePrice ?? priceProp ?? null;
+
+  const [tab, setTab] = useState<Tab>("positions");
   const [pendingBets, setPendingBets] = useState<Bet[]>([]);
   const [openBets, setOpenBets] = useState<Bet[]>([]);
   const [historyBets, setHistoryBets] = useState<Bet[]>([]);
   const [loading, setLoading] = useState(true);
   const [actionLoading, setActionLoading] = useState<number | null>(null);
-  const { betOpeneds } = useSignalEvents();
+  const [error, setError] = useState<string | null>(null);
+  const { betOpeneds, confirmedSignals } = useSignalEvents();
 
-  // The bet identity this terminal manages: logged-in users map to "u:<id>",
-  // anonymous visitors use the localStorage id. Either way, the backend only
-  // ever returns this caller's own bets.
   const myUserId = useMemo(
     () => (profile ? `u:${profile.id}` : getAnonymousUserId()),
     [profile],
   );
-
   const isAdmin = profile?.role?.slug === "admin";
 
   const loadOpen = useCallback(async () => {
@@ -66,7 +122,7 @@ export default function TradingTerminal({
       setPendingBets(pending);
       setOpenBets(open);
     } catch (err) {
-      console.error("Failed to fetch bets:", err);
+      console.error("Failed to fetch positions:", err);
     }
   }, [myUserId]);
 
@@ -74,7 +130,12 @@ export default function TradingTerminal({
     try {
       const all = await fetchMyBets(myUserId);
       setHistoryBets(
-        all.filter((b) => ["WON", "LOST", "CANCELLED"].includes(b.status)),
+        all
+          .filter((b) => ["WON", "LOST", "CANCELLED"].includes(b.status))
+          .sort(
+            (a, b) =>
+              new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+          ),
       );
     } catch (err) {
       console.error("Failed to fetch history:", err);
@@ -82,36 +143,40 @@ export default function TradingTerminal({
   }, [myUserId]);
 
   useEffect(() => {
-    const init = async () => {
+    let cancelled = false;
+    (async () => {
       setLoading(true);
       await Promise.all([loadOpen(), loadHistory()]);
-      setLoading(false);
-    };
-    init();
+      if (!cancelled) setLoading(false);
+    })();
     const interval = setInterval(() => {
       loadOpen();
       loadHistory();
-    }, 5000);
-    return () => clearInterval(interval);
+    }, 4000);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
   }, [loadOpen, loadHistory]);
 
-  // Auto-refresh when a bet-opened event arrives for this user
-  const betOpenedCountRef = useRef(0);
+  const eventTick = betOpeneds.length + confirmedSignals.length;
+  const eventTickRef = useRef(0);
   useEffect(() => {
-    if (betOpeneds.length > betOpenedCountRef.current) {
-      betOpenedCountRef.current = betOpeneds.length;
+    if (eventTick > eventTickRef.current) {
+      eventTickRef.current = eventTick;
       loadOpen();
       loadHistory();
     }
-  }, [betOpeneds, loadOpen, loadHistory]);
+  }, [eventTick, loadOpen, loadHistory]);
 
   const handleCancel = async (betId: number) => {
     setActionLoading(betId);
+    setError(null);
     try {
       await cancelBet(betId);
       await loadOpen();
-    } catch (err) {
-      console.error("Failed to cancel bet:", err);
+    } catch {
+      setError("Could not cancel order.");
     } finally {
       setActionLoading(null);
     }
@@ -119,400 +184,612 @@ export default function TradingTerminal({
 
   const handleClose = async (betId: number, targetUserId: string) => {
     setActionLoading(betId);
+    setError(null);
     try {
       await closeBet(betId, targetUserId);
       await Promise.all([loadOpen(), loadHistory()]);
-    } catch (err) {
-      console.error("Failed to close bet:", err);
+    } catch {
+      setError("Could not close position.");
     } finally {
       setActionLoading(null);
     }
   };
 
   const handleCloseAll = async () => {
-    setActionLoading(-1); // -1 = close-all in progress
+    setActionLoading(-1);
+    setError(null);
     try {
       await closeAllBets(myUserId);
       await Promise.all([loadOpen(), loadHistory()]);
-    } catch (err) {
-      console.error("Failed to close all bets:", err);
+    } catch {
+      setError("Could not close all positions.");
     } finally {
       setActionLoading(null);
     }
   };
 
-  if (loading) return <LoadingState label="Loading terminal…" />;
+  const stats = useMemo(() => {
+    let unrealized = 0;
+    let exposure = 0;
+    let winners = 0;
+    for (const b of openBets) {
+      const { usd } = computePositionPnl(b, markPrice);
+      if (usd != null) {
+        unrealized += usd;
+        if (usd >= 0) winners += 1;
+      }
+      exposure +=
+        b.frozenAmount != null
+          ? Number(b.frozenAmount)
+          : Number(b.amount) * Math.max(1, b.leverage || 1);
+    }
 
-  const openCount = pendingBets.length + openBets.length;
+    const closed = historyBets.filter((b) => b.status === "WON" || b.status === "LOST");
+    const wins = closed.filter((b) => b.status === "WON").length;
+    const realized = closed.reduce((sum, b) => {
+      const { usd } = computePositionPnl(b, null);
+      return sum + (usd ?? 0);
+    }, 0);
+
+    return {
+      openCount: openBets.length,
+      pendingCount: pendingBets.length,
+      unrealized,
+      exposure,
+      realized,
+      winRate: closed.length ? (wins / closed.length) * 100 : null,
+      openWinners: winners,
+    };
+  }, [openBets, pendingBets, historyBets, markPrice]);
+
+  const tabs: { id: Tab; label: string; count: number }[] = [
+    { id: "positions", label: "Positions", count: stats.openCount },
+    { id: "pending", label: "Pending", count: stats.pendingCount },
+    { id: "history", label: "History", count: historyBets.length },
+  ];
 
   return (
-    <div className="flex flex-1 flex-col gap-3">
-      {/* Header */}
-      <div className="flex items-center justify-between gap-2">
+    <section className="flex h-full min-h-[280px] flex-col overflow-hidden rounded-xl border border-border-subtle bg-surface">
+      {/* ── Title bar ───────────────────────────────────────────── */}
+      <header className="flex flex-wrap items-center gap-3 border-b border-border-subtle px-4 py-2.5">
         <div className="flex items-center gap-2">
-        <svg
-          className="h-4 w-4 text-brand-500"
-          fill="none"
-          viewBox="0 0 24 24"
-          stroke="currentColor"
-          strokeWidth={2}
-        >
-          <path
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            d="M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"
+          <span className="grid h-6 w-6 place-items-center rounded-md bg-brand-500/15 text-[10px] font-black text-brand-500">
+            TX
+          </span>
+          <div>
+            <h2 className="text-xs font-semibold tracking-wide text-foreground">
+              Trading Terminal
+            </h2>
+            <p className="text-[10px] text-muted">BTC/USDT · Live mark</p>
+          </div>
+        </div>
+
+        <div className="ml-auto flex flex-wrap items-center gap-4">
+          <Metric
+            label="Mark"
+            value={markPrice != null ? `$${fmtPrice(markPrice)}` : "—"}
+            mono
           />
-        </svg>
-        <span className="text-xs font-semibold text-foreground">Trading Terminal </span>
-        </div>
-      
-       
-       
-       
-       
-        <button
-          onClick={handleCloseAll}
-          disabled={actionLoading === -1 || openCount === 0}
-          className="group inline-flex items-center gap-1.5 rounded-lg border border-loss-500/20 bg-loss-500/5 px-2.5 py-1 text-[11px] font-semibold text-loss-600 transition-all hover:bg-loss-500/10 hover:border-loss-500/30 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-loss-500/5 disabled:active:scale-100 dark:text-loss-400"
-        >
-          <svg
-            className="h-3 w-3 transition-transform group-hover:rotate-90"
-            fill="none"
-            viewBox="0 0 24 24"
-            stroke="currentColor"
-            strokeWidth={2.5}
+          <Metric
+            label="Unrealized"
+            value={fmtUsd(stats.unrealized)}
+            tone={stats.unrealized >= 0 ? "profit" : "loss"}
+            mono
+          />
+          <Metric
+            label="Exposure"
+            value={`$${stats.exposure.toLocaleString(undefined, { maximumFractionDigits: 0 })}`}
+            mono
+          />
+          <Metric
+            label="Realized"
+            value={fmtUsd(stats.realized)}
+            tone={stats.realized >= 0 ? "profit" : "loss"}
+            mono
+          />
+          {stats.winRate != null && (
+            <Metric label="Win rate" value={`${stats.winRate.toFixed(0)}%`} mono />
+          )}
+
+          <button
+            type="button"
+            onClick={handleCloseAll}
+            disabled={actionLoading === -1 || stats.openCount === 0}
+            className="rounded-md border border-loss-500/25 bg-loss-500/10 px-2.5 py-1 text-[10px] font-semibold text-loss-500 transition hover:bg-loss-500/20 disabled:cursor-not-allowed disabled:opacity-40"
           >
-            <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-          </svg>
-          {actionLoading === -1 ? "closing…" : "close all positions"}
-        </button>
-       
-      </div>
-
-      {/* Tabs */}
-      <div className="flex gap-1">
-        <button
-          onClick={() => setTab("open")}
-          className={`rounded-lg px-3 py-1.5 text-[11px] font-semibold transition-all ${
-            tab === "open"
-              ? "bg-brand-500/10 text-brand-600 dark:text-brand-400"
-              : "text-muted hover:text-foreground"
-          }`}
-        >
-          Open Positions
-          {openCount > 0 && (
-            <span className="ml-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-brand-500/20 px-1 text-[9px] font-bold tabular">
-              {openCount}
-            </span>
-          )}
-        </button>
-        <button
-          onClick={() => setTab("history")}
-          className={`rounded-lg px-3 py-1.5 text-[11px] font-semibold transition-all ${
-            tab === "history"
-              ? "bg-brand-500/10 text-brand-600 dark:text-brand-400"
-              : "text-muted hover:text-foreground"
-          }`}
-        >
-          History
-          {historyBets.length > 0 && (
-            <span className="ml-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-muted/20 px-1 text-[9px] font-bold tabular">
-              {historyBets.length}
-            </span>
-          )}
-        </button>
-      </div>
-
-      {/* Tab content */}
-      <div className="rounded-lg border border-border-subtle bg-surface">
-        <div className="max-h-[240px] overflow-y-auto scroll-thin">
-          {tab === "open" ? (
-            openCount === 0 ? (
-              <div className="px-3 py-4 text-center text-[11px] text-muted">No open positions</div>
-            ) : (
-              <div className="divide-y divide-border-subtle">
-                {openBets.map((bet) => (
-                  <OpenPositionRow
-                    key={bet.id}
-                    bet={bet}
-                    currentPrice={currentPrice}
-                    owned={bet.userId === myUserId || isAdmin}
-                    actionLoading={actionLoading === bet.id}
-                    onClose={() => handleClose(bet.id, bet.userId)}
-                  />
-                ))}
-                {pendingBets.map((bet) => (
-                  <PendingPositionRow
-                    key={bet.id}
-                    bet={bet}
-                    owned={bet.userId === myUserId || isAdmin}
-                    actionLoading={actionLoading === bet.id}
-                    onCancel={() => handleCancel(bet.id)}
-                  />
-                ))}
-              </div>
-            )
-          ) : historyBets.length === 0 ? (
-            <div className="px-3 py-4 text-center text-[11px] text-muted">No history yet</div>
-          ) : (
-            <div className="divide-y divide-border-subtle">
-              {historyBets.map((bet) => (
-                <HistoryRow key={bet.id} bet={bet} />
-              ))}
-            </div>
-          )}
+            {actionLoading === -1 ? "Closing…" : "Close all"}
+          </button>
         </div>
-      </div>
-    </div>
-  );
-}
+      </header>
 
-function PendingPositionRow({
-  bet,
-  actionLoading,
-  owned,
-  onCancel,
-}: {
-  bet: Bet;
-  actionLoading: boolean;
-  owned: boolean;
-  onCancel: () => void;
-}) {
-  const isBuy = bet.betDirection === "BUY";
-
-  return (
-    <div className="flex items-center gap-3 px-3 py-2.5">
-      <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-warn-500/15">
-        <svg className="h-3.5 w-3.5 text-warn-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-          <path strokeLinecap="round" strokeLinejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
-        </svg>
-      </div>
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-1.5">
-          <span
-            className={`text-[11px] font-bold ${
-              isBuy ? "text-profit-600 dark:text-profit-400" : "text-loss-600 dark:text-loss-400"
+      {/* ── Tabs ────────────────────────────────────────────────── */}
+      <div className="flex items-center gap-1 border-b border-border-subtle px-3 pt-2">
+        {tabs.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            onClick={() => setTab(t.id)}
+            className={`relative rounded-t-md px-3 py-1.5 text-[11px] font-semibold transition ${
+              tab === t.id
+                ? "bg-surface-sunken text-foreground"
+                : "text-muted hover:text-foreground"
             }`}
           >
-            {bet.betDirection}
-          </span>
-          <span className="text-[11px] font-semibold text-foreground tabular">
-            ${Number(bet.amount).toLocaleString()}
-          </span>
-          <Badge tone="warn" className="ml-auto">Pending</Badge>
-        </div>
-        <div className="flex items-center gap-2 mt-0.5">
-          {bet.entryPrice && (
-            <span className="text-[10px] text-muted tabular">
-              Entry ${Number(bet.entryPrice).toLocaleString()}
-            </span>
-          )}
-        </div>
+            {t.label}
+            {t.count > 0 && (
+              <span className="ml-1.5 inline-flex min-w-[1.1rem] justify-center rounded bg-brand-500/15 px-1 text-[9px] font-bold tabular-nums text-brand-500">
+                {t.count}
+              </span>
+            )}
+          </button>
+        ))}
       </div>
-      {owned && (
-        <button
-          onClick={onCancel}
-          disabled={actionLoading}
-          className="shrink-0 rounded-lg bg-loss-500/10 px-2.5 py-1.5 text-[10px] font-bold text-loss-600 transition-colors hover:bg-loss-500/20 disabled:opacity-50 dark:text-loss-400"
-        >
-          {actionLoading ? "…" : "Cancel"}
-        </button>
+
+      {error && (
+        <div className="mx-3 mt-2 rounded-md border border-loss-500/20 bg-loss-500/10 px-3 py-1.5 text-[11px] text-loss-500">
+          {error}
+        </div>
       )}
+
+      {/* ── Body ────────────────────────────────────────────────── */}
+      <div className="min-h-0 flex-1 overflow-auto scroll-thin">
+        {loading ? (
+          <div className="flex h-32 items-center justify-center text-[11px] text-muted">
+            Loading book…
+          </div>
+        ) : tab === "positions" ? (
+          <PositionsTable
+            bets={openBets}
+            markPrice={markPrice}
+            myUserId={myUserId}
+            isAdmin={!!isAdmin}
+            actionLoading={actionLoading}
+            onClose={handleClose}
+          />
+        ) : tab === "pending" ? (
+          <PendingTable
+            bets={pendingBets}
+            myUserId={myUserId}
+            isAdmin={!!isAdmin}
+            actionLoading={actionLoading}
+            onCancel={handleCancel}
+          />
+        ) : (
+          <HistoryTable bets={historyBets} />
+        )}
+      </div>
+    </section>
+  );
+}
+
+function Metric({
+  label,
+  value,
+  tone,
+  mono,
+}: {
+  label: string;
+  value: string;
+  tone?: "profit" | "loss";
+  mono?: boolean;
+}) {
+  return (
+    <div className="flex flex-col items-end leading-tight">
+      <span className="text-[9px] font-medium uppercase tracking-wider text-muted">
+        {label}
+      </span>
+      <span
+        className={`text-[12px] font-semibold ${mono ? "tabular-nums" : ""} ${
+          tone === "profit"
+            ? "text-profit-500"
+            : tone === "loss"
+              ? "text-loss-500"
+              : "text-foreground"
+        }`}
+      >
+        {value}
+      </span>
     </div>
   );
 }
 
-function OpenPositionRow({
-  bet,
-  currentPrice,
+function PositionsTable({
+  bets,
+  markPrice,
+  myUserId,
+  isAdmin,
   actionLoading,
-  owned,
   onClose,
 }: {
-  bet: Bet;
-  currentPrice: number | null;
-  actionLoading: boolean;
-  owned: boolean;
-  onClose: () => void;
+  bets: Bet[];
+  markPrice: number | null;
+  myUserId: string;
+  isAdmin: boolean;
+  actionLoading: number | null;
+  onClose: (id: number, userId: string) => void;
 }) {
-  const entry = bet.entryPrice ? Number(bet.entryPrice) : null;
-  const amount = Number(bet.amount);
-  const isBuy = bet.betDirection === "BUY";
-  const { pct: pnlPct, usd: pnlUsd } = computePnl(bet, currentPrice);
-  const isProfit = pnlPct !== null && pnlPct >= 0;
+  if (bets.length === 0) {
+    return (
+      <EmptyState
+        title="No open positions"
+        subtitle="Positions open when a confirmed HA signal fills your order or auto-subscription."
+      />
+    );
+  }
 
   return (
-    <div className="flex items-center gap-3 px-3 py-2.5">
-      {/* Direction icon */}
-      <div
-        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
-          isBuy ? "bg-profit-500/15" : "bg-loss-500/15"
-        }`}
-      >
-        {isBuy ? (
-          <svg className="h-3.5 w-3.5 text-profit-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
-            <path strokeLinecap="round" strokeLinejoin="round" d="M5 15l7-7 7 7" />
-          </svg>
-        ) : (
-          <svg className="h-3.5 w-3.5 text-loss-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
-            <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
-          </svg>
-        )}
-      </div>
+    <table className="w-full min-w-[720px] border-collapse text-left text-[11px]">
+      <thead className="sticky top-0 z-10 bg-surface-sunken/95 backdrop-blur">
+        <tr className="border-b border-border-subtle text-[9px] uppercase tracking-wider text-muted">
+          <Th>Symbol</Th>
+          <Th>Side</Th>
+          <Th>TF</Th>
+          <Th align="right">Size</Th>
+          <Th align="right">Lev</Th>
+          <Th align="right">Entry</Th>
+          <Th align="right">Mark</Th>
+          <Th align="right">ROE</Th>
+          <Th align="right">PnL</Th>
+          <Th align="right">Margin</Th>
+          <Th align="right"> </Th>
+        </tr>
+      </thead>
+      <tbody>
+        {bets.map((bet) => {
+          const { roePct, usd } = computePositionPnl(bet, markPrice);
+          const isBuy = bet.betDirection === "BUY";
+          const lev = Math.max(1, bet.leverage || 1);
+          const margin =
+            bet.frozenAmount != null
+              ? Number(bet.frozenAmount)
+              : Number(bet.amount) * lev;
+          const owned = bet.userId === myUserId || isAdmin;
+          const profit = (roePct ?? 0) >= 0;
 
-      {/* Info */}
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-1.5">
-          <span
-            className={`text-[11px] font-bold ${
-              isBuy ? "text-profit-600 dark:text-profit-400" : "text-loss-600 dark:text-loss-400"
-            }`}
-          >
-            {bet.betDirection}
-          </span>
-          <span className="text-[11px] font-semibold text-foreground tabular">
-            ${amount.toLocaleString()}
-          </span>
-        </div>
-        <div className="flex items-center gap-2 mt-0.5">
-          {entry && (
-            <span className="text-[10px] text-muted tabular">
-              Entry ${entry.toLocaleString()}
-            </span>
-          )}
-          {currentPrice && (
-            <>
-              <span className="text-[10px] text-muted/50">→</span>
-              <span className="text-[10px] font-medium text-foreground tabular">
-                ${currentPrice.toLocaleString()}
-              </span>
-            </>
-          )}
-        </div>
-      </div>
+          return (
+            <tr
+              key={bet.id}
+              className="border-b border-border-subtle/60 transition-colors hover:bg-white/[.02]"
+            >
+              <Td>
+                <span className="font-semibold text-foreground">BTCUSDT</span>
+                <span className="mt-0.5 block text-[9px] text-muted">
+                  #{bet.id}
+                  {bet.signalId ? ` · sig ${bet.signalId}` : ""}
+                </span>
+              </Td>
+              <Td>
+                <SidePill side={bet.betDirection} />
+              </Td>
+              <Td>
+                <span className="rounded bg-brand-500/10 px-1.5 py-0.5 text-[10px] font-bold text-brand-500">
+                  {bet.resolution}m
+                </span>
+              </Td>
+              <Td align="right" mono>
+                ${Number(bet.amount).toLocaleString()}
+              </Td>
+              <Td align="right" mono>
+                {lev}x
+              </Td>
+              <Td align="right" mono>
+                {bet.entryPrice != null ? fmtPrice(Number(bet.entryPrice)) : "—"}
+              </Td>
+              <Td align="right" mono>
+                {markPrice != null ? fmtPrice(markPrice) : "—"}
+              </Td>
+              <Td align="right" mono>
+                {roePct != null ? (
+                  <span className={profit ? "text-profit-500" : "text-loss-500"}>
+                    {profit ? "+" : ""}
+                    {roePct.toFixed(2)}%
+                  </span>
+                ) : (
+                  "—"
+                )}
+              </Td>
+              <Td align="right" mono>
+                {usd != null ? (
+                  <span
+                    className={`font-bold ${profit ? "text-profit-500" : "text-loss-500"}`}
+                  >
+                    {fmtUsd(usd)}
+                  </span>
+                ) : (
+                  "—"
+                )}
+              </Td>
+              <Td align="right" mono className="text-muted">
+                ${margin.toLocaleString(undefined, { maximumFractionDigits: 0 })}
+              </Td>
+              <Td align="right">
+                {owned && (
+                  <button
+                    type="button"
+                    disabled={actionLoading === bet.id}
+                    onClick={() => onClose(bet.id, bet.userId)}
+                    className={`rounded px-2 py-1 text-[10px] font-bold transition disabled:opacity-50 ${
+                      isBuy
+                        ? "bg-loss-500/10 text-loss-500 hover:bg-loss-500/20"
+                        : "bg-profit-500/10 text-profit-500 hover:bg-profit-500/20"
+                    }`}
+                  >
+                    {actionLoading === bet.id ? "…" : "Close"}
+                  </button>
+                )}
+              </Td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
+}
 
-      {/* PnL — the hero */}
-      <div className="flex flex-col items-end gap-0.5">
-        {pnlPct !== null && (
-          <span
-            className={`rounded-md px-2 py-0.5 text-[11px] font-bold tabular ${
-              isProfit
-                ? "bg-profit-500/15 text-profit-600 dark:text-profit-400"
-                : "bg-loss-500/15 text-loss-600 dark:text-loss-400"
-            }`}
-          >
-            {isProfit ? "+" : ""}
-            {pnlPct.toFixed(2)}%
-          </span>
-        )}
-        {pnlUsd !== null && (
-          <span
-            className={`text-[12px] font-bold tabular ${
-              isProfit
-                ? "text-profit-600 dark:text-profit-400"
-                : "text-loss-600 dark:text-loss-400"
-            }`}
-          >
-            {isProfit ? "+" : ""}${Math.abs(pnlUsd).toFixed(2)}
-          </span>
-        )}
-      </div>
+function PendingTable({
+  bets,
+  myUserId,
+  isAdmin,
+  actionLoading,
+  onCancel,
+}: {
+  bets: Bet[];
+  myUserId: string;
+  isAdmin: boolean;
+  actionLoading: number | null;
+  onCancel: (id: number) => void;
+}) {
+  if (bets.length === 0) {
+    return (
+      <EmptyState
+        title="No pending orders"
+        subtitle="Pending bets wait for the next confirmed signal on their timeframe."
+      />
+    );
+  }
 
-      {/* Close */}
-      {owned && (
-        <button
-          onClick={onClose}
-          disabled={actionLoading}
-          className={`shrink-0 rounded-lg px-2.5 py-1.5 text-[10px] font-bold transition-colors disabled:opacity-50 ${
-            isProfit
-              ? "bg-profit-500/10 text-profit-600 hover:bg-profit-500/20 dark:text-profit-400"
-              : "bg-loss-500/10 text-loss-600 hover:bg-loss-500/20 dark:text-loss-400"
-          }`}
-        >
-          {actionLoading ? "…" : "Close"}
-        </button>
-      )}
+  return (
+    <table className="w-full min-w-[640px] border-collapse text-left text-[11px]">
+      <thead className="sticky top-0 z-10 bg-surface-sunken/95 backdrop-blur">
+        <tr className="border-b border-border-subtle text-[9px] uppercase tracking-wider text-muted">
+          <Th>Order</Th>
+          <Th>Side</Th>
+          <Th>TF</Th>
+          <Th align="right">Size</Th>
+          <Th align="right">Lev</Th>
+          <Th align="right">Margin</Th>
+          <Th>Placed</Th>
+          <Th align="right"> </Th>
+        </tr>
+      </thead>
+      <tbody>
+        {bets.map((bet) => {
+          const lev = Math.max(1, bet.leverage || 1);
+          const margin =
+            bet.frozenAmount != null
+              ? Number(bet.frozenAmount)
+              : Number(bet.amount) * lev;
+          const owned = bet.userId === myUserId || isAdmin;
+          return (
+            <tr
+              key={bet.id}
+              className="border-b border-border-subtle/60 hover:bg-white/[.02]"
+            >
+              <Td>
+                <span className="font-semibold text-foreground">#{bet.id}</span>
+                <span className="mt-0.5 block text-[9px] text-amber-400">
+                  Waiting for signal
+                </span>
+              </Td>
+              <Td>
+                <SidePill side={bet.betDirection} />
+              </Td>
+              <Td>
+                <span className="rounded bg-brand-500/10 px-1.5 py-0.5 text-[10px] font-bold text-brand-500">
+                  {bet.resolution}m
+                </span>
+              </Td>
+              <Td align="right" mono>
+                ${Number(bet.amount).toLocaleString()}
+              </Td>
+              <Td align="right" mono>
+                {lev}x
+              </Td>
+              <Td align="right" mono>
+                ${margin.toLocaleString(undefined, { maximumFractionDigits: 0 })}
+              </Td>
+              <Td className="text-muted">{fmtTime(bet.createdAt)}</Td>
+              <Td align="right">
+                {owned && (
+                  <button
+                    type="button"
+                    disabled={actionLoading === bet.id}
+                    onClick={() => onCancel(bet.id)}
+                    className="rounded bg-loss-500/10 px-2 py-1 text-[10px] font-bold text-loss-500 hover:bg-loss-500/20 disabled:opacity-50"
+                  >
+                    {actionLoading === bet.id ? "…" : "Cancel"}
+                  </button>
+                )}
+              </Td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
+}
+
+function HistoryTable({ bets }: { bets: Bet[] }) {
+  if (bets.length === 0) {
+    return (
+      <EmptyState
+        title="No trade history"
+        subtitle="Closed and cancelled positions will appear here."
+      />
+    );
+  }
+
+  return (
+    <table className="w-full min-w-[720px] border-collapse text-left text-[11px]">
+      <thead className="sticky top-0 z-10 bg-surface-sunken/95 backdrop-blur">
+        <tr className="border-b border-border-subtle text-[9px] uppercase tracking-wider text-muted">
+          <Th>Trade</Th>
+          <Th>Side</Th>
+          <Th>TF</Th>
+          <Th align="right">Size</Th>
+          <Th align="right">Entry</Th>
+          <Th align="right">Exit</Th>
+          <Th align="right">ROE</Th>
+          <Th align="right">PnL</Th>
+          <Th>Status</Th>
+          <Th>Time</Th>
+        </tr>
+      </thead>
+      <tbody>
+        {bets.map((bet) => {
+          const { roePct, usd } = computePositionPnl(bet, null);
+          const profit = (roePct ?? 0) >= 0;
+          const statusTone =
+            bet.status === "WON"
+              ? "text-profit-500 bg-profit-500/10"
+              : bet.status === "LOST"
+                ? "text-loss-500 bg-loss-500/10"
+                : "text-muted bg-muted/10";
+
+          return (
+            <tr
+              key={bet.id}
+              className="border-b border-border-subtle/60 hover:bg-white/[.02]"
+            >
+              <Td>
+                <span className="font-semibold text-foreground">#{bet.id}</span>
+                {bet.signalId != null && (
+                  <span className="mt-0.5 block text-[9px] text-muted">
+                    sig {bet.signalId}
+                  </span>
+                )}
+              </Td>
+              <Td>
+                <SidePill side={bet.betDirection} />
+              </Td>
+              <Td>
+                <span className="rounded bg-brand-500/10 px-1.5 py-0.5 text-[10px] font-bold text-brand-500">
+                  {bet.resolution}m
+                </span>
+              </Td>
+              <Td align="right" mono>
+                ${Number(bet.amount).toLocaleString()}
+              </Td>
+              <Td align="right" mono>
+                {bet.entryPrice != null ? fmtPrice(Number(bet.entryPrice)) : "—"}
+              </Td>
+              <Td align="right" mono>
+                {bet.resultPrice != null
+                  ? fmtPrice(Number(bet.resultPrice))
+                  : "—"}
+              </Td>
+              <Td align="right" mono>
+                {roePct != null ? (
+                  <span className={profit ? "text-profit-500" : "text-loss-500"}>
+                    {profit ? "+" : ""}
+                    {roePct.toFixed(2)}%
+                  </span>
+                ) : (
+                  "—"
+                )}
+              </Td>
+              <Td align="right" mono>
+                {usd != null ? (
+                  <span
+                    className={`font-bold ${profit ? "text-profit-500" : "text-loss-500"}`}
+                  >
+                    {fmtUsd(usd)}
+                  </span>
+                ) : (
+                  "—"
+                )}
+              </Td>
+              <Td>
+                <span
+                  className={`rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${statusTone}`}
+                >
+                  {bet.status}
+                </span>
+              </Td>
+              <Td className="text-muted">{fmtTime(bet.createdAt)}</Td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
+}
+
+function SidePill({ side }: { side: string }) {
+  if (side === "AUTO") {
+    return (
+      <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold text-amber-400">
+        AUTO
+      </span>
+    );
+  }
+  const buy = side === "BUY";
+  return (
+    <span
+      className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+        buy
+          ? "bg-profit-500/15 text-profit-500"
+          : "bg-loss-500/15 text-loss-500"
+      }`}
+    >
+      {side}
+    </span>
+  );
+}
+
+function EmptyState({ title, subtitle }: { title: string; subtitle: string }) {
+  return (
+    <div className="flex h-36 flex-col items-center justify-center gap-1 px-6 text-center">
+      <p className="text-[12px] font-medium text-foreground/80">{title}</p>
+      <p className="max-w-sm text-[10px] text-muted">{subtitle}</p>
     </div>
   );
 }
 
-function HistoryRow({ bet }: { bet: Bet }) {
-  const isWin = bet.status === "WON";
-  const isLost = bet.status === "LOST";
-  const statusConfig: Record<string, { label: string; tone: "profit" | "loss" | "neutral"; icon: string }> = {
-    WON: { label: "Won", tone: "profit", icon: "W" },
-    LOST: { label: "Lost", tone: "loss", icon: "L" },
-    CANCELLED: { label: "Cancelled", tone: "neutral", icon: "C" },
-  };
-  const cfg = statusConfig[bet.status] ?? statusConfig.CANCELLED;
-  const pnl = bet.pnlPercentage != null ? Number(bet.pnlPercentage) : null;
-  const pnlUsd = pnl != null ? (pnl / 100) * Number(bet.amount) : null;
-  const isProfit = pnl !== null && pnl >= 0;
-
+function Th({
+  children,
+  align,
+}: {
+  children?: ReactNode;
+  align?: "right";
+}) {
   return (
-    <div className="flex items-center gap-3 px-3 py-2.5">
-    
-      <div
-        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[9px] font-bold ${
-          isWin
-            ? "bg-profit-500/15 text-profit-600 dark:text-profit-400"
-            : isLost
-              ? "bg-loss-500/15 text-loss-600 dark:text-loss-400"
-              : "bg-muted/10 text-muted"
-        }`}
-      >
-        {cfg.icon}
-      </div>
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-1.5">
-          <span
-            className={`text-[11px] font-bold ${
-              bet.betDirection === "BUY"
-                ? "text-profit-600 dark:text-profit-400"
-                : "text-loss-600 dark:text-loss-400"
-            }`}
-          >
-            {bet.betDirection}
-          </span>
-          <span className="text-[11px] font-semibold text-foreground tabular">
-            ${Number(bet.amount).toLocaleString()}
-          </span>
-          <Badge tone={cfg.tone} className="ml-auto">{cfg.label}</Badge>
-        </div>
-        <div className="flex items-center gap-2 mt-0.5">
-          {bet.entryPrice && (
-            <span className="text-[10px] text-muted tabular">
-              Entry ${Number(bet.entryPrice).toLocaleString()}
-            </span>
-          )}
-        </div>
-      </div>
-      {/* PnL */}
-      <div className="flex flex-col items-end gap-0.5">
-        {pnl !== null && (
-          <span
-            className={`rounded-md px-2 py-0.5 text-[11px] font-bold tabular ${
-              isProfit
-                ? "bg-profit-500/15 text-profit-600 dark:text-profit-400"
-                : "bg-loss-500/15 text-loss-600 dark:text-loss-400"
-            }`}
-          >
-            {isProfit ? "+" : ""}
-            {pnl.toFixed(2)}%
-          </span>
-        )}
-        {pnlUsd !== null && (
-          <span
-            className={`text-[12px] font-bold tabular ${
-              isProfit
-                ? "text-profit-600 dark:text-profit-400"
-                : "text-loss-600 dark:text-loss-400"
-            }`}
-          >
-            {isProfit ? "+" : ""}${Math.abs(pnlUsd).toFixed(2)}
-          </span>
-        )}
-      </div>
-    </div>
+    <th
+      className={`px-3 py-2 font-medium ${align === "right" ? "text-right" : "text-left"}`}
+    >
+      {children}
+    </th>
+  );
+}
+
+function Td({
+  children,
+  align,
+  mono,
+  className = "",
+}: {
+  children?: ReactNode;
+  align?: "right";
+  mono?: boolean;
+  className?: string;
+}) {
+  return (
+    <td
+      className={`px-3 py-2.5 align-middle ${align === "right" ? "text-right" : "text-left"} ${
+        mono ? "tabular-nums" : ""
+      } ${className}`}
+    >
+      {children}
+    </td>
   );
 }

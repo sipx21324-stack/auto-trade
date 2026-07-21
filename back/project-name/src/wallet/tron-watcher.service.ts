@@ -129,7 +129,8 @@ export class TronWatcherService implements OnModuleInit {
   }
 
   private async ensureState(): Promise<WalletState> {
-    let state = await this.stateRepo.findOne({});
+    // Singleton row — find() avoids TypeORM's findOne() requiring a where clause.
+    let state = (await this.stateRepo.find())[0];
     if (!state) {
       state = await this.stateRepo.save(
         this.stateRepo.create({ nextIndex: 0, lastBlock: 0 }),

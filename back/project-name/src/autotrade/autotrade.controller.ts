@@ -44,6 +44,12 @@ export class AutotradeController {
     });
   }
 
+  /** Forming HA color-change alarms (not yet confirmed signals). */
+  @Get('alarms')
+  async getActiveAlarms() {
+    return this.autotradeService.getActiveAlarms();
+  }
+
   @Get('active/:resolution')
   async findActiveByResolution(@Param('resolution') resolution: string): Promise<AutotradeSignal | null> {
     return this.autotradeSignalRepository.findOne({

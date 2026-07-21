@@ -49,6 +49,35 @@ export class AiAnalysisRequestDto {
   model?: string;
 }
 
+export class AiEnsureRequestDto {
+  @IsOptional()
+  @IsString()
+  symbol?: string;
+
+  @IsString()
+  resolution: string;
+
+  @IsOptional()
+  @IsString()
+  signalType?: string;
+
+  @IsOptional()
+  @IsNumber()
+  price?: number;
+
+  @IsOptional()
+  @IsNumber()
+  signalId?: number;
+
+  @IsOptional()
+  @IsString()
+  candleTime?: string;
+
+  @IsOptional()
+  @IsString()
+  model?: string;
+}
+
 // ─── OpenRouter Response ────────────────────────────────────────────────
 export interface OpenRouterChoice {
   index: number;
@@ -76,6 +105,10 @@ export interface OpenRouterResponse {
 export interface AiTradingAnalysis {
   signal: 'BUY' | 'SELL' | 'HOLD' | 'STRONG_BUY' | 'STRONG_SELL';
   confidence: number; // 0-100
+  /** Overall signal quality score 1–10 for UI display */
+  signalScore: number;
+  /** Absolute BTC price the move may reach */
+  priceTarget: number | null;
   entryPrice: number | null;
   stopLoss: number | null;
   takeProfit1: number | null;

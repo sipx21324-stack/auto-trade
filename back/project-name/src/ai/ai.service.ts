@@ -4,6 +4,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { OpenRouterService } from './openrouter.service';
 import { QuantService } from '../quant/quant.service';
+import { RedisService } from '../redis/redis.service';
 import { AiAnalysis } from './ai-analysis.entity';
 import type { QuantSnapshot } from '../quant/dto/quant-analysis.dto';
 import type { AiTradingAnalysis } from './dto/ai.dto';
@@ -14,6 +15,8 @@ You MUST respond with a valid JSON object matching this exact schema:
 {
   "signal": "BUY" | "SELL" | "HOLD" | "STRONG_BUY" | "STRONG_SELL",
   "confidence": <0-100>,
+  "signalScore": <integer 1-10>,
+  "priceTarget": <absolute BTC/USDT price number or null>,
   "entryPrice": <number or null>,
   "stopLoss": <number or null>,
   "takeProfit1": <number or null>,
@@ -28,7 +31,7 @@ You MUST respond with a valid JSON object matching this exact schema:
   "trendStrength": <0-100>,
   "continuationProbability": <0-100>,
   "fakeSignalProbability": <0-100>,
-  "expectedMove": "<e.g. 1.8 ATR>",
+  "expectedMove": "<e.g. +1.2% or 1.8 ATR>",
   "stopLossQuality": <0-100>,
   "marketStructure": "<description>",
   "momentumAnalysis": "<description>",
@@ -39,15 +42,27 @@ You MUST respond with a valid JSON object matching this exact schema:
 
 ANALYSIS GUIDELINES:
 - Evaluate ALL indicators holistically — Heikin-Ashi, Ichimoku, RSI, MACD, ATR, Volume, EMA, Market Structure, S/R
-- Cross-reference multiple timeframes (M5, M15, H1, H4)
+- Cross-reference higher timeframes (HTF) provided in the snapshot
 - Weight market structure (HH/HL/LH/LL, BOS, CHOCH) heavily
 - Check for divergences between price and indicators
 - Assess volume confirmation for moves
 - Consider the trading session (Asian/London/NY) for volatility expectations
 - Flag potential fake signals or traps
 - Be conservative — prefer HOLD over uncertain entries
-- Calculate expected move in ATR units based on momentum and volatility
+- signalScore (1-10): overall quality of the current direction / setup for traders
+- priceTarget: realistic absolute price the move can reach from current/entry context
+- expectedMove: short human text (% or ATR)
 - Rate stop loss quality based on ATR and S/R proximity`;
+
+export type EnsureContext = {
+  symbol?: string;
+  resolution: string;
+  signalType?: string;
+  price?: number;
+  signalId?: number;
+  candleTime?: string;
+  model?: string;
+};
 
 @Injectable()
 export class AiService {
@@ -56,6 +71,7 @@ export class AiService {
   constructor(
     private readonly openRouter: OpenRouterService,
     private readonly quantService: QuantService,
+    private readonly redis: RedisService,
     @InjectRepository(AiAnalysis)
     private readonly analysisRepo: Repository<AiAnalysis>,
   ) {}
@@ -67,16 +83,18 @@ export class AiService {
     symbol = 'btc_usdt',
     resolution = '5',
     model?: string,
+    ctx?: {
+      signalId?: number | null;
+      candleTime?: string | null;
+      signalType?: string | null;
+      price?: number | null;
+    },
   ): Promise<AiAnalysis> {
     this.logger.log(`Starting AI analysis for ${symbol} @ ${resolution}m`);
 
-    // 1. Build quant snapshot
     const snapshot = await this.quantService.buildSnapshot(symbol, resolution);
+    const userPrompt = this.formatPrompt(snapshot, symbol, resolution, ctx);
 
-    // 2. Format the prompt
-    const userPrompt = this.formatPrompt(snapshot, symbol, resolution);
-
-    // 3. Call OpenRouter
     const response = await this.openRouter.prompt(
       SYSTEM_PROMPT,
       userPrompt,
@@ -88,7 +106,6 @@ export class AiService {
       },
     );
 
-    // 4. Parse the response
     let analysis: AiTradingAnalysis | null = null;
     let parsed = false;
     let error: string | null = null;
@@ -102,10 +119,12 @@ export class AiService {
       this.logger.debug(`Raw response: ${response.content.substring(0, 500)}`);
     }
 
-    // 5. Persist to DB
     const entity = this.analysisRepo.create({
       symbol,
       resolution,
+      signalId: ctx?.signalId ?? null,
+      candleTime: ctx?.candleTime ?? null,
+      signalType: ctx?.signalType ?? analysis?.signal ?? null,
       model: response.model,
       quantSnapshot: snapshot as unknown as Record<string, unknown>,
       prompt: userPrompt,
@@ -120,10 +139,96 @@ export class AiService {
 
     const saved = await this.analysisRepo.save(entity);
     this.logger.log(
-      `AI analysis saved #${saved.id} | signal=${analysis?.signal ?? 'PARSE_FAIL'} | confidence=${analysis?.confidence ?? 0} | tokens=${response.usage.totalTokens}`,
+      `AI analysis saved #${saved.id} | signal=${analysis?.signal ?? 'PARSE_FAIL'} | score=${analysis?.signalScore ?? '-'} | tokens=${response.usage.totalTokens}`,
     );
 
     return saved;
+  }
+
+  /**
+   * Shared ensure: DB hit first; on miss call OpenRouter once (Redis lock).
+   */
+  async ensure(ctx: EnsureContext): Promise<AiAnalysis> {
+    const symbol = ctx.symbol ?? 'btc_usdt';
+    const resolution = ctx.resolution;
+    if (!resolution) {
+      throw new Error('resolution is required');
+    }
+    if (!ctx.signalId && !ctx.candleTime) {
+      throw new Error('signalId or candleTime is required');
+    }
+
+    const existing = await this.findExisting(symbol, resolution, ctx);
+    if (existing) return existing;
+
+    if (!this.openRouter.isConfigured) {
+      throw new Error('OPENROUTER_API_KEY is not configured');
+    }
+
+    const lockKey = `ai:ensure:${resolution}:${ctx.signalId ?? ctx.candleTime}`;
+    const gotLock = await this.redis.setNx(lockKey, '1', 90);
+
+    if (!gotLock) {
+      // Another caller is generating — poll DB briefly
+      for (let i = 0; i < 30; i++) {
+        await sleep(1000);
+        const hit = await this.findExisting(symbol, resolution, ctx);
+        if (hit) return hit;
+      }
+      throw new Error('Timed out waiting for AI analysis');
+    }
+
+    try {
+      // Re-check after acquiring lock
+      const again = await this.findExisting(symbol, resolution, ctx);
+      if (again) return again;
+
+      return await this.analyze(symbol, resolution, ctx.model, {
+        signalId: ctx.signalId ?? null,
+        candleTime: ctx.candleTime ?? null,
+        signalType: ctx.signalType ?? null,
+        price: ctx.price ?? null,
+      });
+    } finally {
+      await this.redis.del(lockKey);
+    }
+  }
+
+  async findBySignalId(signalId: number): Promise<AiAnalysis | null> {
+    return this.analysisRepo.findOne({
+      where: { signalId, parsed: true },
+      order: { createdAt: 'DESC' },
+    });
+  }
+
+  private async findExisting(
+    symbol: string,
+    resolution: string,
+    ctx: EnsureContext,
+  ): Promise<AiAnalysis | null> {
+    if (ctx.signalId != null) {
+      return this.analysisRepo.findOne({
+        where: {
+          symbol,
+          resolution,
+          signalId: ctx.signalId,
+          parsed: true,
+        },
+        order: { createdAt: 'DESC' },
+      });
+    }
+    if (ctx.candleTime) {
+      return this.analysisRepo.findOne({
+        where: {
+          symbol,
+          resolution,
+          candleTime: ctx.candleTime,
+          parsed: true,
+        },
+        order: { createdAt: 'DESC' },
+      });
+    }
+    return null;
   }
 
   /**
@@ -136,7 +241,6 @@ export class AiService {
     model?: string,
     maxTokens?: number,
   ): Promise<{ response: string; model: string; tokens: number }> {
-    // Build context from current snapshot
     const snapshot = await this.quantService.buildSnapshot(symbol, resolution);
 
     const contextPrompt = `Current market context for ${symbol} @ ${resolution}m:
@@ -161,9 +265,6 @@ User question: ${message}`;
     };
   }
 
-  /**
-   * Get the latest AI analysis from DB.
-   */
   async getLatest(symbol = 'btc_usdt', resolution = '5'): Promise<AiAnalysis | null> {
     return this.analysisRepo.findOne({
       where: { symbol, resolution, parsed: true },
@@ -171,9 +272,6 @@ User question: ${message}`;
     });
   }
 
-  /**
-   * Get AI analysis history.
-   */
   async getHistory(symbol = 'btc_usdt', resolution = '5', limit = 20): Promise<AiAnalysis[]> {
     return this.analysisRepo.find({
       where: { symbol, resolution },
@@ -182,10 +280,7 @@ User question: ${message}`;
     });
   }
 
-  /**
-   * Cron: auto-analyze every 5 minutes.
-   */
-  @Cron('30 */5 * * * *') // offset 30s from quant cron to let it finish first
+  @Cron('30 */5 * * * *')
   async autoAnalyze() {
     if (!this.openRouter.isConfigured) return;
 
@@ -199,20 +294,48 @@ User question: ${message}`;
 
   // ─── Private helpers ──────────────────────────────────────────────────
 
-  private formatPrompt(snapshot: QuantSnapshot, symbol: string, resolution: string): string {
+  private formatPrompt(
+    snapshot: QuantSnapshot,
+    symbol: string,
+    resolution: string,
+    ctx?: {
+      signalId?: number | null;
+      candleTime?: string | null;
+      signalType?: string | null;
+      price?: number | null;
+    },
+  ): string {
     const compact = this.buildCompactSnapshot(snapshot);
+    const mark =
+      ctx?.price ??
+      snapshot.realCandles[snapshot.realCandles.length - 1]?.close ??
+      null;
+
+    const contextLines: string[] = [];
+    if (ctx?.signalType) {
+      contextLines.push(`Trade direction context: ${ctx.signalType}`);
+    }
+    if (mark != null) {
+      contextLines.push(`Mark / reference price: $${mark}`);
+    }
+    if (ctx?.signalId != null) {
+      contextLines.push(`Linked ACTIVE signal id: ${ctx.signalId}`);
+    }
+    if (ctx?.candleTime) {
+      contextLines.push(
+        `Forming HA alarm candleTime: ${ctx.candleTime} (color change not yet confirmed)`,
+      );
+    }
+
     return `Analyze this ${symbol} market data on ${resolution}m timeframe and provide a trading assessment.
 
+${contextLines.length ? `CONTEXT:\n${contextLines.join('\n')}\n` : ''}
 MARKET DATA:
 ${JSON.stringify(compact, null, 2)}
 
-Provide your analysis as a JSON object following the specified schema. Focus on actionable insights.`;
+Respond with JSON following the schema. Include signalScore (1-10) and priceTarget (absolute USD). Focus on actionable insights.`;
   }
 
-  /**
-   * Build a compact version of the snapshot for the prompt (reduce token usage).
-   * We send all indicators + last 10 candles instead of all 50.
-   */
   private buildCompactSnapshot(s: QuantSnapshot) {
     return {
       timestamp: s.timestamp,
@@ -241,20 +364,14 @@ Provide your analysis as a JSON object following the specified schema. Focus on 
     };
   }
 
-  /**
-   * Parse the AI JSON response into AiTradingAnalysis.
-   */
   private parseResponse(raw: string): AiTradingAnalysis {
-    // Try to extract JSON from the response (AI might wrap it in markdown)
     let jsonStr = raw.trim();
 
-    // Strip markdown code fences
     const fenceMatch = jsonStr.match(/```(?:json)?\s*([\s\S]*?)```/);
     if (fenceMatch) {
       jsonStr = fenceMatch[1].trim();
     }
 
-    // Try to find JSON object
     const objMatch = jsonStr.match(/\{[\s\S]*\}/);
     if (!objMatch) {
       throw new Error('No JSON object found in response');
@@ -262,7 +379,6 @@ Provide your analysis as a JSON object following the specified schema. Focus on 
 
     const parsed = JSON.parse(objMatch[0]);
 
-    // Validate required fields
     const required = ['signal', 'confidence', 'reasoning'];
     for (const field of required) {
       if (parsed[field] === undefined) {
@@ -270,19 +386,16 @@ Provide your analysis as a JSON object following the specified schema. Focus on 
       }
     }
 
-    // Normalize signal
     const validSignals = ['BUY', 'SELL', 'HOLD', 'STRONG_BUY', 'STRONG_SELL'];
     if (!validSignals.includes(parsed.signal)) {
       parsed.signal = 'HOLD';
     }
 
-    // Normalize risk level
     const validRisk = ['LOW', 'MEDIUM', 'HIGH', 'EXTREME'];
     if (!validRisk.includes(parsed.riskLevel)) {
       parsed.riskLevel = 'MEDIUM';
     }
 
-    // Ensure numeric fields
     const numericFields = [
       'confidence', 'departureScore', 'trendStrength',
       'continuationProbability', 'fakeSignalProbability',
@@ -292,11 +405,32 @@ Provide your analysis as a JSON object following the specified schema. Focus on 
       if (typeof parsed[field] === 'number') {
         parsed[field] = Math.max(0, Math.min(100, Math.round(parsed[field])));
       } else {
-        parsed[field] = 50; // default
+        parsed[field] = 50;
       }
     }
 
-    // Ensure arrays
+    // signalScore 1–10 (fallback from confidence)
+    if (typeof parsed.signalScore === 'number' && Number.isFinite(parsed.signalScore)) {
+      parsed.signalScore = Math.max(1, Math.min(10, Math.round(parsed.signalScore)));
+    } else if (typeof parsed.confidence === 'number') {
+      parsed.signalScore = Math.max(1, Math.min(10, Math.round(parsed.confidence / 10)));
+    } else {
+      parsed.signalScore = 5;
+    }
+
+    // priceTarget absolute
+    if (typeof parsed.priceTarget === 'number' && Number.isFinite(parsed.priceTarget)) {
+      parsed.priceTarget = parsed.priceTarget;
+    } else if (typeof parsed.takeProfit1 === 'number') {
+      parsed.priceTarget = parsed.takeProfit1;
+    } else {
+      parsed.priceTarget = null;
+    }
+
+    if (typeof parsed.expectedMove !== 'string') {
+      parsed.expectedMove = '';
+    }
+
     if (!Array.isArray(parsed.keyFactors)) parsed.keyFactors = [];
     if (!Array.isArray(parsed.warnings)) parsed.warnings = [];
 
@@ -307,4 +441,8 @@ Provide your analysis as a JSON object following the specified schema. Focus on 
 function round(v: number, d = 2): number {
   const f = Math.pow(10, d);
   return Math.round(v * f) / f;
+}
+
+function sleep(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }

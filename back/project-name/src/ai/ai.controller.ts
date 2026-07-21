@@ -4,14 +4,19 @@ import {
   Post,
   Body,
   Query,
+  Param,
   Logger,
   HttpException,
   HttpStatus,
 } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiQuery, ApiBody } from '@nestjs/swagger';
+import { ApiTags, ApiOperation, ApiQuery, ApiBody, ApiParam } from '@nestjs/swagger';
 import { AiService } from './ai.service';
 import { OpenRouterService } from './openrouter.service';
-import { AiChatRequestDto, AiAnalysisRequestDto } from './dto/ai.dto';
+import {
+  AiChatRequestDto,
+  AiAnalysisRequestDto,
+  AiEnsureRequestDto,
+} from './dto/ai.dto';
 
 @ApiTags('ai')
 @Controller('ai')
@@ -51,6 +56,65 @@ export class AiController {
         HttpStatus.INTERNAL_SERVER_ERROR,
       );
     }
+  }
+
+  /**
+   * POST /ai/ensure
+   * Shared analysis for alarm / ACTIVE signal — DB first, else OpenRouter once.
+   */
+  @Post('ensure')
+  @ApiOperation({ summary: 'Ensure AI analysis exists for signal or alarm candle' })
+  @ApiBody({ type: AiEnsureRequestDto })
+  async ensure(@Body() body: AiEnsureRequestDto) {
+    if (!body.resolution) {
+      throw new HttpException('resolution is required', HttpStatus.BAD_REQUEST);
+    }
+    if (body.signalId == null && !body.candleTime) {
+      throw new HttpException(
+        'signalId or candleTime is required',
+        HttpStatus.BAD_REQUEST,
+      );
+    }
+
+    try {
+      return await this.aiService.ensure({
+        symbol: body.symbol ?? 'btc_usdt',
+        resolution: body.resolution,
+        signalType: body.signalType,
+        price: body.price,
+        signalId: body.signalId,
+        candleTime: body.candleTime,
+        model: body.model,
+      });
+    } catch (err) {
+      const msg = (err as Error).message;
+      this.logger.error(`Ensure failed: ${msg}`);
+      if (msg.includes('OPENROUTER_API_KEY')) {
+        throw new HttpException(msg, HttpStatus.SERVICE_UNAVAILABLE);
+      }
+      throw new HttpException(
+        `AI ensure failed: ${msg}`,
+        HttpStatus.INTERNAL_SERVER_ERROR,
+      );
+    }
+  }
+
+  /**
+   * GET /ai/by-signal/:signalId
+   */
+  @Get('by-signal/:signalId')
+  @ApiOperation({ summary: 'Get latest AI analysis for an autotrade signal id' })
+  @ApiParam({ name: 'signalId', example: '42' })
+  async bySignal(@Param('signalId') signalId: string) {
+    const id = parseInt(signalId, 10);
+    if (!Number.isFinite(id)) {
+      throw new HttpException('Invalid signalId', HttpStatus.BAD_REQUEST);
+    }
+    const result = await this.aiService.findBySignalId(id);
+    if (!result) {
+      throw new HttpException('No AI analysis for this signal', HttpStatus.NOT_FOUND);
+    }
+    return result;
   }
 
   /**

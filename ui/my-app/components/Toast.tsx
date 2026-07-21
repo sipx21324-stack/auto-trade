@@ -59,7 +59,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastContext.Provider value={{ toast }}>
       {children}
-      <div className="pointer-events-none fixed bottom-4 right-4 z-[9999] flex w-full max-w-sm flex-col gap-2">
+      <div className="pointer-events-none fixed top-4 left-1/2 z-[9999] flex w-full max-w-sm -translate-x-1/2 flex-col gap-2">
         {toasts.map((t) => (
           <ToastItem key={t.id} toast={t} onClose={() => remove(t.id)} />
         ))}
@@ -87,7 +87,7 @@ function ToastItem({ toast, onClose }: { toast: Toast; onClose: () => void }) {
       role="status"
       className={`pointer-events-auto flex items-start gap-2.5 rounded-xl border px-4 py-3 shadow-elevated backdrop-blur-sm transition-all duration-300 ${
         style.ring
-      } ${visible ? "translate-y-0 opacity-100" : "translate-y-2 opacity-0"}`}
+      } ${visible ? "translate-y-0 opacity-100" : "-translate-y-2 opacity-0"}`}
     >
       <span className="mt-0.5 shrink-0">{style.icon}</span>
       <p className="flex-1 text-sm text-foreground">{toast.message}</p>

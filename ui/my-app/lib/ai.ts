@@ -10,6 +10,10 @@ export type RiskLevel = "LOW" | "MEDIUM" | "HIGH" | "EXTREME";
 export interface AiTradingAnalysis {
   signal: Signal;
   confidence: number;
+  /** Overall signal quality 1–10 */
+  signalScore: number;
+  /** Absolute BTC price target */
+  priceTarget: number | null;
   entryPrice: number | null;
   stopLoss: number | null;
   takeProfit1: number | null;
@@ -37,6 +41,9 @@ export interface AiAnalysisRecord {
   id: number;
   symbol: string;
   resolution: string;
+  signalId: number | null;
+  candleTime: string | null;
+  signalType: string | null;
   model: string;
   quantSnapshot: Record<string, unknown>;
   prompt: string;
@@ -62,6 +69,16 @@ export interface AiStatus {
   provider: string;
 }
 
+export type EnsureAiAnalysisInput = {
+  symbol?: string;
+  resolution: string;
+  signalType?: string;
+  price?: number;
+  signalId?: number;
+  candleTime?: string;
+  model?: string;
+};
+
 // ─── API Functions ──────────────────────────────────────────────────────
 
 /**
@@ -77,6 +94,25 @@ export async function runAiAnalysis(
     symbol,
     resolution,
     model,
+  });
+  return res.data;
+}
+
+/**
+ * Ensure a shared AI analysis exists for an ACTIVE signal or forming alarm.
+ * Hits DB first; on miss calls OpenRouter once (server-side lock).
+ */
+export async function ensureAiAnalysis(
+  input: EnsureAiAnalysisInput,
+): Promise<AiAnalysisRecord> {
+  const res = await api.post<AiAnalysisRecord>("/ai/ensure", {
+    symbol: input.symbol ?? "btc_usdt",
+    resolution: input.resolution,
+    signalType: input.signalType,
+    price: input.price,
+    signalId: input.signalId,
+    candleTime: input.candleTime,
+    model: input.model,
   });
   return res.data;
 }

@@ -7,6 +7,12 @@ import { LBankService, Ticker } from './lbank.service';
 export class MarketController {
   constructor(private readonly lbank: LBankService) {}
 
+  @Get('ws-status')
+  @ApiOperation({ summary: 'WebSocket connection diagnostics' })
+  getWsStatus() {
+    return this.lbank.getWsDiagnostics();
+  }
+
   @Get('ticker/:symbol')
   @ApiOperation({ summary: 'Get 24h ticker for a pair (REST)' })
   @ApiResponse({ status: 200, type: Object })

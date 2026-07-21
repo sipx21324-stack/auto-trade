@@ -10,6 +10,8 @@ import type { AiTradingAnalysis } from './dto/ai.dto';
 @Entity('ai_analyses')
 @Index('idx_ai_symbol_resolution', ['symbol', 'resolution'])
 @Index('idx_ai_created', ['createdAt'])
+@Index('idx_ai_signal_id', ['symbol', 'resolution', 'signalId'])
+@Index('idx_ai_candle_time', ['symbol', 'resolution', 'candleTime'])
 export class AiAnalysis {
   @PrimaryGeneratedColumn()
   id: number;
@@ -19,6 +21,18 @@ export class AiAnalysis {
 
   @Column({ type: 'varchar', length: 8 })
   resolution: string;
+
+  /** Linked ACTIVE / confirmed autotrade signal (optional). */
+  @Column({ type: 'integer', nullable: true })
+  signalId: number | null;
+
+  /** Forming alarm candle open time ISO (optional). */
+  @Column({ type: 'varchar', length: 64, nullable: true })
+  candleTime: string | null;
+
+  /** BUY / SELL context for this analysis. */
+  @Column({ type: 'varchar', length: 16, nullable: true })
+  signalType: string | null;
 
   /** The model used for this analysis */
   @Column({ type: 'varchar', length: 128 })

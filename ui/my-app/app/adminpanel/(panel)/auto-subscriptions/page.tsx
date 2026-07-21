@@ -1,7 +1,7 @@
 "use client";
 
-import { useState, useEffect, useMemo } from "react";
-import { api } from "@/lib/api-client";
+import { useState, useEffect, useMemo, useTransition } from "react";
+import { fetchAutoSubscriptions } from "./actions";
 
 interface AutoSub {
   id: number;
@@ -22,20 +22,24 @@ export default function AutoSubscriptionsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [activeStatus, setActiveStatus] = useState<string>("ALL");
+  const [, startTransition] = useTransition();
 
   useEffect(() => {
-    const fetchSubs = async () => {
-      try {
-        const res = await api.get<AutoSub[]>("/auto-subscriptions");
-        setSubs(res.data);
-      } catch {
-        setError("Failed to fetch auto subscriptions.");
-      } finally {
+    const load = () => {
+      startTransition(async () => {
+        const res = await fetchAutoSubscriptions();
+        if (res.error) {
+          setError(res.error);
+        } else {
+          setError(null);
+          setSubs(res.data);
+        }
         setLoading(false);
-      }
+      });
     };
-    fetchSubs();
-    const interval = setInterval(fetchSubs, 10000);
+
+    load();
+    const interval = setInterval(load, 10000);
     return () => clearInterval(interval);
   }, []);
 

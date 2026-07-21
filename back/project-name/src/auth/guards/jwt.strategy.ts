@@ -16,12 +16,13 @@ export interface JwtPayload {
  * logged-in users be authenticated on client-side requests without manually
  * attaching a Bearer token.
  *
- * Two cookie names are checked: `user_session` (regular users) and
- * `admin_session` (admin panel).
+ * Prefer `admin_session` over `user_session` when both exist so an admin
+ * browsing the site (or with a stale user cookie) is not authenticated as
+ * a non-admin and rejected with 403 on admin-only routes.
  */
 const fromSessionCookie = (req: Request): string | null => {
   const cookies = req.cookies as Record<string, string> | undefined;
-  return cookies?.user_session ?? cookies?.admin_session ?? null;
+  return cookies?.admin_session ?? cookies?.user_session ?? null;
 };
 
 @Injectable()

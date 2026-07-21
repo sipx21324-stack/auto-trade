@@ -1,55 +1,86 @@
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { Menu, X, LogOut, User } from "lucide-react";
 import { Logo } from "@/components/ui";
+import LanguageSelector from "@/components/LanguageSelector";
+import { useLanguage } from "@/lib/i18n/context";
+import { t } from "@/lib/i18n/register";
+import { userLogout } from "@/app/(site)/logout/actions";
 
-const links = [
-  { href: "/", label: "Dashboard" },
-  { href: "/history", label: "History" },
-];
+type NavbarUser = {
+  name: string;
+} | null;
 
-const authLinks = [
-  { href: "/login", label: "Sign in" },
-  { href: "/register", label: "Get started" },
-];
-
-export default function Navbar() {
+export default function Navbar({ user }: { user?: NavbarUser }) {
   const pathname = usePathname();
+  const { lang } = useLanguage();
+  const [mobileOpen, setMobileOpen] = useState(false);
 
   const isActive = (href: string) =>
     href === "/" ? pathname === "/" : pathname.startsWith(href);
 
+  const links = [
+    { href: "/", label: t(lang, "nav.dashboard") },
+    { href: "/history", label: t(lang, "nav.history") },
+    { href: "/faq", label: t(lang, "nav.faq") },
+  ];
+
+  const authLinks = [
+    { href: "/login", label: t(lang, "nav.signin") },
+    { href: "/register", label: t(lang, "nav.getstarted") },
+  ];
+
   return (
-    <header className="relative z-50 w-full shrink-0 border-b border-border-subtle bg-surface/80 backdrop-blur-xl">
-      <nav className="mx-auto flex h-16 max-w-7xl items-center justify-between px-4 sm:px-6">
-        <Link href="/" className="flex items-center gap-2.5">
+    <header className="relative z-50  shrink-0 border-b border-border-subtle bg-surface/80 backdrop-blur-xl">
+      <nav className="flex h-16 w-full items-center justify-between px-4 sm:px-6">
+        {/* Left — Logo */}
+        <Link href="/" className="flex shrink-0 items-center gap-2.5">
           <Logo size={34} />
           <span className="text-lg font-bold tracking-tight text-foreground">
             AutoTrade
           </span>
         </Link>
 
-        <div className="flex items-center gap-1">
-          <ul className="flex items-center gap-1 rounded-full border border-border-subtle bg-surface-sunken p-1">
-            {links.map((link) => (
-              <li key={link.href}>
-                <Link
-                  href={link.href}
-                  className={`rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${
-                    isActive(link.href)
-                      ? "bg-gradient-to-r from-brand-500 to-accent-500 text-white shadow-sm"
-                      : "text-muted hover:text-foreground"
-                  }`}
-                >
-                  {link.label}
-                </Link>
-              </li>
-            ))}
-          </ul>
+        {/* Center — Nav links (desktop only) */}
+        <ul className="absolute left-1/2 top-1/2 hidden -translate-x-1/2 -translate-y-1/2 items-center gap-1 md:flex">
+          {links.map((link) => (
+            <li key={link.href}>
+              <Link
+                href={link.href}
+                className={`relative px-4 py-2 text-sm font-medium transition-colors ${
+                  isActive(link.href)
+                    ? "text-foreground"
+                    : "text-muted hover:text-foreground"
+                }`}
+              >
+                {link.label}
+                {isActive(link.href) && (
+                  <span className="absolute inset-x-4 -bottom-[1.05rem] h-0.5 rounded-full bg-brand-500" />
+                )}
+              </Link>
+            </li>
+          ))}
+        </ul>
 
-          <div className="ml-3 hidden items-center gap-2 sm:flex">
-            {authLinks.map((link, i) => (
+        {/* Right — Language + Auth (desktop only) */}
+        <div className="flex  items-center gap-2" >
+          <LanguageSelector />
+          {user ? (
+            <form action={userLogout}>
+              <button
+                type="submit"
+                className="flex items-center gap-2 rounded-full px-4 py-2 text-sm font-medium text-muted transition-colors hover:text-foreground"
+              >
+                <User size={16} />
+                <span className="hidden sm:inline">{user.name}</span>
+                <LogOut size={14} className="opacity-60" />
+              </button>
+            </form>
+          ) : (
+            authLinks.map((link, i) => (
               <Link
                 key={link.href}
                 href={link.href}
@@ -61,10 +92,14 @@ export default function Navbar() {
               >
                 {link.label}
               </Link>
-            ))}
-          </div>
+            ))
+          )}
         </div>
+
+      
       </nav>
+
+      
     </header>
   );
 }

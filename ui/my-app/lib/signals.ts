@@ -3,7 +3,7 @@
 import { api } from "./api-client";
 
 export type SignalType = "BUY" | "SELL";
-export type SignalResolution = "5" | "30";
+export type SignalResolution = "1" | "5" | "30";
 
 export type AutotradeSignal = {
   id: number;
@@ -31,6 +31,20 @@ export type AutotradeSignal = {
 export async function fetchActiveSignals(): Promise<AutotradeSignal[]> {
   const res = await api.get<AutotradeSignal[]>("/autotrade-signals/active");
   return res.data;
+}
+
+export type ActiveAlarm = {
+  resolution: string;
+  signalType: string;
+  price: number;
+  timestamp: string;
+  candleTime: string;
+};
+
+/** Forming HA color-change alarms (same payload as WS `signal-alarm`). */
+export async function fetchActiveAlarms(): Promise<ActiveAlarm[]> {
+  const res = await api.get<ActiveAlarm[]>("/autotrade-signals/alarms");
+  return res.data ?? [];
 }
 
 export async function fetchActiveSignalByResolution(

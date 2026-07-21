@@ -50,6 +50,17 @@ export class RedisService implements OnModuleDestroy {
     }
   }
 
+  /** SET if Not eXists — returns true when the lock was acquired. */
+  async setNx(key: string, value: string, ttlSeconds: number): Promise<boolean> {
+    const result = await this.client.set(key, value, 'EX', ttlSeconds, 'NX');
+    return result === 'OK';
+  }
+
+  /** Generic delete. */
+  async del(key: string): Promise<void> {
+    await this.client.del(key);
+  }
+
   /** Append a profit point to a signal's live sequence in Redis. */
   async appendProfitPoint(signalId: number, point: ProfitPoint): Promise<void> {
     const k = this.key(signalId);
