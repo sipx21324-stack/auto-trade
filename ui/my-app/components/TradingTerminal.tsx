@@ -15,7 +15,6 @@ import {
   getAnonymousUserId,
   cancelBet,
   closeBet,
-  closeAllBets,
 } from "@/lib/bets";
 import { useSignalEvents } from "@/lib/useSignalEvents";
 import { useLivePrice } from "@/lib/useLivePrice";
@@ -28,27 +27,38 @@ export type TerminalProfile = {
   role?: { name: string; slug: string } | null;
 } | null;
 
-/** Matches backend closeAssociatedBets / resolvePayout math. */
+export type TerminalStats = {
+  openCount: number;
+  pendingCount: number;
+  unrealized: number;
+  exposure: number;
+  realized: number;
+};
+
+/** Matches backend closeAssociatedBets / resolvePayout math.
+ * frozenAmount = position notional; pnl% = price move (no extra leverage multiply).
+ * roePct = return on risk budget (amount) when amount is set.
+ */
 export function computePositionPnl(
   bet: Bet,
   markPrice: number | null,
 ): { pricePct: number | null; roePct: number | null; usd: number | null } {
   const entry = bet.entryPrice != null ? Number(bet.entryPrice) : null;
   const leverage = Math.max(1, Number(bet.leverage) || 1);
+  const riskBudget = Number(bet.amount) || 0;
   const notional =
     bet.frozenAmount != null
       ? Number(bet.frozenAmount)
-      : Number(bet.amount) * leverage;
+      : riskBudget * leverage;
 
   if (bet.status === "WON" || bet.status === "LOST") {
-    const roePct =
+    const pricePct =
       bet.pnlPercentage != null ? Number(bet.pnlPercentage) : null;
-    if (roePct == null) return { pricePct: null, roePct: null, usd: null };
-    return {
-      pricePct: leverage > 0 ? roePct / leverage : roePct,
-      roePct,
-      usd: (roePct / 100) * notional,
-    };
+    if (pricePct == null) return { pricePct: null, roePct: null, usd: null };
+    const usd = (pricePct / 100) * notional;
+    const roePct =
+      riskBudget > 0 ? (usd / riskBudget) * 100 : pricePct * leverage;
+    return { pricePct, roePct, usd };
   }
 
   if (!entry || entry <= 0 || markPrice == null || markPrice <= 0) {
@@ -57,8 +67,9 @@ export function computePositionPnl(
 
   const dir = bet.betDirection === "SELL" ? -1 : 1;
   const pricePct = ((markPrice - entry) / entry) * 100 * dir;
-  const roePct = pricePct * leverage;
-  const usd = (roePct / 100) * notional;
+  const usd = (pricePct / 100) * notional;
+  const roePct =
+    riskBudget > 0 ? (usd / riskBudget) * 100 : pricePct * leverage;
   return { pricePct, roePct, usd };
 }
 
@@ -91,9 +102,14 @@ function fmtTime(iso: string): string {
 export default function TradingTerminal({
   currentPrice: priceProp,
   profile,
+  compact = false,
+  onStatsChange,
 }: {
   currentPrice?: number | null;
   profile?: TerminalProfile;
+  /** Hide verbose title chrome when nested in dashboard strip */
+  compact?: boolean;
+  onStatsChange?: (stats: TerminalStats) => void;
 }) {
   const livePrice = useLivePrice();
   const markPrice = livePrice ?? priceProp ?? null;
@@ -195,18 +211,6 @@ export default function TradingTerminal({
     }
   };
 
-  const handleCloseAll = async () => {
-    setActionLoading(-1);
-    setError(null);
-    try {
-      await closeAllBets(myUserId);
-      await Promise.all([loadOpen(), loadHistory()]);
-    } catch {
-      setError("Could not close all positions.");
-    } finally {
-      setActionLoading(null);
-    }
-  };
 
   const stats = useMemo(() => {
     let unrealized = 0;
@@ -242,6 +246,23 @@ export default function TradingTerminal({
     };
   }, [openBets, pendingBets, historyBets, markPrice]);
 
+  useEffect(() => {
+    onStatsChange?.({
+      openCount: stats.openCount,
+      pendingCount: stats.pendingCount,
+      unrealized: stats.unrealized,
+      exposure: stats.exposure,
+      realized: stats.realized,
+    });
+  }, [
+    stats.openCount,
+    stats.pendingCount,
+    stats.unrealized,
+    stats.exposure,
+    stats.realized,
+    onStatsChange,
+  ]);
+
   const tabs: { id: Tab; label: string; count: number }[] = [
     { id: "positions", label: "Positions", count: stats.openCount },
     { id: "pending", label: "Pending", count: stats.pendingCount },
@@ -249,22 +270,32 @@ export default function TradingTerminal({
   ];
 
   return (
-    <section className="flex h-full min-h-[280px] flex-col overflow-hidden rounded-xl border border-border-subtle bg-surface">
+    <section
+      className={`flex h-full flex-col overflow-hidden border border-border-subtle bg-surface ${
+        compact ? "min-h-0 rounded-lg" : "min-h-[280px] rounded-xl"
+      }`}
+    >
       {/* ── Title bar ───────────────────────────────────────────── */}
-      <header className="flex flex-wrap items-center gap-3 border-b border-border-subtle px-4 py-2.5">
-        <div className="flex items-center gap-2">
-          <span className="grid h-6 w-6 place-items-center rounded-md bg-brand-500/15 text-[10px] font-black text-brand-500">
-            TX
-          </span>
-          <div>
-            <h2 className="text-xs font-semibold tracking-wide text-foreground">
-              Trading Terminal
-            </h2>
-            <p className="text-[10px] text-muted">BTC/USDT · Live mark</p>
+      <header
+        className={`flex flex-wrap items-center gap-2 border-b border-border-subtle ${
+          compact ? "px-2.5 py-1.5" : "gap-3 px-4 py-2.5"
+        }`}
+      >
+        {!compact && (
+          <div className="flex items-center gap-2">
+            <span className="grid h-6 w-6 place-items-center rounded-md bg-brand-500/15 text-[10px] font-black text-brand-500">
+              TX
+            </span>
+            <div>
+              <h2 className="text-xs font-semibold tracking-wide text-foreground">
+                Trading Terminal
+              </h2>
+              <p className="text-[10px] text-muted">BTC/USDT · Live mark</p>
+            </div>
           </div>
-        </div>
+        )}
 
-        <div className="ml-auto flex flex-wrap items-center gap-4">
+        <div className={`flex flex-wrap items-center gap-3 ${compact ? "" : "ml-auto gap-4"}`}>
           <Metric
             label="Mark"
             value={markPrice != null ? `$${fmtPrice(markPrice)}` : "—"}
@@ -276,29 +307,24 @@ export default function TradingTerminal({
             tone={stats.unrealized >= 0 ? "profit" : "loss"}
             mono
           />
-          <Metric
-            label="Exposure"
-            value={`$${stats.exposure.toLocaleString(undefined, { maximumFractionDigits: 0 })}`}
-            mono
-          />
-          <Metric
-            label="Realized"
-            value={fmtUsd(stats.realized)}
-            tone={stats.realized >= 0 ? "profit" : "loss"}
-            mono
-          />
-          {stats.winRate != null && (
-            <Metric label="Win rate" value={`${stats.winRate.toFixed(0)}%`} mono />
+          {!compact && (
+            <>
+              <Metric
+                label="Exposure"
+                value={`$${stats.exposure.toLocaleString(undefined, { maximumFractionDigits: 0 })}`}
+                mono
+              />
+              <Metric
+                label="Realized"
+                value={fmtUsd(stats.realized)}
+                tone={stats.realized >= 0 ? "profit" : "loss"}
+                mono
+              />
+              {stats.winRate != null && (
+                <Metric label="Win rate" value={`${stats.winRate.toFixed(0)}%`} mono />
+              )}
+            </>
           )}
-
-          <button
-            type="button"
-            onClick={handleCloseAll}
-            disabled={actionLoading === -1 || stats.openCount === 0}
-            className="rounded-md border border-loss-500/25 bg-loss-500/10 px-2.5 py-1 text-[10px] font-semibold text-loss-500 transition hover:bg-loss-500/20 disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            {actionLoading === -1 ? "Closing…" : "Close all"}
-          </button>
         </div>
       </header>
 

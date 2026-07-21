@@ -91,16 +91,40 @@ export class AutotradeController {
     };
   }
 
-  @Get('profit-history/bulk')
-  async getProfitHistoryBulk(@Query('resolution') resolution?: string) {
-    const where: Record<string, string> = {};
-    if (resolution) where.resolution = resolution;
+  /**
+   * Per-TF (or all) strategy analytics for history UI and backtest iteration.
+   * Query: resolution?, from?, to?
+   */
+  @Get('analytics')
+  async getAnalytics(
+    @Query('resolution') resolution?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ) {
+    return this.autotradeService.getSignalAnalytics({ resolution, from, to });
+  }
 
-    const signals = await this.autotradeSignalRepository.find({
-      where,
-      order: { timestamp: 'DESC' },
-      take: 50,
-    });
+  @Get('profit-history/bulk')
+  async getProfitHistoryBulk(
+    @Query('resolution') resolution?: string,
+    @Query('from') from?: string,
+  ) {
+    const qb = this.autotradeSignalRepository
+      .createQueryBuilder('s')
+      .orderBy('s.timestamp', 'DESC')
+      .take(400);
+
+    if (resolution) {
+      qb.andWhere('s.resolution = :resolution', { resolution });
+    }
+    if (from) {
+      qb.andWhere('(s.timestamp >= :from OR s.status = :activeStatus)', {
+        from: new Date(from),
+        activeStatus: 'ACTIVE',
+      });
+    }
+
+    const signals = await qb.getMany();
 
     const result: Record<string, unknown>[] = [];
 

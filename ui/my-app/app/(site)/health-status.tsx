@@ -5,9 +5,8 @@ import { PulseDot } from "@/components/ui";
 
 type HealthState = "loading" | "online" | "offline";
 
-export default function HealthStatus() {
+export default function HealthStatus({ compact = false }: { compact?: boolean }) {
   const [health, setHealth] = useState<HealthState>("loading");
-  const [timestamp, setTimestamp] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -16,14 +15,11 @@ export default function HealthStatus() {
       try {
         const res = await fetch("/api/health", { cache: "no-store" });
         if (!res.ok) throw new Error("bad status");
-        const data = (await res.json()) as { timestamp?: string };
         if (!active) return;
         setHealth("online");
-        setTimestamp(data.timestamp ?? null);
       } catch {
         if (!active) return;
         setHealth("offline");
-        setTimestamp(null);
       }
     };
 
@@ -36,7 +32,22 @@ export default function HealthStatus() {
   }, []);
 
   const label =
-    health === "online" ? "Live" : health === "offline" ? "Offline" : "Connecting…";
+    health === "online" ? "Live" : health === "offline" ? "Offline" : "…";
+
+  if (compact) {
+    return (
+      <div className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-medium text-muted">
+        {health === "loading" ? (
+          <span className="h-1.5 w-1.5 rounded-full bg-warn-500 animate-pulse" />
+        ) : (
+          <PulseDot tone={health === "online" ? "profit" : "loss"} />
+        )}
+        <span className={health === "online" ? "text-foreground" : undefined}>
+          {label}
+        </span>
+      </div>
+    );
+  }
 
   return (
     <div className="flex items-center gap-2.5 rounded-full border border-border-subtle bg-surface-sunken px-4 py-2">
@@ -46,11 +57,6 @@ export default function HealthStatus() {
         <PulseDot tone={health === "online" ? "profit" : "loss"} />
       )}
       <span className="text-sm font-medium text-foreground">{label}</span>
-      {timestamp && (
-        <span className="hidden text-xs text-muted sm:inline tabular">
-          · {new Date(timestamp).toLocaleTimeString()}
-        </span>
-      )}
     </div>
   );
 }

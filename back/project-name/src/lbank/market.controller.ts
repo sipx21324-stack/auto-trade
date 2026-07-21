@@ -1,6 +1,12 @@
 import { Controller, Get, Param, Query } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse } from '@nestjs/swagger';
 import { LBankService, Ticker } from './lbank.service';
+import {
+  MARKET_SYMBOLS,
+  resolveMarketSymbolId,
+  findMarketSymbol,
+  pricescaleFor,
+} from './market-symbols';
 
 @ApiTags('market')
 @Controller('market')
@@ -13,32 +19,69 @@ export class MarketController {
     return this.lbank.getWsDiagnostics();
   }
 
+  @Get('symbols')
+  @ApiOperation({
+    summary: 'Chart instruments (LBank spot) — crypto + gold (PAXG)',
+  })
+  listSymbols() {
+    return {
+      source: 'lbank',
+      default: 'btc_usdt',
+      symbols: MARKET_SYMBOLS.map((s) => ({
+        id: s.id,
+        ticker: s.ticker,
+        base: s.base,
+        quote: s.quote,
+        name: s.name,
+        assetClass: s.assetClass,
+        short: s.short,
+        priceDecimals: s.priceDecimals,
+        pricescale: pricescaleFor(s),
+      })),
+    };
+  }
+
   @Get('ticker/:symbol')
   @ApiOperation({ summary: 'Get 24h ticker for a pair (REST)' })
   @ApiResponse({ status: 200, type: Object })
   getTicker(@Param('symbol') symbol: string): Promise<Ticker> {
-    return this.lbank.getTicker(symbol);
+    return this.lbank.getTicker(resolveMarketSymbolId(this.lbank.sanitizeSymbol(symbol)));
   }
 
   @Get('ticker')
   @ApiOperation({ summary: 'Get 24h ticker (defaults to btc_usdt)' })
-  getTickerQuery(@Query('symbol') symbol = "btc_usdt"): Promise<Ticker> {
-    return this.lbank.getTicker(symbol);
+  getTickerQuery(@Query('symbol') symbol = 'btc_usdt'): Promise<Ticker> {
+    return this.lbank.getTicker(
+      resolveMarketSymbolId(this.lbank.sanitizeSymbol(symbol)),
+    );
   }
 
   @Get('klines/:symbol')
-  @ApiOperation({ summary: 'Get historical OHLCV candles (TradingView format)' })
-  getKlines(
+  @ApiOperation({
+    summary: 'Historical OHLCV candles normalized for TradingView charts',
+  })
+  async getKlines(
     @Param('symbol') symbol: string,
-    @Query('resolution') resolution = "60",
-    @Query('size') size = "200",
+    @Query('resolution') resolution = '60',
+    @Query('size') size = '200',
     @Query('to') to?: string,
   ) {
-    return this.lbank.getKlines(
-      symbol,
-      resolution,
+    const id = resolveMarketSymbolId(this.lbank.sanitizeSymbol(symbol));
+    const meta = findMarketSymbol(id);
+    const res = resolution || '60';
+    const bars = await this.lbank.getKlines(
+      id,
+      res,
       parseInt(size, 10) || 200,
       to ? parseInt(to, 10) : undefined,
     );
+    return {
+      symbol: id,
+      ticker: meta?.ticker ?? id.toUpperCase().replace('_', '/'),
+      resolution: res,
+      priceDecimals: meta?.priceDecimals ?? 2,
+      count: bars.length,
+      bars: this.lbank.normalizeChartBars(bars),
+    };
   }
 }

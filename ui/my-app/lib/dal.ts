@@ -247,6 +247,7 @@ export type AutoSubscriptionView = {
   accountId: number;
   resolution: string;
   amount: number;
+  riskPercent?: number;
   leverage: number;
   status: string;
   createdAt: string;

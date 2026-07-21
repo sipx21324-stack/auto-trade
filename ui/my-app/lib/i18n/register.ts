@@ -35,7 +35,7 @@ const translations: Record<Lang, Record<string, string>> = {
     "step2.footerLink": "ورود",
 
     // Common
-    "app.name": "AutoTrade",
+    "app.name": "CELORAX",
     "lang.label": "زبان",
 
     // Navbar
@@ -106,7 +106,7 @@ const translations: Record<Lang, Record<string, string>> = {
     "step2.footerLink": "تسجيل الدخول",
 
     // Common
-    "app.name": "AutoTrade",
+    "app.name": "CELORAX",
     "lang.label": "اللغة",
 
     // Navbar
@@ -177,7 +177,7 @@ const translations: Record<Lang, Record<string, string>> = {
     "step2.footerLink": "Войти",
 
     // Common
-    "app.name": "AutoTrade",
+    "app.name": "CELORAX",
     "lang.label": "Язык",
 
     // Navbar

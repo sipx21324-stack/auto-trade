@@ -1,12 +1,20 @@
 import type { Metadata } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
+import { Oxanium, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import RouteLoader from "@/components/RouteLoader";
 import Providers from "@/components/Providers";
 
-const geistSans = Geist({
-  variable: "--font-geist-sans",
+/** Wide tech sans — pairs with the CELORAX wordmark tracking. */
+const oxanium = Oxanium({
+  variable: "--font-body",
   subsets: ["latin"],
+  weight: ["400", "500", "600", "700"],
+});
+
+const display = Oxanium({
+  variable: "--font-display",
+  subsets: ["latin"],
+  weight: ["600", "700"],
 });
 
 const geistMono = Geist_Mono({
@@ -15,8 +23,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "AutoTrade",
-  description: "Automated trading, coming soon.",
+  title: "CELORAX",
+  description: "Build beyond limits — automated Bitcoin trading.",
 };
 
 export default function RootLayout({
@@ -27,9 +35,9 @@ export default function RootLayout({
   return (
     <html
       lang="en"
-      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
+      className={`${oxanium.variable} ${display.variable} ${geistMono.variable} h-full antialiased`}
     >
-      <body className="h-full flex flex-col">
+      <body className="flex h-full flex-col">
         <Providers>
           <RouteLoader />
           {children}

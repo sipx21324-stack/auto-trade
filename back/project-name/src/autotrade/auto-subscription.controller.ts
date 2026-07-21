@@ -32,11 +32,12 @@ export class AutoSubscriptionController {
   async set(@Request() req: any, @Body() body: {
     accountId: number;
     resolution: string;
-    amount: number;
+    amount?: number;
     leverage?: number;
+    riskPercent?: number;
   }) {
     const user = req.user;
-    this.logger.log(`[AUTO-SUB] POST /auto-subscriptions | user.id=${user?.id} (${typeof user?.id}) | user.email=${user?.email} | user.role=${user?.role?.slug} | body.accountId=${body.accountId} (${typeof body.accountId}) | body.resolution=${body.resolution} | body.amount=${body.amount}`);
+    this.logger.log(`[AUTO-SUB] POST /auto-subscriptions | user.id=${user?.id} (${typeof user?.id}) | user.email=${user?.email} | user.role=${user?.role?.slug} | body.accountId=${body.accountId} (${typeof body.accountId}) | body.resolution=${body.resolution} | body.riskPercent=${body.riskPercent} | body.amount=${body.amount}`);
     if (!user) throw new BadRequestException('Authentication required');
 
     // findOne already validates ownership via findOwned (admin bypass included)
@@ -44,12 +45,15 @@ export class AutoSubscriptionController {
     this.logger.log(`[AUTO-SUB] Account found: account.id=${account.id} | account.userId=${account.userId} (${typeof account.userId}) | user.id=${user.id} (${typeof user.id})`);
 
     const leverage = body.leverage ?? 1;
+    const riskPercent = body.riskPercent ?? 1;
+    const amount = body.amount ?? 0;
     const sub = await this.subService.setAuto(
       `u:${user.id}`,
       account.id,
       body.resolution,
-      body.amount,
+      amount,
       leverage,
+      riskPercent,
     );
 
     // If a signal is already ACTIVE on this TF, open the trade now.
@@ -58,8 +62,9 @@ export class AutoSubscriptionController {
         `u:${user.id}`,
         account.id,
         body.resolution,
-        body.amount,
+        amount,
         leverage,
+        riskPercent,
       );
       if (bet) {
         this.logger.log(

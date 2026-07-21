@@ -23,12 +23,16 @@ export class AutoSubscriptionService {
     resolution: string,
     amount: number,
     leverage: number,
+    riskPercent = 1,
   ): Promise<AutoSubscription> {
     if (!VALID_RESOLUTIONS.includes(resolution)) {
       throw new BadRequestException(`Invalid resolution. Allowed: ${VALID_RESOLUTIONS.join(', ')}`);
     }
-    if (amount <= 0) {
-      throw new BadRequestException('Amount must be greater than 0');
+    if (riskPercent <= 0 || riskPercent > 10) {
+      throw new BadRequestException('riskPercent must be between 0.01 and 10');
+    }
+    if (amount < 0) {
+      throw new BadRequestException('Amount must be >= 0');
     }
     if (leverage < 1 || leverage > 100) {
       throw new BadRequestException('Leverage must be between 1 and 100');
@@ -53,9 +57,18 @@ export class AutoSubscriptionService {
       sub.accountId = accountId;
       sub.amount = amount;
       sub.leverage = leverage;
+      sub.riskPercent = riskPercent;
       sub.status = 'ACTIVE';
     } else {
-      sub = this.repo.create({ userId, accountId, resolution, amount, leverage, status: 'ACTIVE' });
+      sub = this.repo.create({
+        userId,
+        accountId,
+        resolution,
+        amount,
+        leverage,
+        riskPercent,
+        status: 'ACTIVE',
+      });
     }
 
     return this.repo.save(sub);

@@ -25,11 +25,50 @@ const RESOLUTIONS = [
   { value: '30', label: '30m' },
 ];
 
+/**
+ * Strategy knobs — change these to iterate / backtest without hunting through code.
+ * HTF_BIAS: lower TF → higher TF. Entries on the lower TF are only taken when
+ * the signal direction matches the last-closed Heikin Ashi color of the HTF.
+ * NO_TRADE_WEEKDAYS: JS weekday numbers (0=Sun … 6=Sat). Sat+Sun = market closed.
+ * TIMEZONE: calendar day for the weekend rule (Asia/Tehran by default).
+ * MIN_RISK_FRAC: floor used only when scoring maxFavorableR (MFE), so
+ * microscopic HA ranges do not explode into thousands of R. Entries are NOT skipped.
+ */
+const STRATEGY = {
+  HTF_BIAS: { '5': '30' } as Readonly<Record<string, string>>,
+  /** Saturday + Sunday — no new autotrade entries. */
+  NO_TRADE_WEEKDAYS: [0, 6] as ReadonlyArray<number>,
+  TIMEZONE: process.env.AUTOTRADE_TZ ?? 'Asia/Tehran',
+  MIN_RISK_FRAC: Number(process.env.AUTOTRADE_MIN_RISK_FRAC ?? '0.0002'),
+} as const;
+
+const WEEKDAY_SHORT_TO_NUM: Record<string, number> = {
+  Sun: 0,
+  Mon: 1,
+  Tue: 2,
+  Wed: 3,
+  Thu: 4,
+  Fri: 5,
+  Sat: 6,
+};
+
+/** Default kline window for historical seed / reseed (~30d of 5m bars). */
+const SEED_KLINE_SIZE = 200;
+/** Days of history to rebuild on `npm run reseed:autotrade` (override via RESEED_DAYS). */
+const RESEED_DEFAULT_DAYS = 30;
+
 @Injectable()
 export class AutotradeService implements OnApplicationBootstrap {
   private readonly logger = new Logger(AutotradeService.name);
 
   private readonly webhookUrl = process.env.WEBHOOK_URL || '';
+
+  /** Short-lived cache so 5m monitor/confirm cycles share one 30m HA fetch. */
+  private htfHaCache: {
+    resolution: string;
+    candles: HeikinAshiCandle[];
+    fetchedAt: number;
+  } | null = null;
 
   constructor(
     private readonly lbankService: LBankService,
@@ -50,6 +89,24 @@ export class AutotradeService implements OnApplicationBootstrap {
     this.logger.log('Bootstrap: ensuring baseline signals…');
     const symbol = 'btc_usdt';
 
+    // Patch buffered historical SLs onto HA extremes (idempotent)
+    try {
+      await this.backfillTradeLevelsFromCandleData();
+    } catch (error) {
+      this.logger.warn(
+        `SL/TP backfill failed: ${(error as Error).message}`,
+      );
+    }
+
+    // Keep at most one ACTIVE per resolution (duplicate rows break history/desk)
+    try {
+      await this.dedupeActiveSignals();
+    } catch (error) {
+      this.logger.warn(
+        `ACTIVE dedupe failed: ${(error as Error).message}`,
+      );
+    }
+
     for (const res of RESOLUTIONS) {
       try {
         const existing = await this.autotradeSignalRepository.count({
@@ -64,18 +121,24 @@ export class AutotradeService implements OnApplicationBootstrap {
           continue;
         }
 
-        const klines = await this.lbankService.getKlines(symbol, res.value, 100);
+        const klines = await this.lbankService.getKlines(
+          symbol,
+          res.value,
+          SEED_KLINE_SIZE,
+        );
         if (klines.length < 3) {
           this.logger.warn(`[${res.label}] Not enough klines, skipping.`);
           continue;
         }
 
         const haCandles = this.calculateHeikinAshi(klines);
+        const htfHa = await this.loadHtfHaForResolution(res.value, symbol);
         const saved = await this.seedHistoricalSignals(
           haCandles,
           klines,
           symbol,
           res.value,
+          htfHa,
         );
         this.logger.log(`[${res.label}] Seeded ${saved} historical signals.`);
       } catch (error) {
@@ -210,25 +273,22 @@ export class AutotradeService implements OnApplicationBootstrap {
         const forming = haCandles[formingIndex];
         const lastClosed = haCandles[lastClosedIndex];
 
-        // Tip must be the live forming bar. If klines are stale, last bar is
-        // already closed — comparing two closed HA colors causes false alarms.
         const tipTimeMs = Number(forming.time);
         const tipAgeMs = Date.now() - tipTimeMs;
         const periodMs = res.ttlSec * 1000;
-        if (!Number.isFinite(tipTimeMs) || tipAgeMs > periodMs) {
-          const staleActive = await this.redisService.get(
-            `alarm:active:${res.value}`,
-          );
-          if (staleActive) {
-            await this.redisService.del(`alarm:active:${res.value}`);
-            await this.redisService.del(`alarm:${res.value}:${staleActive}`);
-            this.marketGateway.emitAlarmClear({
-              resolution: res.value,
-              reason: 'stale-tip',
-            });
-          }
-          this.logger.debug(
-            `[${res.label}] skip alarm — tip stale age=${Math.round(tipAgeMs / 1000)}s`,
+        const tipIsClosed = Number.isFinite(tipTimeMs) && tipAgeMs > periodMs;
+
+        // Tip bar already closed but exchange hasn't published the next open yet.
+        // Treat tip as last-closed and confirm any pending alarm / flip immediately
+        // (otherwise we clear the alarm and wait another full candle).
+        if (tipIsClosed) {
+          await this.confirmAlarmOrFlipAtIndex(
+            haCandles,
+            klines,
+            symbol,
+            res.value,
+            res.label,
+            formingIndex, // closed tip
           );
           continue;
         }
@@ -238,7 +298,6 @@ export class AutotradeService implements OnApplicationBootstrap {
         const closedIsGreen = lastClosed.close > lastClosed.open;
         const closedIsRed = lastClosed.close < lastClosed.open;
 
-        // Doji / flat body on forming → not a clear color change
         const formingHasColor = formingIsGreen || formingIsRed;
         const colorDiffers =
           formingHasColor &&
@@ -249,19 +308,39 @@ export class AutotradeService implements OnApplicationBootstrap {
         const activeKey = `alarm:active:${res.value}`;
         const activeCandle = await this.redisService.get(activeKey);
 
-        // Candle rolled over while an alarm was showing → clear it
-        // (confirmed path also clears; this covers "reverted before close").
+        // Forming bar rolled to a new candle — the previous alarm candle just closed.
+        // Confirm the trade NOW (candle 2 starts with the new signal), don't only clear.
         if (activeCandle && activeCandle !== candleTime) {
-          await this.redisService.del(activeKey);
-          this.marketGateway.emitAlarmClear({
-            resolution: res.value,
-            reason: 'candle-rollover',
-          });
+          const closedIdx = this.findHaIndexByIso(haCandles, activeCandle);
+          const idx =
+            closedIdx >= 1
+              ? closedIdx
+              : new Date(lastClosed.time).toISOString() === activeCandle
+                ? lastClosedIndex
+                : -1;
+          if (idx >= 1) {
+            await this.confirmAlarmOrFlipAtIndex(
+              haCandles,
+              klines,
+              symbol,
+              res.value,
+              res.label,
+              idx,
+            );
+          } else {
+            await this.redisService.del(activeKey);
+            await this.redisService.del(`alarm:${res.value}:${activeCandle}`);
+            this.marketGateway.emitAlarmClear({
+              resolution: res.value,
+              reason: 'candle-rollover',
+            });
+          }
         }
 
+        const activeAfter = await this.redisService.get(activeKey);
+
         if (!colorDiffers) {
-          // Color reverted to match last closed — cancel the alarm
-          if (activeCandle === candleTime) {
+          if (activeAfter === candleTime) {
             await this.redisService.del(activeKey);
             await this.redisService.del(alarmKey);
             this.logger.log(
@@ -277,8 +356,29 @@ export class AutotradeService implements OnApplicationBootstrap {
 
         const alarmDirection = formingIsGreen ? 'BUY' : 'SELL';
 
-        // Already alarming this same forming candle — keep UI state, don't spam
-        if (activeCandle === candleTime) {
+        // 5m alarms must match 30m HA; no alarms on Sat/Sun (market closed)
+        if (
+          !(await this.isEntryAllowed(
+            res.value,
+            alarmDirection,
+            Number(forming.time),
+          ))
+        ) {
+          if (activeAfter === candleTime) {
+            await this.redisService.del(activeKey);
+            await this.redisService.del(alarmKey);
+            this.marketGateway.emitAlarmClear({
+              resolution: res.value,
+              reason: 'entry-blocked',
+            });
+            this.logger.log(
+              `[${res.label}] ALARM cleared — ${alarmDirection} blocked (weekend or HTF)`,
+            );
+          }
+          continue;
+        }
+
+        if (activeAfter === candleTime) {
           continue;
         }
 
@@ -310,6 +410,78 @@ export class AutotradeService implements OnApplicationBootstrap {
       } catch (error) {
         this.logger.error(`[${res.label}] Monitor error: ${(error as Error).message}`);
       }
+    }
+  }
+
+  /** Find HA candle index by ISO open time. */
+  private findHaIndexByIso(haCandles: HeikinAshiCandle[], iso: string): number {
+    const target = new Date(iso).getTime();
+    if (Number.isNaN(target)) return -1;
+    return haCandles.findIndex((c) => Number(c.time) === target);
+  }
+
+  /**
+   * After an alarm candle closes: confirm signal + open trades if that closed
+   * HA bar still differs in color from the prior closed bar.
+   */
+  private async confirmAlarmOrFlipAtIndex(
+    haCandles: HeikinAshiCandle[],
+    rawKlines: Array<{ time: number; open: number; high: number; low: number; close: number; volume: number }>,
+    symbol: string,
+    resolution: string,
+    label: string,
+    closedIndex: number,
+  ) {
+    if (closedIndex < 1) return;
+
+    const closed = haCandles[closedIndex];
+    const prev = haCandles[closedIndex - 1];
+    const closedIso = new Date(closed.time).toISOString();
+    const activeKey = `alarm:active:${resolution}`;
+    const alarmKey = `alarm:${resolution}:${closedIso}`;
+
+    const lastIsGreen = closed.close > closed.open;
+    const lastIsRed = closed.close < closed.open;
+    const prevIsGreen = prev.close > prev.open;
+    const prevIsRed = prev.close < prev.open;
+    const closedDir = lastIsGreen ? 'BUY' : lastIsRed ? 'SELL' : null;
+    const flipped =
+      !!closedDir &&
+      ((lastIsGreen && prevIsRed) || (lastIsRed && prevIsGreen));
+
+    const alarmDir = await this.redisService.get(alarmKey);
+    const activeCandle = await this.redisService.get(activeKey);
+
+    if (flipped && closedDir) {
+      this.logger.log(
+        `[${label}] Alarm candle closed → CONFIRM ${closedDir} @ ${closedIso}` +
+          (alarmDir ? ` (alarm was ${alarmDir})` : ''),
+      );
+      await this.confirmClosedColorChange(
+        haCandles,
+        rawKlines,
+        symbol,
+        resolution,
+        label,
+        closedIndex,
+        closedDir,
+        prevIsGreen,
+        lastIsGreen,
+      );
+      return;
+    }
+
+    // No flip on close (reverted) — drop alarm state if it pointed at this bar
+    if (activeCandle === closedIso || alarmDir) {
+      await this.redisService.del(activeKey);
+      await this.redisService.del(alarmKey);
+      this.marketGateway.emitAlarmClear({
+        resolution,
+        reason: flipped ? 'confirm-skip' : 'color-reverted-on-close',
+      });
+      this.logger.log(
+        `[${label}] Closed alarm candle ${closedIso} without confirm (reverted or doji)`,
+      );
     }
   }
 
@@ -386,6 +558,136 @@ export class AutotradeService implements OnApplicationBootstrap {
     return haCandles;
   }
 
+  /** BUY = green HA, SELL = red HA, null = doji. */
+  private haDirection(candle: HeikinAshiCandle): 'BUY' | 'SELL' | null {
+    if (candle.close > candle.open) return 'BUY';
+    if (candle.close < candle.open) return 'SELL';
+    return null;
+  }
+
+  /**
+   * Last-closed HTF Heikin Ashi direction at `atTimeMs`.
+   * A bar that opened at T is considered closed only once atTimeMs >= T + period.
+   */
+  private getHtfDirectionAt(
+    haHtf: HeikinAshiCandle[],
+    htfResolution: string,
+    atTimeMs: number,
+  ): 'BUY' | 'SELL' | null {
+    const periodMs = (parseInt(htfResolution, 10) || 30) * 60 * 1000;
+    let best: HeikinAshiCandle | null = null;
+    for (const c of haHtf) {
+      const t = Number(c.time);
+      if (!Number.isFinite(t)) continue;
+      if (t + periodMs <= atTimeMs) {
+        best = c;
+      }
+    }
+    return best ? this.haDirection(best) : null;
+  }
+
+  private async getHtfHaCandles(
+    htfResolution: string,
+    symbol = 'btc_usdt',
+    size = SEED_KLINE_SIZE,
+  ): Promise<HeikinAshiCandle[]> {
+    const now = Date.now();
+    if (
+      this.htfHaCache &&
+      this.htfHaCache.resolution === htfResolution &&
+      now - this.htfHaCache.fetchedAt < 10_000
+    ) {
+      return this.htfHaCache.candles;
+    }
+    const klines = await this.lbankService.getKlines(
+      symbol,
+      htfResolution,
+      size,
+    );
+    const candles = this.calculateHeikinAshi(klines);
+    this.htfHaCache = {
+      resolution: htfResolution,
+      candles,
+      fetchedAt: now,
+    };
+    return candles;
+  }
+
+  private async loadHtfHaForResolution(
+    resolution: string,
+    symbol = 'btc_usdt',
+  ): Promise<HeikinAshiCandle[] | undefined> {
+    const htfRes = STRATEGY.HTF_BIAS[resolution];
+    if (!htfRes) return undefined;
+    return this.getHtfHaCandles(htfRes, symbol);
+  }
+
+  /**
+   * Weekday 0=Sun … 6=Sat in STRATEGY.TIMEZONE.
+   */
+  private weekdayInStrategyTz(atTimeMs: number): number {
+    const wd = new Intl.DateTimeFormat('en-US', {
+      timeZone: STRATEGY.TIMEZONE,
+      weekday: 'short',
+    }).format(new Date(atTimeMs));
+    return WEEKDAY_SHORT_TO_NUM[wd] ?? new Date(atTimeMs).getUTCDay();
+  }
+
+  /** True on Sat/Sun (no new autotrade entries). */
+  private isNoTradeDay(atTimeMs: number): boolean {
+    const wd = this.weekdayInStrategyTz(atTimeMs);
+    return STRATEGY.NO_TRADE_WEEKDAYS.includes(wd);
+  }
+
+  /**
+   * Entry gate: weekend closed + optional HTF Heikin Ashi bias.
+   * Opposite flips still exit via confirmClosedColorChange / seed closeDraftAt.
+   */
+  private async isEntryAllowed(
+    resolution: string,
+    direction: string,
+    atTimeMs: number,
+    haHtf?: HeikinAshiCandle[],
+  ): Promise<boolean> {
+    if (this.isNoTradeDay(atTimeMs)) {
+      this.logger.log(
+        `[${resolution}m] SKIP ${direction} — market closed (Sat/Sun, ${STRATEGY.TIMEZONE})`,
+      );
+      return false;
+    }
+    return this.isEntryAllowedByHtf(resolution, direction, atTimeMs, haHtf);
+  }
+
+  /**
+   * Returns true when this TF has no HTF filter, or the entry direction matches
+   * the last-closed HTF Heikin Ashi color at `atTimeMs`.
+   */
+  private async isEntryAllowedByHtf(
+    resolution: string,
+    direction: string,
+    atTimeMs: number,
+    haHtf?: HeikinAshiCandle[],
+  ): Promise<boolean> {
+    const htfRes = STRATEGY.HTF_BIAS[resolution];
+    if (!htfRes) return true;
+
+    const candles = haHtf ?? (await this.getHtfHaCandles(htfRes));
+    const htfDir = this.getHtfDirectionAt(candles, htfRes, atTimeMs);
+    if (!htfDir) {
+      this.logger.warn(
+        `[${resolution}m] HTF ${htfRes}m HA color unknown at ${new Date(atTimeMs).toISOString()} — skip entry`,
+      );
+      return false;
+    }
+    if (htfDir !== direction) {
+      this.logger.log(
+        `[${resolution}m] SKIP ${direction} — HTF ${htfRes}m HA is ${htfDir === 'BUY' ? 'GREEN' : 'RED'}`,
+      );
+      return false;
+    }
+    return true;
+  }
+
   // ─── Core Signal Logic ────────────────────────────────────────────────
   private async processSignal(
     haCandles: HeikinAshiCandle[],
@@ -394,12 +696,30 @@ export class AutotradeService implements OnApplicationBootstrap {
     resolution: string,
     label: string,
   ) {
-    const lastClosedIndex = haCandles.length - 2;
-    const prevClosedIndex = haCandles.length - 3;
-
-    if (lastClosedIndex < 1 || prevClosedIndex < 0) {
+    if (haCandles.length < 3) {
       this.logger.warn(`[${label}] Not enough closed candles.`);
       return;
+    }
+
+    const tip = haCandles[haCandles.length - 1];
+    const periodMs = (parseInt(resolution, 10) || 5) * 60 * 1000;
+    const tipAgeMs = Date.now() - Number(tip.time);
+    // When exchange hasn't opened the next bar yet, tip is already closed.
+    const tipIsClosed = tipAgeMs > periodMs;
+    const lastClosedIndex = tipIsClosed
+      ? haCandles.length - 1
+      : haCandles.length - 2;
+    const prevClosedIndex = lastClosedIndex - 1;
+
+    if (prevClosedIndex < 0) {
+      this.logger.warn(`[${label}] Not enough closed candles.`);
+      return;
+    }
+
+    if (tipIsClosed) {
+      this.logger.debug(
+        `[${label}] Tip bar already closed (age ${Math.round(tipAgeMs / 1000)}s) — using tip as lastClosed`,
+      );
     }
 
     const lastClosed = haCandles[lastClosedIndex];
@@ -433,8 +753,6 @@ export class AutotradeService implements OnApplicationBootstrap {
       `[${label}] No adjacent color change — last: ${lastIsGreen ? 'GREEN' : 'RED'}, prev: ${prevIsGreen ? 'GREEN' : 'RED'}`,
     );
 
-    // If ACTIVE is out of sync with last-closed HA (e.g. stale cache / missed cron),
-    // walk back to the candle that started the current color and confirm it.
     await this.reconcileActiveWithLastClosed(
       haCandles,
       rawKlines,
@@ -448,6 +766,8 @@ export class AutotradeService implements OnApplicationBootstrap {
   /**
    * Confirms a trade signal on a CLOSED HA candle that flipped color vs the
    * previous closed candle. The forming candle only triggers ALARM (monitor).
+   * For filtered TFs (5m), a new entry is opened only when direction matches
+   * the last-closed HTF (30m) Heikin Ashi color — opposite flips still exit.
    */
   private async confirmClosedColorChange(
     haCandles: HeikinAshiCandle[],
@@ -477,6 +797,7 @@ export class AutotradeService implements OnApplicationBootstrap {
       this.logger.debug(
         `[${label}] ACTIVE already ${newDirection} — in sync with last closed HA`,
       );
+      await this.dedupeActiveSignals(resolution);
       return;
     }
 
@@ -491,7 +812,25 @@ export class AutotradeService implements OnApplicationBootstrap {
       `[${label}] Color changed: ${prevIsGreen ? 'GREEN' : 'RED'} → ${lastIsGreen ? 'GREEN' : 'RED'} = ${newDirection}`,
     );
 
+    // Always exit opposite ACTIVE on a color flip (even if entry is blocked)
     await this.closeActiveSignals(resolution, newDirection, label);
+
+    const entryOk = await this.isEntryAllowed(
+      resolution,
+      newDirection,
+      Number(lastClosed.time),
+    );
+    if (!entryOk) {
+      await this.redisService.del(`alarm:active:${resolution}`);
+      this.marketGateway.emitAlarmClear({
+        resolution,
+        reason: 'entry-blocked',
+      });
+      this.logger.log(
+        `[${label}] Flip closed prior trade but SKIPPED new ${newDirection} (weekend or HTF block)`,
+      );
+      return;
+    }
 
     const rawCandle = rawKlines[flipIndex];
     const tradeParams = this.computeTradeParams(lastClosed, newDirection, rawCandle);
@@ -506,6 +845,9 @@ export class AutotradeService implements OnApplicationBootstrap {
       signal.exitPrice = null as any;
       signal.exitedAt = null as any;
       signal.pnlPercentage = null as any;
+      signal.pnlR = null as any;
+      signal.maxFavorableR = 0 as any;
+      signal.exitReason = null;
       await this.autotradeSignalRepository.save(signal);
     } else {
       signal = await this.autotradeSignalRepository.save(
@@ -521,8 +863,13 @@ export class AutotradeService implements OnApplicationBootstrap {
         }),
       );
     }
+    if (signal.maxFavorableR == null) {
+      signal.maxFavorableR = 0;
+      await this.autotradeSignalRepository.save(signal);
+    }
+
     this.logger.log(
-      `[${label}] NEW ${newDirection} signal #${signal.id} | Entry: ${tradeParams.entryPrice} | SL: ${tradeParams.stopLoss} | TP: ${tradeParams.takeProfit}`,
+      `[${label}] NEW ${newDirection} signal #${signal.id} | Entry: ${tradeParams.entryPrice} | SL: ${tradeParams.stopLoss} (exits: SL|FLIP)`,
     );
 
     this.marketGateway.emitSignalConfirmed({
@@ -635,7 +982,143 @@ export class AutotradeService implements OnApplicationBootstrap {
   }
 
   // ─── Close Active Signals ─────────────────────────────────────────────
-  private async closeActiveSignals(resolution: string, newDirection: string, label: string) {
+  /** Detect hard SL (−1R) hit against live price. No take-profit exit. */
+  private checkStopAndTarget(
+    signal: AutotradeSignal,
+    currentPrice: number,
+  ): 'SL' | null {
+    const sl = signal.stopLoss != null ? Number(signal.stopLoss) : NaN;
+    const price = Number(currentPrice);
+    if (!Number.isFinite(price) || !Number.isFinite(sl)) return null;
+
+    if (signal.signalType === 'BUY' && price <= sl) return 'SL';
+    if (signal.signalType === 'SELL' && price >= sl) return 'SL';
+    return null;
+  }
+
+  /** Peak unrealized profit in R (≥ 0). Uses a risk floor so tiny SLs don't explode MFE. */
+  private computeFavorableR(
+    signalType: string,
+    entryPrice: number,
+    stopLoss: number | null | undefined,
+    extremePrice: number,
+  ): number | null {
+    const entry = Number(entryPrice);
+    const sl = stopLoss != null ? Number(stopLoss) : NaN;
+    const extreme = Number(extremePrice);
+    if (!Number.isFinite(entry) || !Number.isFinite(extreme) || !Number.isFinite(sl)) {
+      return null;
+    }
+    const actualRisk = Math.abs(entry - sl);
+    if (actualRisk <= 0) return null;
+    const minFrac =
+      STRATEGY.MIN_RISK_FRAC > 0 ? STRATEGY.MIN_RISK_FRAC : 0.0002;
+    const risk = Math.max(actualRisk, entry * minFrac);
+    const move = signalType === 'BUY' ? extreme - entry : entry - extreme;
+    return parseFloat(Math.max(0, move / risk).toFixed(4));
+  }
+
+  private bumpMaxFavorableR(
+    signal: AutotradeSignal,
+    price: number,
+  ): boolean {
+    const entry = Number(signal.entryPrice);
+    if (!Number.isFinite(entry)) return false;
+    const fav = this.computeFavorableR(
+      signal.signalType,
+      entry,
+      signal.stopLoss,
+      price,
+    );
+    if (fav == null) return false;
+    const prev =
+      signal.maxFavorableR != null ? Number(signal.maxFavorableR) : 0;
+    if (fav > prev + 1e-6) {
+      signal.maxFavorableR = parseFloat(fav.toFixed(4));
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Shared exit path: flush profit history, mark EXITED, close user bets.
+   * For SL, exitPrice is the level itself so risk is capped at −1R.
+   */
+  private async closeSignalAtLevel(
+    signal: AutotradeSignal,
+    reason: 'SL' | 'FLIP',
+    exitPrice: number,
+    label: string,
+    flipDirection?: string,
+  ): Promise<void> {
+    const entry = Number(signal.entryPrice);
+    if (!Number.isFinite(entry) || entry <= 0) {
+      this.logger.warn(
+        `[${label}] closeSignalAtLevel: signal #${signal.id} has invalid entry`,
+      );
+      return;
+    }
+
+    const exit = Number(exitPrice);
+    const pnlPercentage =
+      signal.signalType === 'BUY'
+        ? ((exit - entry) / entry) * 100
+        : ((entry - exit) / entry) * 100;
+    const pnlR = this.computePnlR(
+      signal.signalType,
+      entry,
+      signal.stopLoss,
+      exit,
+    );
+
+    await this.flushProfitToPostgres(signal.id, signal.resolution, entry);
+
+    signal.status = 'EXITED';
+    signal.exitPrice = exit;
+    signal.exitedAt = new Date();
+    signal.pnlPercentage = parseFloat(pnlPercentage.toFixed(2));
+    signal.pnlR = pnlR;
+    signal.exitReason = reason;
+    if (signal.maxFavorableR == null) {
+      signal.maxFavorableR = 0;
+    }
+    const exitMfe =
+      this.computeFavorableR(
+        signal.signalType,
+        entry,
+        signal.stopLoss,
+        exit,
+      ) ?? 0;
+    if (exitMfe > Number(signal.maxFavorableR)) {
+      signal.maxFavorableR = parseFloat(exitMfe.toFixed(4));
+    }
+    const rLabel =
+      pnlR != null ? ` | ${pnlR >= 0 ? '+' : ''}${pnlR.toFixed(2)}R` : '';
+    const mfeLabel =
+      signal.maxFavorableR != null
+        ? ` | max +${Number(signal.maxFavorableR).toFixed(2)}R`
+        : '';
+    const pctLabel = `${pnlPercentage >= 0 ? '+' : ''}${pnlPercentage.toFixed(2)}%`;
+
+    if (reason === 'SL') {
+      signal.message = `EXITED by STOP LOSS | Entry: $${entry} → Exit: $${exit} (${pctLabel}${rLabel}${mfeLabel})`;
+    } else {
+      signal.message = `EXITED by ${flipDirection ?? 'FLIP'} signal | Entry: $${entry} → Exit: $${exit} (${pctLabel}${rLabel}${mfeLabel})`;
+    }
+
+    await this.autotradeSignalRepository.save(signal);
+    this.logger.log(
+      `[${label}] CLOSED signal #${signal.id} (${signal.signalType}) → ${signal.message}`,
+    );
+
+    await this.closeAssociatedBets(signal.id, exit);
+  }
+
+  private async closeActiveSignals(
+    resolution: string,
+    newDirection: string,
+    label: string,
+  ) {
     const activeSignals = await this.autotradeSignalRepository.find({
       where: { resolution, status: 'ACTIVE' },
     });
@@ -644,24 +1127,25 @@ export class AutotradeService implements OnApplicationBootstrap {
       const ticker = await this.lbankService.getTicker('btc_usdt');
       const currentPrice = parseFloat(ticker.price);
 
-      const entry = Number(signal.entryPrice);
-      const pnlPercentage = signal.signalType === 'BUY'
-        ? ((currentPrice - entry) / entry) * 100
-        : ((entry - currentPrice) / entry) * 100;
-
-      // Flush Redis → Postgres before marking as EXITED
-      await this.flushProfitToPostgres(signal.id, signal.resolution, entry);
-
-      signal.status = 'EXITED';
-      signal.exitPrice = currentPrice;
-      signal.exitedAt = new Date();
-      signal.pnlPercentage = parseFloat(pnlPercentage.toFixed(2));
-      signal.message = `EXITED by ${newDirection} signal | Entry: $${entry} → Exit: $${currentPrice} (${pnlPercentage >= 0 ? '+' : ''}${pnlPercentage.toFixed(2)}%)`;
-
-      await this.autotradeSignalRepository.save(signal);
-      this.logger.log(`[${label}] CLOSED signal #${signal.id} (${signal.signalType}) → ${signal.message}`);
-
-      await this.closeAssociatedBets(signal.id, currentPrice);
+      // If price already breached SL (cron gap), honor the level — never worse than −1R
+      this.bumpMaxFavorableR(signal, currentPrice);
+      const hit = this.checkStopAndTarget(signal, currentPrice);
+      if (hit === 'SL') {
+        await this.closeSignalAtLevel(
+          signal,
+          'SL',
+          Number(signal.stopLoss),
+          label,
+        );
+      } else {
+        await this.closeSignalAtLevel(
+          signal,
+          'FLIP',
+          currentPrice,
+          label,
+          newDirection,
+        );
+      }
     }
   }
 
@@ -678,11 +1162,12 @@ export class AutotradeService implements OnApplicationBootstrap {
 
   private async closeSingleBet(bet: Bet, currentPrice: number) {
     const entryPrice = Number(bet.entryPrice);
-    const leverage = bet.leverage ?? 1;
+    // PnL% of notional (frozenAmount). Do NOT multiply leverage again —
+    // frozenAmount already is the position notional (amount×lev or risk-sized).
     const pnlPct =
       bet.betDirection === 'BUY'
-        ? ((currentPrice - entryPrice) / entryPrice) * 100 * leverage
-        : ((entryPrice - currentPrice) / entryPrice) * 100 * leverage;
+        ? ((currentPrice - entryPrice) / entryPrice) * 100
+        : ((entryPrice - currentPrice) / entryPrice) * 100;
 
     bet.status = pnlPct >= 0 ? 'WON' : 'LOST';
     bet.resultPrice = currentPrice;
@@ -704,7 +1189,239 @@ export class AutotradeService implements OnApplicationBootstrap {
     }
   }
 
+  /**
+   * Recompute stopLoss / pnlR from stored HA candleData so SLs sit flush
+   * on the flip extreme. No hard TP. Idempotent.
+   */
+  private async backfillTradeLevelsFromCandleData(): Promise<void> {
+    const signals = await this.autotradeSignalRepository.find();
+    let patched = 0;
+
+    for (const signal of signals) {
+      const candle = signal.candleData as
+        | { open?: number; high?: number; low?: number; close?: number }
+        | null;
+      const entry =
+        signal.entryPrice != null ? Number(signal.entryPrice) : NaN;
+      if (
+        !candle ||
+        candle.low == null ||
+        candle.high == null ||
+        !Number.isFinite(entry) ||
+        entry <= 0
+      ) {
+        continue;
+      }
+
+      const stopLoss =
+        signal.signalType === 'BUY' ? Number(candle.low) : Number(candle.high);
+      if (!Number.isFinite(stopLoss)) continue;
+
+      let pnlR: number | null = signal.pnlR != null ? Number(signal.pnlR) : null;
+      if (signal.status === 'EXITED' && signal.exitPrice != null) {
+        pnlR = this.computePnlR(
+          signal.signalType,
+          entry,
+          stopLoss,
+          Number(signal.exitPrice),
+        );
+      }
+
+      const sameSl =
+        signal.stopLoss != null &&
+        Math.abs(Number(signal.stopLoss) - stopLoss) < 1e-6;
+      const samePnlR =
+        (pnlR == null && signal.pnlR == null) ||
+        (pnlR != null &&
+          signal.pnlR != null &&
+          Math.abs(Number(signal.pnlR) - pnlR) < 1e-6);
+      const clearedTp =
+        signal.takeProfit == null && signal.riskRewardRatio == null;
+
+      if (sameSl && samePnlR && clearedTp) continue;
+
+      signal.stopLoss = stopLoss;
+      signal.takeProfit = null as any;
+      signal.riskRewardRatio = null as any;
+      signal.pnlR = pnlR;
+      await this.autotradeSignalRepository.save(signal);
+      patched += 1;
+    }
+
+    this.logger.log(
+      `SL backfill: patched ${patched} of ${signals.length} signal(s)`,
+    );
+  }
+
+  /**
+   * Keep newest ACTIVE per resolution; close older duplicates at market
+   * (or SL/TP if already breached). Fixes double rows that break desk/history.
+   */
+  private async dedupeActiveSignals(resolution?: string): Promise<void> {
+    const where: { status: string; resolution?: string } = { status: 'ACTIVE' };
+    if (resolution) where.resolution = resolution;
+
+    const actives = await this.autotradeSignalRepository.find({
+      where,
+      order: { id: 'DESC' },
+    });
+
+    const keptRes = new Set<string>();
+    let closed = 0;
+
+    for (const signal of actives) {
+      if (keptRes.has(signal.resolution)) {
+        const ticker = await this.lbankService.getTicker('btc_usdt');
+        const currentPrice = parseFloat(ticker.price);
+        const hit = this.checkStopAndTarget(signal, currentPrice);
+        if (hit === 'SL') {
+          await this.closeSignalAtLevel(
+            signal,
+            'SL',
+            Number(signal.stopLoss),
+            `dedupe-${signal.resolution}m`,
+          );
+        } else {
+          await this.closeSignalAtLevel(
+            signal,
+            'FLIP',
+            currentPrice,
+            `dedupe-${signal.resolution}m`,
+            'DEDUP',
+          );
+        }
+        closed += 1;
+      } else {
+        keptRes.add(signal.resolution);
+      }
+    }
+
+    if (closed > 0) {
+      this.logger.warn(
+        `ACTIVE dedupe: closed ${closed} duplicate signal(s)` +
+          (resolution ? ` on ${resolution}m` : ''),
+      );
+    }
+  }
+
+  /**
+   * Strategy performance snapshot for history UI / backtest iteration.
+   * All R math lives here so the frontend stays thin when knobs change.
+   */
+  async getSignalAnalytics(params: {
+    resolution?: string;
+    from?: string;
+    to?: string;
+  }) {
+    const qb = this.autotradeSignalRepository
+      .createQueryBuilder('s')
+      .orderBy('s.timestamp', 'DESC');
+
+    if (params.resolution) {
+      qb.andWhere('s.resolution = :resolution', {
+        resolution: params.resolution,
+      });
+    }
+    if (params.from) {
+      // Keep live ACTIVE rows visible even if they opened before the window.
+      qb.andWhere('(s.timestamp >= :from OR s.status = :activeStatus)', {
+        from: new Date(params.from),
+        activeStatus: 'ACTIVE',
+      });
+    }
+    if (params.to) {
+      qb.andWhere('s.timestamp <= :to', { to: new Date(params.to) });
+    }
+
+    const signals = await qb.getMany();
+    const exited = signals.filter((s) => s.status === 'EXITED');
+    const active = signals.filter((s) => s.status === 'ACTIVE');
+
+    const exitBreakdown = { SL: 0, TP: 0, FLIP: 0, OTHER: 0 };
+    let sumR = 0;
+    let wins = 0;
+    let losses = 0;
+
+    const equityChrono = exited
+      .slice()
+      .sort(
+        (a, b) =>
+          new Date(a.exitedAt ?? a.timestamp).getTime() -
+          new Date(b.exitedAt ?? b.timestamp).getTime(),
+      );
+
+    const equityCurve: number[] = [0];
+    let cum = 0;
+
+    for (const s of equityChrono) {
+      let r =
+        s.pnlR != null && Number.isFinite(Number(s.pnlR))
+          ? Number(s.pnlR)
+          : this.computePnlR(
+              s.signalType,
+              Number(s.entryPrice),
+              s.stopLoss,
+              Number(s.exitPrice),
+            );
+      if (r == null || !Number.isFinite(r)) continue;
+
+      let reason = s.exitReason as string | null;
+      if (!reason) {
+        const msg = s.message ?? '';
+        if (msg.includes('STOP LOSS')) reason = 'SL';
+        else if (msg.includes('TAKE PROFIT')) reason = 'TP';
+        else reason = 'FLIP';
+      }
+      if (reason === 'SL') exitBreakdown.SL += 1;
+      else if (reason === 'TP') exitBreakdown.TP += 1;
+      else if (reason === 'FLIP') exitBreakdown.FLIP += 1;
+      else exitBreakdown.OTHER += 1;
+
+      sumR += r;
+      if (r > 0) wins += 1;
+      else if (r < 0) losses += 1;
+      cum += r;
+      equityCurve.push(parseFloat(cum.toFixed(4)));
+    }
+
+    const n = wins + losses;
+    const winRate = n > 0 ? (wins / n) * 100 : null;
+    const expectancyR = n > 0 ? sumR / n : null;
+
+    return {
+      strategy: {
+        exits: ['SL', 'FLIP'] as const,
+        productResolutions: ['5', '30'],
+        htfBias: { ...STRATEGY.HTF_BIAS },
+        noTradeWeekdays: [...STRATEGY.NO_TRADE_WEEKDAYS],
+        timezone: STRATEGY.TIMEZONE,
+      },
+      resolution: params.resolution ?? null,
+      counts: {
+        total: signals.length,
+        active: active.length,
+        exited: exited.length,
+        wins,
+        losses,
+      },
+      metrics: {
+        sumR: parseFloat(sumR.toFixed(4)),
+        winRate: winRate != null ? parseFloat(winRate.toFixed(2)) : null,
+        expectancyR:
+          expectancyR != null ? parseFloat(expectancyR.toFixed(4)) : null,
+      },
+      exitBreakdown,
+      equityCurve,
+      signals,
+    };
+  }
+
   // ─── Trade Parameters ─────────────────────────────────────────────────
+  /**
+   * SL sits flush on the HA color-change candle extreme (no buffer gap).
+   * No hard take-profit — exits are SL or opposite HA flip only.
+   * takeProfit / riskRewardRatio left null (legacy columns).
+   */
   private computeTradeParams(
     candle: HeikinAshiCandle,
     signalType: string,
@@ -712,40 +1429,227 @@ export class AutotradeService implements OnApplicationBootstrap {
   ) {
     const entryPrice = rawCandle ? rawCandle.close : candle.close;
 
-    const slBuffer = Math.abs(candle.high - candle.low) * 0.25;
-    const stopLoss = signalType === 'BUY'
-      ? candle.low - slBuffer
-      : candle.high + slBuffer;
+    // BUY → SL = HA low of flip candle; SELL → SL = HA high (exactly)
+    const stopLoss = signalType === 'BUY' ? candle.low : candle.high;
 
-    const risk = Math.abs(entryPrice - stopLoss);
-    const takeProfit = signalType === 'BUY'
-      ? entryPrice + risk * 2
-      : entryPrice - risk * 2;
+    return {
+      entryPrice,
+      stopLoss,
+      takeProfit: null as any,
+      riskRewardRatio: null as any,
+      maxFavorableR: 0,
+    };
+  }
 
-    const riskRewardRatio = risk > 0 ? parseFloat((Math.abs(takeProfit - entryPrice) / risk).toFixed(2)) : 0;
+  /** @deprecated Kept for sizing guards; entries are no longer skipped for small risk. */
+  private isRiskTooSmall(entryPrice: number, stopLoss: number): boolean {
+    const entry = Number(entryPrice);
+    const sl = Number(stopLoss);
+    if (!(entry > 0) || !Number.isFinite(sl)) return true;
+    const risk = Math.abs(entry - sl);
+    const minFrac =
+      STRATEGY.MIN_RISK_FRAC > 0 ? STRATEGY.MIN_RISK_FRAC : 0.0002;
+    return risk < entry * minFrac;
+  }
 
-    return { entryPrice, stopLoss, takeProfit, riskRewardRatio };
+  /** Price move expressed in risk units (R). −1R = full SL.
+   *  Away from the stop, risk is floored so microscopic SLs don't invent 1000R. */
+  private computePnlR(
+    signalType: string,
+    entryPrice: number,
+    stopLoss: number | null | undefined,
+    exitPrice: number,
+  ): number | null {
+    const entry = Number(entryPrice);
+    const sl = stopLoss != null ? Number(stopLoss) : NaN;
+    const exit = Number(exitPrice);
+    if (!Number.isFinite(entry) || !Number.isFinite(exit) || !Number.isFinite(sl)) {
+      return null;
+    }
+    const actualRisk = Math.abs(entry - sl);
+    if (actualRisk <= 0) return null;
+    const move = signalType === 'BUY' ? exit - entry : entry - exit;
+    const atStop = Math.abs(exit - sl) <= Math.max(0.01, actualRisk * 1e-4);
+    const minFrac =
+      STRATEGY.MIN_RISK_FRAC > 0 ? STRATEGY.MIN_RISK_FRAC : 0.0002;
+    const risk = atStop
+      ? actualRisk
+      : Math.max(actualRisk, entry * minFrac);
+    return parseFloat((move / risk).toFixed(4));
+  }
+
+  /**
+   * Crypto analogue of forex lot sizing:
+   * riskUsd = balance × riskPercent/100
+   * qty = riskUsd / |entry − SL|
+   * notional = qty × entry  → if SL hits, loss ≈ riskUsd
+   */
+  private sizePositionFromRisk(
+    balance: number,
+    riskPercent: number,
+    entryPrice: number,
+    stopLoss: number,
+  ): { riskUsd: number; notional: number; qty: number; effectiveLeverage: number } | null {
+    const bal = Number(balance);
+    const pct = Number(riskPercent);
+    const entry = Number(entryPrice);
+    const sl = Number(stopLoss);
+    if (!(bal > 0) || !(pct > 0) || !(entry > 0) || !Number.isFinite(sl)) {
+      return null;
+    }
+    const riskDist = Math.abs(entry - sl);
+    if (riskDist <= 0) return null;
+
+    const riskUsd = bal * (pct / 100);
+    const qty = riskUsd / riskDist;
+    let notional = qty * entry;
+    // Cap at available balance (can't freeze more than free equity)
+    if (notional > bal) {
+      notional = bal;
+    }
+    if (notional <= 0 || riskUsd <= 0) return null;
+    const effectiveLeverage = Math.max(1, Math.round(notional / riskUsd));
+    return { riskUsd, notional, qty: notional / entry, effectiveLeverage };
   }
 
   // ─── Historical Seeding ───────────────────────────────────────────────
-  private async seedHistoricalSignals(
+  /** Intrabar SL only — no hard TP. */
+  private hitSlOnBar(
+    signalType: string,
+    stopLoss: number | null | undefined,
+    bar: { high: number; low: number },
+  ): boolean {
+    const sl = stopLoss != null ? Number(stopLoss) : NaN;
+    if (!Number.isFinite(sl)) return false;
+    if (signalType === 'BUY') return bar.low <= sl;
+    if (signalType === 'SELL') return bar.high >= sl;
+    return false;
+  }
+
+  private simulateHistoricalDrafts(
     haCandles: HeikinAshiCandle[],
-    rawKlines: Array<{ time: number; open: number; high: number; low: number; close: number; volume: number }>,
+    rawKlines: Array<{
+      time: number;
+      open: number;
+      high: number;
+      low: number;
+      close: number;
+      volume: number;
+    }>,
     symbol: string,
     resolution: string,
-  ): Promise<number> {
-    // Collect signal definitions with their raw kline indices
+    htfHaCandles?: HeikinAshiCandle[],
+  ): Array<{
+    signal: Partial<AutotradeSignal>;
+    entryIndex: number;
+    exitIndex: number | null;
+  }> {
     interface SignalDraft {
       signal: Partial<AutotradeSignal>;
       entryIndex: number;
       exitIndex: number | null;
+      maxFavorableR: number;
     }
     const drafts: SignalDraft[] = [];
     let lastSignalDirection: string | null = null;
+    const htfRes = STRATEGY.HTF_BIAS[resolution];
+
+    const activeDraft = (): SignalDraft | null => {
+      if (drafts.length === 0) return null;
+      const d = drafts[drafts.length - 1];
+      return d.signal.status === 'ACTIVE' ? d : null;
+    };
+
+    const bumpDraftMfe = (draft: SignalDraft, bar: { high: number; low: number }) => {
+      const entry = Number(draft.signal.entryPrice);
+      const extreme =
+        draft.signal.signalType === 'BUY' ? bar.high : bar.low;
+      const fav = this.computeFavorableR(
+        String(draft.signal.signalType),
+        entry,
+        draft.signal.stopLoss as number | undefined,
+        extreme,
+      );
+      if (fav != null && fav > draft.maxFavorableR) {
+        draft.maxFavorableR = fav;
+      }
+    };
+
+    const closeDraftAt = (
+      draft: SignalDraft,
+      exitIndex: number,
+      reason: 'SL' | 'FLIP',
+      exitPrice: number,
+      exitTime: number,
+      flipDirection?: string,
+    ) => {
+      if (draft.signal.status !== 'ACTIVE') return;
+      const entry = Number(draft.signal.entryPrice);
+      const pnlPct =
+        draft.signal.signalType === 'BUY'
+          ? ((exitPrice - entry) / entry) * 100
+          : ((entry - exitPrice) / entry) * 100;
+      const pnlR = this.computePnlR(
+        String(draft.signal.signalType),
+        entry,
+        draft.signal.stopLoss as number | undefined,
+        exitPrice,
+      );
+      const exitMfe =
+        this.computeFavorableR(
+          String(draft.signal.signalType),
+          entry,
+          draft.signal.stopLoss as number | undefined,
+          exitPrice,
+        ) ?? 0;
+      const mfe = Math.max(draft.maxFavorableR, exitMfe);
+
+      draft.exitIndex = exitIndex;
+      draft.signal.status = 'EXITED';
+      draft.signal.exitPrice = exitPrice;
+      draft.signal.exitedAt = new Date(exitTime);
+      draft.signal.pnlPercentage = parseFloat(pnlPct.toFixed(2));
+      draft.signal.pnlR = pnlR;
+      draft.signal.maxFavorableR = parseFloat(mfe.toFixed(4));
+      draft.signal.exitReason = reason;
+      const rLabel =
+        pnlR != null ? ` | ${pnlR >= 0 ? '+' : ''}${pnlR.toFixed(2)}R` : '';
+      const mfeLabel = ` | max +${mfe.toFixed(2)}R`;
+      const pctLabel = `${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(2)}%`;
+      if (reason === 'SL') {
+        draft.signal.message = `EXITED by STOP LOSS | ${pctLabel}${rLabel}${mfeLabel}`;
+      } else {
+        draft.signal.message = `EXITED by ${flipDirection ?? 'FLIP'} signal | ${pctLabel}${rLabel}${mfeLabel}`;
+      }
+    };
+
+    /** Update MFE then close at SL if this bar tagged the stop. */
+    const tryHardExitOnBar = (i: number): boolean => {
+      const open = activeDraft();
+      if (!open || i <= open.entryIndex) return false;
+      const raw = rawKlines[i];
+      if (!raw) return false;
+      bumpDraftMfe(open, raw);
+      if (
+        !this.hitSlOnBar(
+          String(open.signal.signalType),
+          open.signal.stopLoss as number | undefined,
+          raw,
+        )
+      ) {
+        return false;
+      }
+      closeDraftAt(open, i, 'SL', Number(open.signal.stopLoss), raw.time);
+      lastSignalDirection = null;
+      return true;
+    };
 
     for (let i = 1; i < haCandles.length - 1; i++) {
       const prev = haCandles[i - 1];
       const curr = haCandles[i];
+      const rawCandle = rawKlines[i];
+
+      tryHardExitOnBar(i);
 
       const prevIsGreen = prev.close > prev.open;
       const prevIsRed = prev.close < prev.open;
@@ -758,27 +1662,65 @@ export class AutotradeService implements OnApplicationBootstrap {
       if (!colorChanged) continue;
 
       const direction = currIsGreen ? 'BUY' : 'SELL';
+
+      const closeOpenOnFlip = () => {
+        const open = activeDraft();
+        if (!open || !lastSignalDirection || lastSignalDirection === direction) {
+          return;
+        }
+        if (rawCandle) bumpDraftMfe(open, rawCandle);
+        if (tryHardExitOnBar(i)) return;
+        const exitPrice = rawCandle ? rawCandle.close : curr.close;
+        const breached = this.checkStopAndTarget(
+          {
+            signalType: String(open.signal.signalType),
+            stopLoss: open.signal.stopLoss,
+          } as AutotradeSignal,
+          exitPrice,
+        );
+        if (breached === 'SL') {
+          closeDraftAt(
+            open,
+            i,
+            'SL',
+            Number(open.signal.stopLoss),
+            Number(curr.time),
+          );
+        } else {
+          closeDraftAt(
+            open,
+            i,
+            'FLIP',
+            exitPrice,
+            Number(curr.time),
+            direction,
+          );
+        }
+        lastSignalDirection = null;
+      };
+
+      if (this.isNoTradeDay(Number(curr.time))) {
+        closeOpenOnFlip();
+        continue;
+      }
+
+      if (htfRes && htfHaCandles) {
+        const htfDir = this.getHtfDirectionAt(
+          htfHaCandles,
+          htfRes,
+          Number(curr.time),
+        );
+        if (!htfDir || htfDir !== direction) {
+          closeOpenOnFlip();
+          continue;
+        }
+      }
+
       if (direction === lastSignalDirection) continue;
 
-      const rawCandle = rawKlines[i];
+      closeOpenOnFlip();
+
       const tradeParams = this.computeTradeParams(curr, direction, rawCandle);
-
-      // Close previous signal: set its exitIndex
-      if (drafts.length > 0) {
-        const prevDraft = drafts[drafts.length - 1];
-        prevDraft.exitIndex = i;
-        const exitPrice = rawCandle ? rawCandle.close : curr.close;
-        const entry = Number(prevDraft.signal.entryPrice);
-        const pnlPct = prevDraft.signal.signalType === 'BUY'
-          ? ((exitPrice - entry) / entry) * 100
-          : ((entry - exitPrice) / entry) * 100;
-
-        prevDraft.signal.status = 'EXITED';
-        prevDraft.signal.exitPrice = exitPrice;
-        prevDraft.signal.exitedAt = new Date(curr.time);
-        prevDraft.signal.pnlPercentage = parseFloat(pnlPct.toFixed(2));
-        prevDraft.signal.message = `EXITED by ${direction} signal | ${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(2)}%`;
-      }
 
       drafts.push({
         signal: {
@@ -787,41 +1729,88 @@ export class AutotradeService implements OnApplicationBootstrap {
           timestamp: new Date(curr.time),
           candleData: curr,
           status: 'ACTIVE',
-          message: `HA color change: ${prevIsGreen ? 'GREEN' : 'RED'} → ${currIsGreen ? 'GREEN' : 'RED'} (historical)`,
+          message: htfRes
+            ? `HA color change: ${prevIsGreen ? 'GREEN' : 'RED'} → ${currIsGreen ? 'GREEN' : 'RED'} (historical, HTF ${htfRes}m aligned)`
+            : `HA color change: ${prevIsGreen ? 'GREEN' : 'RED'} → ${currIsGreen ? 'GREEN' : 'RED'} (historical)`,
           resolution,
           ...tradeParams,
         },
         entryIndex: i,
         exitIndex: null,
+        maxFavorableR: 0,
       });
 
       lastSignalDirection = direction;
     }
 
-    if (drafts.length === 0) return 0;
+    return drafts;
+  }
 
-    // Save all signals to DB (in order so IDs are sequential)
-    const savedSignals = await this.autotradeSignalRepository.save(
-      drafts.map((d) => this.autotradeSignalRepository.create(d.signal)),
+  private async seedHistoricalSignals(
+    haCandles: HeikinAshiCandle[],
+    rawKlines: Array<{
+      time: number;
+      open: number;
+      high: number;
+      low: number;
+      close: number;
+      volume: number;
+    }>,
+    symbol: string,
+    resolution: string,
+    htfHaCandles?: HeikinAshiCandle[],
+  ): Promise<number> {
+    const drafts = this.simulateHistoricalDrafts(
+      haCandles,
+      rawKlines,
+      symbol,
+      resolution,
+      htfHaCandles,
     );
 
-    // Generate profit history for each signal using raw klines
+    if (drafts.length === 0) return 0;
+
+    // Postgres bind-param limit (~65k); batch so year-scale reseeds don't fail.
+    const SIGNAL_BATCH = 100;
+    const savedSignals: AutotradeSignal[] = [];
+    for (let i = 0; i < drafts.length; i += SIGNAL_BATCH) {
+      const chunk = drafts.slice(i, i + SIGNAL_BATCH);
+      const saved = await this.autotradeSignalRepository.save(
+        chunk.map((d) => this.autotradeSignalRepository.create(d.signal)),
+      );
+      savedSignals.push(...saved);
+    }
+
     let totalProfitPoints = 0;
     for (let si = 0; si < drafts.length; si++) {
       const draft = drafts[si];
       const savedSignal = savedSignals[si];
       const entryPrice = Number(savedSignal.entryPrice);
 
-      // Use raw klines from entry to exit (or last kline if still active)
-      const endIndex = draft.exitIndex !== null ? draft.exitIndex : rawKlines.length - 1;
+      const endIndex =
+        draft.exitIndex !== null ? draft.exitIndex : rawKlines.length - 1;
       const profitRecords: Partial<ProfitHistory>[] = [];
+      // Long reseeds (year): keep sparkline shape with ~20 samples, not every bar
+      const leanProfit = process.env.RESEED_LEAN_PROFIT === '1';
+      const span = Math.max(0, endIndex - draft.entryIndex);
+      const step =
+        leanProfit && span > 40 ? Math.max(1, Math.floor(span / 20)) : 1;
 
       for (let ki = draft.entryIndex; ki <= endIndex; ki++) {
+        if (
+          step > 1 &&
+          ki !== draft.entryIndex &&
+          ki !== endIndex &&
+          (ki - draft.entryIndex) % step !== 0
+        ) {
+          continue;
+        }
         const kline = rawKlines[ki];
         const closePrice = kline.close;
-        const pnlPct = savedSignal.signalType === 'BUY'
-          ? ((closePrice - entryPrice) / entryPrice) * 100
-          : ((entryPrice - closePrice) / entryPrice) * 100;
+        const pnlPct =
+          savedSignal.signalType === 'BUY'
+            ? ((closePrice - entryPrice) / entryPrice) * 100
+            : ((entryPrice - closePrice) / entryPrice) * 100;
 
         profitRecords.push({
           signalId: savedSignal.id,
@@ -833,11 +1822,11 @@ export class AutotradeService implements OnApplicationBootstrap {
         });
       }
 
-      // Ensure last point reflects exit price exactly
       if (draft.exitIndex !== null && savedSignal.exitPrice) {
-        const exitPnl = savedSignal.signalType === 'BUY'
-          ? ((Number(savedSignal.exitPrice) - entryPrice) / entryPrice) * 100
-          : ((entryPrice - Number(savedSignal.exitPrice)) / entryPrice) * 100;
+        const exitPnl =
+          savedSignal.signalType === 'BUY'
+            ? ((Number(savedSignal.exitPrice) - entryPrice) / entryPrice) * 100
+            : ((entryPrice - Number(savedSignal.exitPrice)) / entryPrice) * 100;
         profitRecords.push({
           signalId: savedSignal.id,
           resolution,
@@ -849,7 +1838,6 @@ export class AutotradeService implements OnApplicationBootstrap {
       }
 
       if (profitRecords.length > 0) {
-        // Insert in batches of 50
         for (let b = 0; b < profitRecords.length; b += 50) {
           const batch = profitRecords.slice(b, b + 50);
           await this.profitHistoryRepository.save(
@@ -860,8 +1848,675 @@ export class AutotradeService implements OnApplicationBootstrap {
       }
     }
 
-    this.logger.log(`[${resolution}] Seeded ${drafts.length} signals with ${totalProfitPoints} profit points`);
+    this.logger.log(
+      `[${resolution}] Seeded ${drafts.length} signals with ${totalProfitPoints} profit points`,
+    );
     return drafts.length;
+  }
+
+  /**
+   * Full integrity + strategy-replay audit of autotrade signal history.
+   * Does NOT mutate the database.
+   *
+   * Checks:
+   *  1) Internal math (entry/SL/TP/RR, pnl%, pnlR)
+   *  2) Schema invariants (ACTIVE uniqueness, EXITED fields, weekend ban)
+   *  3) HTF bias on 5m entries
+   *  4) Replay from LBank klines vs stored EXITED rows
+   *  5) Profit-history presence / ordering / endpoint pnl
+   */
+  async auditHistoricalSignals(options?: {
+    symbol?: string;
+    days?: number;
+    resolutions?: string[];
+  }): Promise<{
+    ok: boolean;
+    summary: Record<string, number>;
+    issues: Array<{
+      severity: 'error' | 'warn';
+      code: string;
+      resolution?: string;
+      signalId?: number;
+      detail: string;
+    }>;
+    perResolution: Array<{
+      resolution: string;
+      dbTotal: number;
+      dbExited: number;
+      dbActive: number;
+      expected: number;
+      matchedExited: number;
+      bars: number;
+    }>;
+  }> {
+    const symbol = options?.symbol ?? 'btc_usdt';
+    const days = Math.max(
+      1,
+      options?.days ??
+        (parseInt(process.env.AUDIT_DAYS ?? String(RESEED_DEFAULT_DAYS), 10) ||
+          RESEED_DEFAULT_DAYS),
+    );
+    const targets = (
+      options?.resolutions ?? ['5', '30']
+    ).map(
+      (value) =>
+        RESOLUTIONS.find((r) => r.value === value) ?? {
+          value,
+          label: `${value}m`,
+        },
+    );
+
+    type Issue = {
+      severity: 'error' | 'warn';
+      code: string;
+      resolution?: string;
+      signalId?: number;
+      detail: string;
+    };
+    const issues: Issue[] = [];
+    const push = (
+      severity: 'error' | 'warn',
+      code: string,
+      detail: string,
+      extra?: { resolution?: string; signalId?: number },
+    ) => {
+      issues.push({ severity, code, detail, ...extra });
+    };
+
+    const near = (a: number, b: number, tol = 0.05) => {
+      if (!Number.isFinite(a) || !Number.isFinite(b)) return false;
+      const abs = Math.abs(a - b);
+      const rel = Math.abs(b) > 1 ? abs / Math.abs(b) : abs;
+      return abs <= tol || rel <= 0.005;
+    };
+
+    const htfNeed = Math.max(SEED_KLINE_SIZE, days * 24 * 2 + 10);
+    let sharedHtfHa: HeikinAshiCandle[] | undefined;
+    try {
+      const htfKlines = await this.lbankService.getKlinesDeep(
+        symbol,
+        '30',
+        htfNeed,
+      );
+      sharedHtfHa = this.calculateHeikinAshi(htfKlines);
+    } catch (err) {
+      push(
+        'warn',
+        'HTF_LOAD',
+        `Could not load 30m HA for bias checks: ${(err as Error).message}`,
+      );
+    }
+
+    const perResolution: Array<{
+      resolution: string;
+      dbTotal: number;
+      dbExited: number;
+      dbActive: number;
+      expected: number;
+      matchedExited: number;
+      bars: number;
+    }> = [];
+
+    for (const res of targets) {
+      const dbSignals = await this.autotradeSignalRepository.find({
+        where: { resolution: res.value },
+        order: { timestamp: 'ASC' },
+      });
+
+      const actives = dbSignals.filter((s) => s.status === 'ACTIVE');
+      if (actives.length > 1) {
+        push(
+          'error',
+          'MULTI_ACTIVE',
+          `${actives.length} ACTIVE signals on ${res.label}`,
+          { resolution: res.value },
+        );
+      }
+
+      const mins = parseInt(res.value, 10) || 5;
+      const size = Math.ceil((days * 24 * 60) / mins) + 5;
+      let klines: Awaited<ReturnType<LBankService['getKlinesDeep']>> = [];
+      try {
+        klines = await this.lbankService.getKlinesDeep(
+          symbol,
+          res.value,
+          size,
+        );
+      } catch (err) {
+        push(
+          'error',
+          'KLINES',
+          `Failed to load ${res.label} klines: ${(err as Error).message}`,
+          { resolution: res.value },
+        );
+        perResolution.push({
+          resolution: res.value,
+          dbTotal: dbSignals.length,
+          dbExited: dbSignals.filter((s) => s.status === 'EXITED').length,
+          dbActive: actives.length,
+          expected: 0,
+          matchedExited: 0,
+          bars: 0,
+        });
+        continue;
+      }
+
+      const haCandles = this.calculateHeikinAshi(klines);
+      const htfHa =
+        STRATEGY.HTF_BIAS[res.value] === '30'
+          ? sharedHtfHa
+          : undefined;
+      const expected = this.simulateHistoricalDrafts(
+        haCandles,
+        klines,
+        symbol,
+        res.value,
+        htfHa,
+      );
+
+      const windowStart =
+        klines.length > 0 ? Number(klines[0].time) : 0;
+      const windowEnd =
+        klines.length > 1
+          ? Number(klines[klines.length - 2].time) // tip excluded in seed loop
+          : Date.now();
+
+      // Internal integrity for every DB row
+      for (const s of dbSignals) {
+        const entry = s.entryPrice != null ? Number(s.entryPrice) : NaN;
+        const sl = s.stopLoss != null ? Number(s.stopLoss) : NaN;
+        const tp = s.takeProfit != null ? Number(s.takeProfit) : NaN;
+        const rr = s.riskRewardRatio != null ? Number(s.riskRewardRatio) : NaN;
+        const candle = s.candleData as
+          | { open?: number; high?: number; low?: number; close?: number }
+          | null;
+
+        if (!Number.isFinite(entry) || entry <= 0) {
+          push('error', 'BAD_ENTRY', `invalid entryPrice`, {
+            resolution: res.value,
+            signalId: s.id,
+          });
+          continue;
+        }
+
+        if (this.isNoTradeDay(new Date(s.timestamp).getTime())) {
+          push(
+            'error',
+            'WEEKEND_ENTRY',
+            `entry on Sat/Sun (${STRATEGY.TIMEZONE}) at ${new Date(s.timestamp).toISOString()}`,
+            { resolution: res.value, signalId: s.id },
+          );
+        }
+
+        // SL should sit on HA extreme of flip candle
+        if (candle && candle.low != null && candle.high != null) {
+          const expectSl =
+            s.signalType === 'BUY' ? Number(candle.low) : Number(candle.high);
+          if (Number.isFinite(sl) && !near(sl, expectSl, 0.05)) {
+            push(
+              'error',
+              'SL_MISMATCH',
+              `SL ${sl} ≠ HA extreme ${expectSl}`,
+              { resolution: res.value, signalId: s.id },
+            );
+          }
+          const risk = Math.abs(entry - expectSl);
+          // No hard TP — takeProfit may be null; ignore legacy TP/RR mismatches
+          if (Number.isFinite(tp) && risk > 0) {
+            // optional: leave unused
+          }
+          void risk;
+          void rr;
+        }
+
+        // 5m HTF bias check
+        if (res.value === '5' && sharedHtfHa) {
+          const htfDir = this.getHtfDirectionAt(
+            sharedHtfHa,
+            '30',
+            new Date(s.timestamp).getTime(),
+          );
+          if (htfDir && htfDir !== s.signalType) {
+            push(
+              'error',
+              'HTF_VIOLATION',
+              `5m ${s.signalType} against 30m HA ${htfDir}`,
+              { resolution: res.value, signalId: s.id },
+            );
+          }
+        }
+
+        if (s.status === 'EXITED') {
+          const exit = s.exitPrice != null ? Number(s.exitPrice) : NaN;
+          if (!Number.isFinite(exit)) {
+            push('error', 'MISSING_EXIT', `EXITED without exitPrice`, {
+              resolution: res.value,
+              signalId: s.id,
+            });
+          } else {
+            const expectPct =
+              s.signalType === 'BUY'
+                ? ((exit - entry) / entry) * 100
+                : ((entry - exit) / entry) * 100;
+            const storedPct =
+              s.pnlPercentage != null ? Number(s.pnlPercentage) : NaN;
+            if (
+              Number.isFinite(storedPct) &&
+              !near(storedPct, expectPct, 0.05)
+            ) {
+              push(
+                'error',
+                'PNL_PCT',
+                `pnl% ${storedPct} ≠ recomputed ${expectPct.toFixed(2)}`,
+                { resolution: res.value, signalId: s.id },
+              );
+            }
+            const expectR = this.computePnlR(
+              s.signalType,
+              entry,
+              sl,
+              exit,
+            );
+            const storedR = s.pnlR != null ? Number(s.pnlR) : NaN;
+            if (
+              expectR != null &&
+              Number.isFinite(storedR) &&
+              !near(storedR, expectR, 0.05)
+            ) {
+              push(
+                'error',
+                'PNL_R',
+                `pnlR ${storedR} ≠ recomputed ${expectR}`,
+                { resolution: res.value, signalId: s.id },
+              );
+            }
+          }
+          if (!s.exitedAt) {
+            push('error', 'MISSING_EXITED_AT', `EXITED without exitedAt`, {
+              resolution: res.value,
+              signalId: s.id,
+            });
+          }
+
+          // Profit history checks
+          const hist = await this.profitHistoryRepository.find({
+            where: { signalId: s.id },
+            order: { recordedAt: 'ASC' },
+          });
+          if (hist.length === 0) {
+            push(
+              'warn',
+              'NO_PROFIT_HIST',
+              `EXITED signal has no profit_history rows`,
+              { resolution: res.value, signalId: s.id },
+            );
+          } else {
+            for (let i = 1; i < hist.length; i++) {
+              if (
+                new Date(hist[i].recordedAt).getTime() <
+                new Date(hist[i - 1].recordedAt).getTime()
+              ) {
+                push(
+                  'error',
+                  'PROFIT_ORDER',
+                  `profit_history not time-ordered`,
+                  { resolution: res.value, signalId: s.id },
+                );
+                break;
+              }
+            }
+            const last = hist[hist.length - 1];
+            if (
+              Number.isFinite(exit) &&
+              s.pnlPercentage != null &&
+              !near(Number(last.pnlPercentage), Number(s.pnlPercentage), 0.15)
+            ) {
+              push(
+                'warn',
+                'PROFIT_LAST',
+                `last profit point ${last.pnlPercentage}% vs signal pnl ${s.pnlPercentage}%`,
+                { resolution: res.value, signalId: s.id },
+              );
+            }
+          }
+        }
+      }
+
+      // Replay match: EXITED expected vs DB EXITED inside window
+      const expectedExited = expected.filter(
+        (d) => d.signal.status === 'EXITED',
+      );
+      const dbExitedInWindow = dbSignals.filter((s) => {
+        if (s.status !== 'EXITED') return false;
+        const t = new Date(s.timestamp).getTime();
+        return t >= windowStart && t <= windowEnd + 60_000;
+      });
+
+      const usedDb = new Set<number>();
+      let matchedExited = 0;
+      for (const d of expectedExited) {
+        const ts = new Date(d.signal.timestamp as Date).getTime();
+        const hit = dbExitedInWindow.find(
+          (s) =>
+            !usedDb.has(s.id) &&
+            s.signalType === d.signal.signalType &&
+            Math.abs(new Date(s.timestamp).getTime() - ts) < 60_000,
+        );
+        if (!hit) {
+          push(
+            'error',
+            'MISSING_IN_DB',
+            `expected ${d.signal.signalType} @ ${new Date(ts).toISOString()} not found in DB`,
+            { resolution: res.value },
+          );
+          continue;
+        }
+        usedDb.add(hit.id);
+        matchedExited += 1;
+        if (
+          d.signal.entryPrice != null &&
+          hit.entryPrice != null &&
+          !near(Number(hit.entryPrice), Number(d.signal.entryPrice), 0.05)
+        ) {
+          push(
+            'error',
+            'REPLAY_ENTRY',
+            `entry ${hit.entryPrice} ≠ expected ${d.signal.entryPrice}`,
+            { resolution: res.value, signalId: hit.id },
+          );
+        }
+        const reasonMismatch =
+          hit.exitReason === 'SL' && d.signal.exitReason !== 'SL';
+        if (
+          d.signal.exitPrice != null &&
+          hit.exitPrice != null &&
+          !near(Number(hit.exitPrice), Number(d.signal.exitPrice), 0.05)
+        ) {
+          push(
+            reasonMismatch ? 'warn' : 'error',
+            reasonMismatch ? 'LIVE_EXIT' : 'REPLAY_EXIT',
+            `exit ${hit.exitPrice} ≠ replay ${d.signal.exitPrice}` +
+              (reasonMismatch ? ` (DB closed by ${hit.exitReason})` : ''),
+            { resolution: res.value, signalId: hit.id },
+          );
+        }
+        if (
+          d.signal.pnlR != null &&
+          hit.pnlR != null &&
+          !near(Number(hit.pnlR), Number(d.signal.pnlR), 0.05)
+        ) {
+          push(
+            reasonMismatch ? 'warn' : 'error',
+            reasonMismatch ? 'LIVE_PNL_R' : 'REPLAY_PNL_R',
+            `pnlR ${hit.pnlR} ≠ replay ${d.signal.pnlR}` +
+              (reasonMismatch ? ` (DB closed by ${hit.exitReason})` : ''),
+            { resolution: res.value, signalId: hit.id },
+          );
+        }
+        if (
+          d.signal.maxFavorableR != null &&
+          hit.maxFavorableR != null &&
+          !near(
+            Number(hit.maxFavorableR),
+            Number(d.signal.maxFavorableR),
+            0.05,
+          )
+        ) {
+          push(
+            'warn',
+            'MFE_MISMATCH',
+            `maxFavorableR ${hit.maxFavorableR} ≠ replay ${d.signal.maxFavorableR}`,
+            { resolution: res.value, signalId: hit.id },
+          );
+        }
+      }
+
+      for (const s of dbExitedInWindow) {
+        if (usedDb.has(s.id)) continue;
+        // Extra DB exited not in replay — may be live FLIP/SL/TP after seed tip
+        push(
+          'warn',
+          'EXTRA_IN_DB',
+          `DB EXITED #${s.id} ${s.signalType} @ ${new Date(s.timestamp).toISOString()} not in strategy replay (possibly post-seed live exit)`,
+          { resolution: res.value, signalId: s.id },
+        );
+      }
+
+      perResolution.push({
+        resolution: res.value,
+        dbTotal: dbSignals.length,
+        dbExited: dbSignals.filter((s) => s.status === 'EXITED').length,
+        dbActive: actives.length,
+        expected: expected.length,
+        matchedExited,
+        bars: klines.length,
+      });
+    }
+
+    const errors = issues.filter((i) => i.severity === 'error').length;
+    const warns = issues.filter((i) => i.severity === 'warn').length;
+    const summary = {
+      errors,
+      warnings: warns,
+      resolutions: targets.length,
+      ok: errors === 0 ? 1 : 0,
+    };
+
+    this.logger.warn(
+      `AUDIT complete — errors=${errors} warnings=${warns} (${targets.map((t) => t.label).join(', ')}, ~${days}d)`,
+    );
+
+    return {
+      ok: errors === 0,
+      summary,
+      issues,
+      perResolution,
+    };
+  }
+
+  /**
+   * Wipe ALL autotrade signal history + profit curves, then re-seed from live
+   * klines using the current STRATEGY (including 5m ← 30m HA bias).
+   *
+   * Used by scripts/reseed-autotrade-history.ts after strategy changes.
+   *
+   * Options:
+   *   days — calendar days of candles to rebuild (default 30, or RESEED_DAYS)
+   *   size — explicit bar count per TF (overrides days when set)
+   */
+  async reseedHistoricalSignals(options?: {
+    symbol?: string;
+    size?: number;
+    days?: number;
+    resolutions?: string[];
+  }): Promise<
+    {
+      resolution: string;
+      saved: number;
+      bars: number;
+      wipedSignals: number;
+      wipedProfit: number;
+    }[]
+  > {
+    const symbol = options?.symbol ?? 'btc_usdt';
+    const days = Math.max(
+      1,
+      options?.days ??
+        parseInt(process.env.RESEED_DAYS ?? String(RESEED_DEFAULT_DAYS), 10) ??
+        RESEED_DEFAULT_DAYS,
+    );
+    const targets = (
+      options?.resolutions ?? RESOLUTIONS.map((r) => r.value)
+    ).map(
+      (value) =>
+        RESOLUTIONS.find((r) => r.value === value) ?? {
+          value,
+          label: `${value}m`,
+        },
+    );
+
+    const beforeSignals = await this.autotradeSignalRepository.count();
+    const beforeProfit = await this.profitHistoryRepository.count();
+
+    this.logger.warn(
+      `RESEED: wipe ALL history (signals=${beforeSignals}, profit_points=${beforeProfit}) → seed ${targets.map((t) => t.label).join(', ')} for ~${days}d`,
+    );
+
+    // Detach bets from deleted signal ids (no FK, but keep rows clean)
+    await this.betRepository
+      .createQueryBuilder()
+      .update(Bet)
+      .set({ signalId: null as unknown as number })
+      .where('signalId IS NOT NULL')
+      .execute();
+
+    // Hard wipe — clear() + explicit DELETE so nothing remains
+    await this.profitHistoryRepository.clear();
+    await this.autotradeSignalRepository.clear();
+    await this.profitHistoryRepository.query('DELETE FROM profit_history');
+    await this.autotradeSignalRepository.query('DELETE FROM autotrade_signal');
+    this.htfHaCache = null;
+
+    const leftSignals = await this.autotradeSignalRepository.count();
+    const leftProfit = await this.profitHistoryRepository.count();
+    if (leftSignals > 0 || leftProfit > 0) {
+      throw new Error(
+        `RESEED wipe incomplete: signals=${leftSignals} profit=${leftProfit}`,
+      );
+    }
+    this.logger.warn(
+      `RESEED: DB wiped clean (removed ${beforeSignals} signals, ${beforeProfit} profit points)`,
+    );
+
+    for (const res of ['5', '30', '1']) {
+      try {
+        await this.redisService.del(`alarm:active:${res}`);
+      } catch {
+        /* ignore */
+      }
+    }
+
+    // Prefetch deepest HTF once so 5m seeding aligns across the full window
+    const htfNeed = Math.max(
+      SEED_KLINE_SIZE,
+      days * 24 * 2 + 10, // 30m bars / day
+    );
+    let sharedHtfHa: HeikinAshiCandle[] | undefined;
+    try {
+      const htfKlines = await this.lbankService.getKlinesDeep(
+        symbol,
+        '30',
+        options?.size ?? htfNeed,
+      );
+      sharedHtfHa = this.calculateHeikinAshi(htfKlines);
+      this.htfHaCache = {
+        resolution: '30',
+        candles: sharedHtfHa,
+        fetchedAt: Date.now(),
+      };
+      this.logger.log(
+        `RESEED: HTF 30m loaded ${htfKlines.length} bar(s) for bias filter`,
+      );
+    } catch (err) {
+      this.logger.warn(
+        `RESEED: HTF 30m prefetch failed: ${(err as Error).message}`,
+      );
+    }
+
+    const results: {
+      resolution: string;
+      saved: number;
+      bars: number;
+      wipedSignals: number;
+      wipedProfit: number;
+    }[] = [];
+
+    for (const res of targets) {
+      try {
+        const mins = parseInt(res.value, 10) || 5;
+        const barsForDays = Math.ceil((days * 24 * 60) / mins) + 5;
+        // Cap 1m to avoid huge pulls unless explicitly sized
+        const defaultSize =
+          res.value === '1'
+            ? Math.min(barsForDays, Math.ceil((3 * 24 * 60) / 1) + 5)
+            : barsForDays;
+        const size = options?.size ?? defaultSize;
+
+        const klines = await this.lbankService.getKlinesDeep(
+          symbol,
+          res.value,
+          size,
+        );
+        if (klines.length < 3) {
+          this.logger.warn(
+            `[${res.label}] Reseed: not enough klines (${klines.length})`,
+          );
+          results.push({
+            resolution: res.value,
+            saved: 0,
+            bars: klines.length,
+            wipedSignals: beforeSignals,
+            wipedProfit: beforeProfit,
+          });
+          continue;
+        }
+        const haCandles = this.calculateHeikinAshi(klines);
+        const htfHa =
+          STRATEGY.HTF_BIAS[res.value] === '30'
+            ? sharedHtfHa
+            : await this.loadHtfHaForResolution(res.value, symbol);
+        const saved = await this.seedHistoricalSignals(
+          haCandles,
+          klines,
+          symbol,
+          res.value,
+          htfHa,
+        );
+        this.logger.log(
+          `[${res.label}] Reseeded ${saved} signal(s) from ${klines.length} bar(s)`,
+        );
+        results.push({
+          resolution: res.value,
+          saved,
+          bars: klines.length,
+          wipedSignals: beforeSignals,
+          wipedProfit: beforeProfit,
+        });
+      } catch (error) {
+        this.logger.error(
+          `[${res.label}] Reseed failed: ${(error as Error).message}`,
+        );
+        results.push({
+          resolution: res.value,
+          saved: 0,
+          bars: 0,
+          wipedSignals: beforeSignals,
+          wipedProfit: beforeProfit,
+        });
+      }
+    }
+
+    // Open Start-on-Auto trades for current ACTIVE signals (idempotent)
+    for (const res of targets) {
+      try {
+        const active = await this.autotradeSignalRepository.find({
+          where: { resolution: res.value, status: 'ACTIVE' },
+          order: { id: 'DESC' },
+          take: 1,
+        });
+        if (active[0]) {
+          await this.openAutoSubscriptionBets(active[0]);
+        }
+      } catch (error) {
+        this.logger.warn(
+          `[${res.label}] Auto-sub join after reseed failed: ${(error as Error).message}`,
+        );
+      }
+    }
+
+    const after = await this.autotradeSignalRepository.count();
+    this.logger.warn(`RESEED complete — ${after} signal(s) now in DB`);
+    return results;
   }
 
   /**
@@ -922,7 +2577,27 @@ export class AutotradeService implements OnApplicationBootstrap {
 
         const amount = Number(sub.amount);
         const leverage = sub.leverage ?? 1;
-        const frozenAmount = amount * leverage;
+        const riskPercent = Number(sub.riskPercent ?? 0);
+
+        let riskUsd = amount;
+        let frozenAmount = amount * leverage;
+        let usedLeverage = leverage;
+
+        // Prefer risk-% sizing when set (crypto lot analogue)
+        if (riskPercent > 0 && signal.stopLoss != null) {
+          const account = await this.accountService.findById(sub.accountId);
+          const sized = this.sizePositionFromRisk(
+            Number(account.balance),
+            riskPercent,
+            currentPrice,
+            Number(signal.stopLoss),
+          );
+          if (sized) {
+            riskUsd = sized.riskUsd;
+            frozenAmount = sized.notional;
+            usedLeverage = sized.effectiveLeverage;
+          }
+        }
 
         const frozen = await this.accountService.freezeBalance(
           sub.accountId,
@@ -938,28 +2613,28 @@ export class AutotradeService implements OnApplicationBootstrap {
         const orderResult = await this.lbankService.placeMarketOrder(
           'btc_usdt',
           signal.signalType === 'BUY' ? 'buy' : 'sell',
-          amount / currentPrice,
+          frozenAmount / currentPrice,
         );
 
         const bet = this.betRepository.create({
           userId: sub.userId,
           accountId: sub.accountId,
           betDirection: signal.signalType,
-          amount,
+          amount: riskUsd,
           frozenAmount,
           entryPrice: currentPrice,
           status: 'OPEN',
           signalId: signal.id,
-          leverage,
+          leverage: usedLeverage,
           resolution: signal.resolution,
           message: orderResult
-            ? `AUTO OPEN | Signal: ${signal.signalType} ${signal.resolution}m | LBank orderId: ${orderResult.orderId} | Entry: $${currentPrice}`
-            : `AUTO OPEN (simulated) | Signal: ${signal.signalType} ${signal.resolution}m | Entry: $${currentPrice}`,
+            ? `AUTO OPEN | Signal: ${signal.signalType} ${signal.resolution}m | Risk $${riskUsd.toFixed(2)} (${riskPercent || 'fixed'}%) | Notional $${frozenAmount.toFixed(2)} | LBank: ${orderResult.orderId} | Entry: $${currentPrice}`
+            : `AUTO OPEN (simulated) | Signal: ${signal.signalType} ${signal.resolution}m | Risk $${riskUsd.toFixed(2)} (${riskPercent || 'fixed'}%) | Notional $${frozenAmount.toFixed(2)} | Entry: $${currentPrice}`,
         });
         const saved = await this.betRepository.save(bet);
 
         this.logger.log(
-          `Auto-sub #${sub.id} → Bet #${saved.id} OPEN | ${sub.userId} | ${signal.signalType} ${signal.resolution}m | $${amount} x${leverage} @ $${currentPrice}`,
+          `Auto-sub #${sub.id} → Bet #${saved.id} OPEN | ${sub.userId} | ${signal.signalType} ${signal.resolution}m | risk $${riskUsd.toFixed(2)} notional $${frozenAmount.toFixed(2)} (~${usedLeverage}x) @ $${currentPrice}`,
         );
 
         this.marketGateway.emitBetOpened({
@@ -976,8 +2651,8 @@ export class AutotradeService implements OnApplicationBootstrap {
           resolution: signal.resolution,
           signalType: signal.signalType,
           entryPrice: currentPrice,
-          amount,
-          leverage,
+          amount: riskUsd,
+          leverage: usedLeverage,
           auto: true,
           simulated: !orderResult,
         });
@@ -1065,6 +2740,7 @@ export class AutotradeService implements OnApplicationBootstrap {
     resolution: string,
     amount: number,
     leverage: number,
+    riskPercent = 0,
   ): Promise<Bet | null> {
     const signals = await this.autotradeSignalRepository.find({
       where: { resolution, status: 'ACTIVE' },
@@ -1090,7 +2766,24 @@ export class AutotradeService implements OnApplicationBootstrap {
       await this.closeSingleBet(existingOpen, currentPrice);
     }
 
-    const frozenAmount = amount * leverage;
+    let riskUsd = amount;
+    let frozenAmount = amount * leverage;
+    let usedLeverage = leverage;
+
+    if (riskPercent > 0 && signal.stopLoss != null) {
+      const account = await this.accountService.findById(accountId);
+      const sized = this.sizePositionFromRisk(
+        Number(account.balance),
+        riskPercent,
+        currentPrice,
+        Number(signal.stopLoss),
+      );
+      if (sized) {
+        riskUsd = sized.riskUsd;
+        frozenAmount = sized.notional;
+        usedLeverage = sized.effectiveLeverage;
+      }
+    }
 
     const frozen = await this.accountService.freezeBalance(accountId, frozenAmount);
     if (!frozen) {
@@ -1103,28 +2796,28 @@ export class AutotradeService implements OnApplicationBootstrap {
     const orderResult = await this.lbankService.placeMarketOrder(
       'btc_usdt',
       signal.signalType === 'BUY' ? 'buy' : 'sell',
-      amount / currentPrice,
+      frozenAmount / currentPrice,
     );
 
     const bet = this.betRepository.create({
       userId,
       accountId,
       betDirection: signal.signalType,
-      amount,
+      amount: riskUsd,
       frozenAmount,
       entryPrice: currentPrice,
       status: 'OPEN',
       signalId: signal.id,
-      leverage,
+      leverage: usedLeverage,
       resolution,
       message: orderResult
-        ? `AUTO JOIN | Signal #${signal.id} ${signal.signalType} ${resolution}m | LBank: ${orderResult.orderId} | Entry: $${currentPrice}`
-        : `AUTO JOIN (simulated) | Signal #${signal.id} ${signal.signalType} ${resolution}m | Entry: $${currentPrice}`,
+        ? `AUTO JOIN | Signal #${signal.id} ${signal.signalType} ${resolution}m | Risk $${riskUsd.toFixed(2)} | Notional $${frozenAmount.toFixed(2)} | LBank: ${orderResult.orderId} | Entry: $${currentPrice}`
+        : `AUTO JOIN (simulated) | Signal #${signal.id} ${signal.signalType} ${resolution}m | Risk $${riskUsd.toFixed(2)} | Notional $${frozenAmount.toFixed(2)} | Entry: $${currentPrice}`,
     });
     const saved = await this.betRepository.save(bet);
 
     this.logger.log(
-      `joinActive → Bet #${saved.id} OPEN | ${userId} | ${signal.signalType} ${resolution}m | $${amount} x${leverage}`,
+      `joinActive → Bet #${saved.id} OPEN | ${userId} | ${signal.signalType} ${resolution}m | risk $${riskUsd.toFixed(2)} notional $${frozenAmount.toFixed(2)}`,
     );
 
     this.marketGateway.emitBetOpened({
@@ -1154,14 +2847,32 @@ export class AutotradeService implements OnApplicationBootstrap {
       for (const signal of activeSignals) {
         if (!signal.entryPrice) continue;
 
+        // Hard exit at SL (−1R) only — no TP. Track peak favorable R (MFE).
+        const mfeChanged = this.bumpMaxFavorableR(signal, currentPrice);
+        const hit = this.checkStopAndTarget(signal, currentPrice);
+        if (hit === 'SL') {
+          this.logger.log(
+            `[SL] Signal #${signal.id} ${signal.signalType} hit SL @ live $${currentPrice} → close at $${Number(signal.stopLoss)}`,
+          );
+          await this.closeSignalAtLevel(
+            signal,
+            'SL',
+            Number(signal.stopLoss),
+            `${signal.resolution}m`,
+          );
+          continue;
+        }
+        if (mfeChanged) {
+          await this.autotradeSignalRepository.save(signal);
+        }
+
         const entry = Number(signal.entryPrice);
         const pnlPercentage = signal.signalType === 'BUY'
           ? ((currentPrice - entry) / entry) * 100
           : ((entry - currentPrice) / entry) * 100;
 
-        // Debug: log every calculation
         this.logger.debug(
-          `[profit-calc] #${signal.id} ${signal.signalType} | entry=${entry} current=${currentPrice} pnl=${pnlPercentage.toFixed(4)}%`,
+          `[profit-calc] #${signal.id} ${signal.signalType} | entry=${entry} current=${currentPrice} pnl=${pnlPercentage.toFixed(4)}% maxR=${signal.maxFavorableR ?? 0}`,
         );
 
         await this.redisService.appendProfitPoint(signal.id, {
@@ -1171,7 +2882,7 @@ export class AutotradeService implements OnApplicationBootstrap {
         });
       }
 
-      this.logger.debug(`Recorded ${activeSignals.length} profit point(s) to Redis`);
+      this.logger.debug(`Recorded profit point(s) to Redis for open signals`);
     } catch (err) {
       this.logger.error('Failed to record profit history:', err);
     }

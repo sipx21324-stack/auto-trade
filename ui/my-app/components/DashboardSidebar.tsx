@@ -4,7 +4,7 @@ import Link from "next/link";
 import { t } from "@/lib/i18n/register";
 import { useLanguage } from "@/lib/i18n/context";
 import TradingSidebar from "@/components/TradingSidebar";
-import SidebarOrderBook from "@/components/SidebarOrderBook";
+import TodayPnlCard from "@/components/TodayPnlCard";
 import type { Account } from "@/lib/types";
 
 type ProfileUser = {
@@ -17,93 +17,78 @@ type ProfileUser = {
 interface DashboardSidebarProps {
   user: ProfileUser | null;
   accounts: Account[];
+  /** Inside dashboard rail / mobile sheet — no duplicate chrome */
+  embedded?: boolean;
 }
 
-export default function DashboardSidebar({ user, accounts }: DashboardSidebarProps) {
+/**
+ * Trade ticket rail — account, session P&L, place order.
+ */
+export default function DashboardSidebar({
+  user,
+  accounts,
+  embedded = false,
+}: DashboardSidebarProps) {
   const { lang } = useLanguage();
+  const userId = user ? `u:${user.id}` : null;
 
   return (
-    <aside className="order-1 flex flex-col justify-between p-6 sm:order-2 sm:w-80 lg:w-96 overflow-y-auto">
-      <div className="flex flex-col gap-6">
-        {/* Brand */}
-        <div className="flex items-center gap-3">
-          <div className="flex h-9 w-9 items-center justify-center bg-brand-500 text-white font-bold rounded-lg">
-            A
+    <aside
+      className={`flex w-full flex-col ${
+        embedded
+          ? "h-auto"
+          : "h-full min-h-0 overflow-hidden border-border-subtle sm:border-l"
+      }`}
+    >
+      <div
+        className={
+          embedded
+            ? "flex flex-col gap-3"
+            : "flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto scroll-thin p-3 sm:p-4"
+        }
+      >
+        {user ? (
+          <div className="flex items-center gap-2.5">
+            <div className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-brand-500/15 text-xs font-bold text-brand-500">
+              {user.name.charAt(0).toUpperCase()}
+            </div>
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-[13px] font-semibold text-foreground">
+                {user.name}
+              </p>
+              <p className="truncate text-[10px] text-muted">{user.email}</p>
+            </div>
           </div>
-          <span className="text-base font-semibold tracking-tight text-foreground">
-            Auto&nbsp;Trade
-          </span>
-        </div>
-
-        {/* Profile / Auth */}
-        <div className="rounded-2xl p-5 bg-surface shadow-sm">
-          {user ? (
-            <div className="flex flex-col gap-5">
-              <div className="flex items-center gap-4">
-                <div className="flex h-14 w-14 shrink-0 items-center justify-center bg-brand-500 text-xl font-bold text-white rounded-2xl">
-                  {user.name.charAt(0).toUpperCase()}
-                </div>
-                <div className="min-w-0">
-                  <p className="truncate text-lg font-semibold text-foreground">
-                    {user.name}
-                  </p>
-                  <p className="truncate text-sm text-muted">
-                    {user.email}
-                  </p>
-                </div>
-              </div>
-
-              {user.role && (
-                <span className="w-fit bg-brand-500/10 px-3 py-1 text-xs font-medium text-brand-600 dark:text-brand-300">
-                  {user.role.name}
-                </span>
-              )}
+        ) : (
+          <div className="space-y-2 rounded-xl border border-border-subtle bg-surface-sunken/40 p-3">
+            <p className="text-sm text-foreground/80" dir="rtl">
+              {t(lang, "dash.notSignedIn")}
+            </p>
+            <div className="flex gap-2">
+              <Link
+                href="/login"
+                className="flex-1 rounded-lg bg-brand-500 py-2 text-center text-xs font-semibold text-[#020617]"
+              >
+                {t(lang, "dash.signin")}
+              </Link>
+              <Link
+                href="/register"
+                className="flex-1 rounded-lg bg-surface py-2 text-center text-xs font-medium text-foreground"
+              >
+                {t(lang, "dash.createAccount")}
+              </Link>
             </div>
-          ) : (
-            <div className="flex flex-col gap-4">
-              <div className="rounded-xl bg-surface-sunken p-4">
-                <p className="text-sm text-foreground/70">
-                  {t(lang, "dash.notSignedIn")}
-                </p>
-                <p className="mt-1 text-xs text-muted">
-                  {t(lang, "dash.signinHint")}
-                </p>
-              </div>
-              <div className="flex flex-col gap-2.5">
-                <Link
-                  href="/login"
-                  className="rounded-xl bg-brand-500 px-4 py-2.5 text-center text-sm font-semibold text-white transition-opacity hover:opacity-90"
-                >
-                  {t(lang, "dash.signin")}
-                </Link>
-                <Link
-                  href="/register"
-                  className="rounded-xl bg-surface-sunken px-4 py-2.5 text-center text-sm font-medium text-foreground transition-colors hover:bg-brand-500/5"
-                >
-                  {t(lang, "dash.createAccount")}
-                </Link>
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Trading: Account + Bet Panel + Leverage */}
-        {user && (
-          <div className="rounded-2xl p-5 bg-surface shadow-sm">
-            <TradingSidebar accounts={accounts} userId={user ? `u:${user.id}` : null} />
           </div>
         )}
 
-        {/* Order Book */}
-        <div className="rounded-2xl mt-6 order-2 p-5 bg-surface shadow-sm">
-          <SidebarOrderBook />
-        </div>
-      </div>
-
-      <div className="mt-6 pt-4">
-        <p className="text-xs text-muted">
-          {t(lang, "dash.copyright").replace("{year}", String(new Date().getFullYear()))}
-        </p>
+        {user && (
+          <>
+            <TodayPnlCard userId={userId} />
+            <div className="rounded-xl border border-border-subtle bg-surface-sunken/30 p-3">
+              <TradingSidebar accounts={accounts} userId={userId} />
+            </div>
+          </>
+        )}
       </div>
     </aside>
   );

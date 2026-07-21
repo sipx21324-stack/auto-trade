@@ -38,10 +38,7 @@ export default function Navbar({ user }: { user?: NavbarUser }) {
       <nav className="flex h-16 w-full items-center justify-between px-4 sm:px-6">
         {/* Left — Logo */}
         <Link href="/" className="flex shrink-0 items-center gap-2.5">
-          <Logo size={34} />
-          <span className="text-lg font-bold tracking-tight text-foreground">
-            AutoTrade
-          </span>
+          <Logo size={40} showWordmark />
         </Link>
 
         {/* Center — Nav links (desktop only) */}
@@ -58,7 +55,7 @@ export default function Navbar({ user }: { user?: NavbarUser }) {
               >
                 {link.label}
                 {isActive(link.href) && (
-                  <span className="absolute inset-x-4 -bottom-[1.05rem] h-0.5 rounded-full bg-brand-500" />
+                  <span className="absolute inset-x-4 -bottom-[1.05rem] h-0.5 rounded-full bg-gradient-to-r from-brand-600 via-brand-400 to-accent-500" />
                 )}
               </Link>
             </li>

@@ -19,6 +19,10 @@ export class AutoSubscription {
   @Column({ type: 'decimal', precision: 18, scale: 2 })
   amount: number;
 
+  /** % of available balance risked per trade (crypto lot sizing). 0 = use fixed amount×leverage. */
+  @Column({ type: 'decimal', precision: 8, scale: 4, default: 1 })
+  riskPercent: number;
+
   @Column({ type: 'int', default: 1 })
   leverage: number;
 

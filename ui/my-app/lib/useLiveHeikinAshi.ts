@@ -49,11 +49,25 @@ function computeHA(prior: HeikinAshi | null, candle: OHLCV): HeikinAshi {
 
 async function fetchKlines(resolution: string): Promise<OHLCV[]> {
   try {
-    const res = await api.get<{ time: number; open: number; high: number; low: number; close: number }[]>(
-      `/market/klines/btc_usdt`,
-      { params: { resolution, size: 20 } },
-    );
-    const raw = Array.isArray(res.data) ? res.data : [];
+    const res = await api.get<
+      | { time: number; open: number; high: number; low: number; close: number }[]
+      | {
+          bars?: {
+            time: number;
+            open: number;
+            high: number;
+            low: number;
+            close: number;
+          }[];
+        }
+    >(`/market/klines/btc_usdt`, {
+      params: { resolution, size: 20 },
+    });
+    const raw = Array.isArray(res.data)
+      ? res.data
+      : Array.isArray(res.data?.bars)
+        ? res.data.bars
+        : [];
     return raw.map((b) => ({
       time: b.time,
       open: Number(b.open),

@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useCallback } from "react";
 import { createLBankDatafeed } from "@/lib/lbank-datafeed";
+import { resolveMarketSymbol } from "@/lib/market-symbols";
 import type { AutotradeSignal } from "@/lib/signals";
 
 declare global {
@@ -92,35 +93,7 @@ function drawSignalOnChart(chartApi: ChartApi, signal: AutotradeSignal) {
     }
   }
 
-  // Take Profit horizontal line
-  if (signal.takeProfit != null) {
-    const tp = Number(signal.takeProfit);
-    try {
-      const tpShape = chartApi.createShape(
-        { time: ts, price: tp },
-        {
-          shape: "horizontal_line",
-          lock: true,
-          disableSelection: true,
-          disableSave: true,
-          disableUndo: true,
-          showLabel: true,
-          showPrice: true,
-          text: `TP $${tp.toLocaleString()}`,
-          overrides: {
-            color: "#10b981",
-            linewidth: 2,
-            linestyle: 2, // dashed
-            fontSize: 12,
-            fontWeight: "bold",
-          },
-        },
-      );
-      if (tpShape) shapes.push(tpShape);
-    } catch (e) {
-      console.warn("Failed to draw TP line:", e);
-    }
-  }
+  // No hard TP line — exits are SL or HA flip only
 
   // Entry price horizontal line
   try {
@@ -154,10 +127,13 @@ function drawSignalOnChart(chartApi: ChartApi, signal: AutotradeSignal) {
 
 export default function BtcChart({
   signal,
-  timeframe = "5",
+  timeframe = "30",
+  symbolId = "btc_usdt",
 }: {
   signal?: AutotradeSignal | null;
   timeframe?: "5" | "30";
+  /** LBank symbol id e.g. btc_usdt, paxg_usdt */
+  symbolId?: string;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const scriptRef = useRef<HTMLScriptElement | null>(null);
@@ -165,6 +141,7 @@ export default function BtcChart({
   const chartApiRef = useRef<ChartApi | null>(null);
   const chartReadyRef = useRef(false);
   const shapesRef = useRef<unknown[]>([]);
+  const market = resolveMarketSymbol(symbolId);
 
   const clearDrawings = useCallback(() => {
     const chartApi = chartApiRef.current;
@@ -239,9 +216,9 @@ export default function BtcChart({
           container: containerRef.current,
           locale: "en",
           debug: false,
-          symbol: "BTC/USDT",
+          symbol: market.ticker,
           interval: timeframe === "30" ? "30" : "5",
-          datafeed: createLBankDatafeed(),
+          datafeed: createLBankDatafeed(market.id),
           theme: "dark",
           timezone: "Etc/UTC",
           autosize: true,
@@ -283,13 +260,12 @@ export default function BtcChart({
       clearDrawings();
       try { widget?.remove?.(); } catch { /* noop */ }
     };
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [market.id, market.ticker]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <div
       ref={containerRef}
-      className="h-full w-full grid"
-      style={{ minHeight: "420px" }}
+      className="h-full min-h-0 w-full"
     />
   );
 }

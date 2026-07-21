@@ -104,8 +104,9 @@ export function maskUserId(userId: string): string {
 export async function setAutoSubscription(payload: {
   accountId: number;
   resolution: string;
-  amount: number;
+  amount?: number;
   leverage?: number;
+  riskPercent?: number;
 }): Promise<AutoSubscription> {
   const res = await api.post<AutoSubscription>("/auto-subscriptions", payload);
   return res.data;

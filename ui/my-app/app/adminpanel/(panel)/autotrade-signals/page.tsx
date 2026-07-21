@@ -146,7 +146,8 @@ export default function AutotradeSignalsPage() {
           Autotrade Signals
         </h1>
         <p className="text-sm text-zinc-400">
-          Heikin Ashi color change signals — one active signal per timeframe
+          Heikin Ashi color-change signals — one active signal per timeframe.
+          5m entries only follow the last-closed 30m Heikin Ashi color.
         </p>
       </header>
 

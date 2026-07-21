@@ -273,10 +273,11 @@ export class BetController {
     for (const bet of openBets) {
       const entryPrice = Number(bet.entryPrice);
       const leverage = bet.leverage ?? 1;
+      // PnL% of notional (frozenAmount); leverage already baked into size
       const pnlPct =
         bet.betDirection === 'BUY'
-          ? ((currentPrice - entryPrice) / entryPrice) * 100 * leverage
-          : ((entryPrice - currentPrice) / entryPrice) * 100 * leverage;
+          ? ((currentPrice - entryPrice) / entryPrice) * 100
+          : ((entryPrice - currentPrice) / entryPrice) * 100;
 
       bet.status = pnlPct >= 0 ? 'WON' : 'LOST';
       bet.resultPrice = currentPrice;
@@ -318,10 +319,11 @@ export class BetController {
     for (const bet of openBets) {
       const entryPrice = Number(bet.entryPrice);
       const leverage = bet.leverage ?? 1;
+      // PnL% of notional (frozenAmount); leverage already baked into size
       const pnlPct =
         bet.betDirection === 'BUY'
-          ? ((currentPrice - entryPrice) / entryPrice) * 100 * leverage
-          : ((entryPrice - currentPrice) / entryPrice) * 100 * leverage;
+          ? ((currentPrice - entryPrice) / entryPrice) * 100
+          : ((entryPrice - currentPrice) / entryPrice) * 100;
 
       bet.status = pnlPct >= 0 ? 'WON' : 'LOST';
       bet.resultPrice = currentPrice;
@@ -353,10 +355,11 @@ export class BetController {
 
     const entryPrice = Number(bet.entryPrice);
     const leverage = bet.leverage ?? 1;
+    // PnL% of notional (frozenAmount); leverage already baked into size
     const pnlPct =
       bet.betDirection === 'BUY'
-        ? ((currentPrice - entryPrice) / entryPrice) * 100 * leverage
-        : ((entryPrice - currentPrice) / entryPrice) * 100 * leverage;
+        ? ((currentPrice - entryPrice) / entryPrice) * 100
+        : ((entryPrice - currentPrice) / entryPrice) * 100;
 
     bet.status = pnlPct >= 0 ? 'WON' : 'LOST';
     bet.resultPrice = currentPrice;

@@ -17,9 +17,9 @@ export class OpenRouterService {
     this.apiKey = this.config.get<string>('OPENROUTER_API_KEY', '');
     this.defaultModel = this.config.get<string>(
       'OPENROUTER_MODEL',
-      'google/gemini-2.5-flash-preview',
+      'tencent/hy3:free',
     );
-    this.siteName = this.config.get<string>('OPENROUTER_SITE_NAME', 'AutoTrade');
+    this.siteName = this.config.get<string>('OPENROUTER_SITE_NAME', 'CELORAX');
     this.siteUrl = this.config.get<string>('OPENROUTER_SITE_URL', 'http://localhost:3000');
 
     if (!this.apiKey) {
@@ -35,6 +35,38 @@ export class OpenRouterService {
 
   get model(): string {
     return this.defaultModel;
+  }
+
+  /** Hy3 / reasoning models sometimes put text outside `message.content`. */
+  private extractMessageContent(
+    message:
+      | {
+          content?: string | Array<{ type?: string; text?: string }>;
+          reasoning?: string;
+          reasoning_content?: string;
+        }
+      | undefined,
+  ): string {
+    if (!message) return '';
+    const raw = message.content;
+    if (typeof raw === 'string' && raw.trim()) return raw.trim();
+    if (Array.isArray(raw)) {
+      const joined = raw
+        .map((p) => (typeof p?.text === 'string' ? p.text : ''))
+        .join('')
+        .trim();
+      if (joined) return joined;
+    }
+    if (typeof message.reasoning === 'string' && message.reasoning.trim()) {
+      return message.reasoning.trim();
+    }
+    if (
+      typeof message.reasoning_content === 'string' &&
+      message.reasoning_content.trim()
+    ) {
+      return message.reasoning_content.trim();
+    }
+    return '';
   }
 
   /**
@@ -89,8 +121,9 @@ export class OpenRouterService {
       const elapsed = Date.now() - startTime;
       const data = res.data;
       const choice = data.choices?.[0];
+      const content = this.extractMessageContent(choice?.message);
 
-      if (!choice?.message?.content) {
+      if (!content) {
         throw new Error(`Empty response from OpenRouter (model: ${model})`);
       }
 
@@ -99,7 +132,7 @@ export class OpenRouterService {
       );
 
       return {
-        content: choice.message.content,
+        content,
         usage: {
           promptTokens: data.usage?.prompt_tokens ?? 0,
           completionTokens: data.usage?.completion_tokens ?? 0,
@@ -112,6 +145,17 @@ export class OpenRouterService {
       const status = axErr.response?.status;
       const apiError = axErr.response?.data?.error;
       const msg = apiError?.message ?? axErr.message;
+
+      // Free Hy3 slug retired → paid slug
+      if (
+        model === 'tencent/hy3:free' &&
+        (status === 404 || /unavailable for free/i.test(msg))
+      ) {
+        this.logger.warn(
+          `Model ${model} unavailable — retrying with paid slug tencent/hy3`,
+        );
+        return this.chat(messages, { ...options, model: 'tencent/hy3' });
+      }
 
       this.logger.error(`OpenRouter error [${status ?? 'no-status'}]: ${msg}`);
       throw new Error(`OpenRouter API error: ${msg}`);

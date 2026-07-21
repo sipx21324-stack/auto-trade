@@ -18,14 +18,11 @@ export default function AuthCard({
 }) {
   return (
     <main className="relative flex flex-1 items-center justify-center overflow-hidden px-6 py-16">
-      <div className="ambient-glow pointer-events-none absolute left-1/2 top-0 h-96 w-96 -translate-x-1/2 rounded-full bg-gradient-to-br from-brand-500/20 to-accent-400/10 blur-3xl" />
+      <div className="ambient-glow pointer-events-none absolute left-1/2 top-0 h-96 w-96 -translate-x-1/2 rounded-full bg-gradient-to-br from-brand-500/25 to-accent-500/15 blur-3xl" />
 
       <div dir={dir} className="relative z-10 w-full max-w-md rounded-2xl border border-border-subtle bg-surface p-8 shadow-elevated">
-        <Link href="/" className="mb-6 flex items-center gap-2.5">
-          <Logo size={32} />
-          <span className="text-base font-bold tracking-tight text-foreground">
-            AutoTrade
-          </span>
+        <Link href="/" className="mb-6 inline-flex">
+          <Logo size={44} showWordmark />
         </Link>
 
         <h1 className="text-2xl font-bold tracking-tight text-foreground">{title}</h1>
@@ -37,7 +34,7 @@ export default function AuthCard({
           {footer.text}{" "}
           <Link
             href={footer.linkHref}
-            className="font-medium text-brand-600 hover:underline dark:text-brand-300"
+            className="font-medium text-brand-400 hover:underline"
           >
             {footer.linkLabel}
           </Link>

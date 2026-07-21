@@ -1,4 +1,4 @@
-import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { WebSocket } from 'ws';
@@ -24,7 +24,7 @@ export type TickMessage = {
 };
 
 @Injectable()
-export class LBankService implements OnModuleDestroy {
+export class LBankService implements OnModuleDestroy, OnModuleInit {
   private readonly logger = new Logger(LBankService.name);
   private ws: WebSocket | null = null;
   private reconnectTimer: NodeJS.Timeout | null = null;
@@ -43,6 +43,16 @@ export class LBankService implements OnModuleDestroy {
     @InjectRepository(Candle)
     private readonly candleRepo: Repository<Candle>,
   ) {}
+
+  async onModuleInit() {
+    try {
+      await this.purgeCorruptCandles();
+    } catch (err) {
+      this.logger.warn(
+        `Corrupt candle purge skipped: ${(err as Error).message}`,
+      );
+    }
+  }
 
   /** REST: fetch 24h ticker for a symbol (public endpoint). */
   async getTicker(symbol = 'btc_usdt'): Promise<Ticker> {
@@ -228,22 +238,41 @@ export class LBankService implements OnModuleDestroy {
   /** REST: fetch historical OHLCV candles (TradingView bar format).
    *  Uses DB cache for history, but ALWAYS refreshes the tip from LBank so
    *  the forming + last-closed bars stay live (critical for HA signals). */
+  /**
+   * REST: fetch historical OHLCV candles (TradingView bar format).
+   * `to` is unix seconds (inclusive end). Returns bars with `time` in ms.
+   * Always ensures the returned window is gap-filled (contiguous barSec steps).
+   */
   async getKlines(
     symbol = 'btc_usdt',
     resolution = '60',
     size = 200,
     to?: number,
-  ): Promise<Array<{ time: number; open: number; high: number; low: number; close: number; volume: number }>> {
+  ): Promise<
+    Array<{
+      time: number;
+      open: number;
+      high: number;
+      low: number;
+      close: number;
+      volume: number;
+    }>
+  > {
+    const sym = this.sanitizeSymbol(symbol);
     const interval = this.toLBankType(resolution);
     const now = Math.floor(Date.now() / 1000);
     const end = Math.floor(to ?? now);
     const barSec = this.secondsPerResolution(resolution);
-    const from = end - size * barSec;
+    const want = Math.max(1, Math.min(Math.floor(size) || 200, 2000));
+    const from = end - want * barSec;
 
-    // 1) Read whatever we already have in cache for this window.
-    const cached = await this.candleRepo
+    // 1) Read cache for window
+    let cached = await this.candleRepo
       .createQueryBuilder('c')
-      .where('c.symbol = :symbol AND c.interval = :interval', { symbol, interval })
+      .where('c.symbol = :symbol AND c.interval = :interval', {
+        symbol: sym,
+        interval,
+      })
       .andWhere('c.time <= :end AND c.time >= :from', { end, from })
       .orderBy('c.time', 'ASC')
       .getMany();
@@ -251,35 +280,56 @@ export class LBankService implements OnModuleDestroy {
     const newestCachedSec = cached.length
       ? Number(cached[cached.length - 1].time)
       : 0;
-    // Current bar open (seconds). If cache tip is older than this, we're stale.
     const currentBarOpen = Math.floor(end / barSec) * barSec;
-    const tipStale = newestCachedSec < currentBarOpen;
-    const thinCache = cached.length < Math.max(1, Math.floor(size * 0.9));
+    const tipStale = newestCachedSec < currentBarOpen - barSec; // allow forming bar lag 1
+    const expectedBars = Math.floor((Math.min(end, currentBarOpen) - from) / barSec) + 1;
+    const thinCache = cached.length < Math.max(3, Math.floor(expectedBars * 0.95));
+    const gapCount = this.countBarGaps(
+      cached.map((c) => Number(c.time)),
+      barSec,
+    );
 
-    // Always refresh from LBank when cache is thin OR tip is behind the live bar.
-    // Forming-candle OHLC also changes continuously — upsert overwrites it.
-    if (thinCache || tipStale || cached.length === 0) {
+    // Refill from LBank whenever thin, gappy, or tip is stale
+    if (thinCache || tipStale || gapCount > 0 || cached.length === 0) {
       this.logger.log(
-        `klines fetch ${symbol}/${interval} from LBank (thin=${thinCache} tipStale=${tipStale})`,
+        `klines fetch ${sym}/${interval} from LBank (thin=${thinCache} tipStale=${tipStale} gaps=${gapCount} cached=${cached.length}/${expectedBars})`,
       );
       try {
-        await this.fetchAndUpsertKlines(symbol, interval, size, from);
+        // LBank `time` = window start; pull a full page covering [from, end]
+        await this.fetchAndUpsertKlines(sym, interval, want + 5, from);
+        // If still short (exchange holes / pagination), page forward in chunks
+        cached = await this.candleRepo
+          .createQueryBuilder('c')
+          .where('c.symbol = :symbol AND c.interval = :interval', {
+            symbol: sym,
+            interval,
+          })
+          .andWhere('c.time <= :end AND c.time >= :from', { end, from })
+          .orderBy('c.time', 'ASC')
+          .getMany();
+        if (
+          this.countBarGaps(
+            cached.map((c) => Number(c.time)),
+            barSec,
+          ) > 0 ||
+          cached.length < Math.floor(expectedBars * 0.9)
+        ) {
+          await this.backfillWindowChunks(sym, interval, from, end, barSec);
+        }
       } catch (err) {
         if (cached.length) {
           this.logger.warn(
-            `klines fetch failed, serving stale cache: ${err instanceof Error ? err.message : err}`,
+            `klines fetch failed, serving gap-filled cache: ${err instanceof Error ? err.message : err}`,
           );
-          return cached.map((c) => this.toBar(c));
+        } else {
+          throw err;
         }
-        throw err;
       }
     } else {
-      // Cache looks complete — still refresh the last few bars so forming OHLC
-      // and the just-closed bar aren't frozen at first-seen values (orIgnore bug).
-      const tipFrom = currentBarOpen - barSec * 5;
+      // Dense cache — still refresh the tip so forming OHLC stays live
+      const tipFrom = currentBarOpen - barSec * 8;
       try {
-        await this.fetchAndUpsertKlines(symbol, interval, 8, tipFrom);
-        this.logger.debug(`klines tip refresh ${symbol}/${interval}`);
+        await this.fetchAndUpsertKlines(sym, interval, 12, tipFrom);
       } catch {
         /* keep cache */
       }
@@ -287,12 +337,258 @@ export class LBankService implements OnModuleDestroy {
 
     const fresh = await this.candleRepo
       .createQueryBuilder('c')
-      .where('c.symbol = :symbol AND c.interval = :interval', { symbol, interval })
+      .where('c.symbol = :symbol AND c.interval = :interval', {
+        symbol: sym,
+        interval,
+      })
       .andWhere('c.time <= :end AND c.time >= :from', { end, from })
       .orderBy('c.time', 'ASC')
       .getMany();
 
-    return fresh.map((c) => this.toBar(c));
+    const bars = fresh.map((c) => this.toBar(c));
+    const filled = this.fillBarGaps(bars, barSec * 1000);
+    // Persist synthetic fills so the next read is contiguous
+    if (filled.length > bars.length) {
+      await this.persistSyntheticBars(sym, interval, bars, filled, barSec);
+    }
+    return filled.slice(-want);
+  }
+
+  /** Strip query junk so "btc_usdt&resolution=5" never becomes a cache key. */
+  sanitizeSymbol(symbol: string): string {
+    const raw = String(symbol ?? '')
+      .trim()
+      .toLowerCase()
+      .split(/[?&#]/)[0]
+      .replace(/[^a-z0-9_]/g, '');
+    return raw || 'btc_usdt';
+  }
+
+  private countBarGaps(timesSec: number[], barSec: number): number {
+    if (timesSec.length < 2) return 0;
+    let gaps = 0;
+    for (let i = 1; i < timesSec.length; i++) {
+      const d = timesSec[i] - timesSec[i - 1];
+      if (d !== barSec) gaps += Math.max(0, Math.floor(d / barSec) - 1);
+    }
+    return gaps;
+  }
+
+  /** Walk the window in chunks and upsert from LBank to reduce holes. */
+  private async backfillWindowChunks(
+    symbol: string,
+    interval: string,
+    fromSec: number,
+    endSec: number,
+    barSec: number,
+  ): Promise<void> {
+    const chunkBars = 200;
+    let cursor = fromSec;
+    let guard = 0;
+    while (cursor < endSec && guard < 30) {
+      guard += 1;
+      try {
+        await this.fetchAndUpsertKlines(symbol, interval, chunkBars, cursor);
+      } catch (err) {
+        this.logger.warn(
+          `backfill chunk failed ${symbol}/${interval} @${cursor}: ${(err as Error).message}`,
+        );
+      }
+      cursor += chunkBars * barSec;
+    }
+  }
+
+  /**
+   * Insert flat synthetic candles for missing timestamps so charts don't jump.
+   * OHLC = previous close, volume = 0.
+   */
+  fillBarGaps(
+    bars: Array<{
+      time: number;
+      open: number;
+      high: number;
+      low: number;
+      close: number;
+      volume: number;
+    }>,
+    barMs: number,
+  ): Array<{
+    time: number;
+    open: number;
+    high: number;
+    low: number;
+    close: number;
+    volume: number;
+  }> {
+    if (bars.length === 0 || !(barMs > 0)) return bars;
+    const sorted = [...bars].sort((a, b) => a.time - b.time);
+    const out: typeof bars = [sorted[0]];
+    for (let i = 1; i < sorted.length; i++) {
+      const prev = out[out.length - 1];
+      const next = sorted[i];
+      let t = prev.time + barMs;
+      // Cap synthetic inserts per jump (avoid huge historical holes exploding memory)
+      let filled = 0;
+      const maxFill = 500;
+      while (t < next.time - barMs / 2 && filled < maxFill) {
+        out.push({
+          time: t,
+          open: prev.close,
+          high: prev.close,
+          low: prev.close,
+          close: prev.close,
+          volume: 0,
+        });
+        t += barMs;
+        filled += 1;
+      }
+      out.push(next);
+    }
+    return out;
+  }
+
+  private async persistSyntheticBars(
+    symbol: string,
+    interval: string,
+    original: Array<{ time: number }>,
+    filled: Array<{
+      time: number;
+      open: number;
+      high: number;
+      low: number;
+      close: number;
+      volume: number;
+    }>,
+    barSec: number,
+  ): Promise<void> {
+    const have = new Set(original.map((b) => b.time));
+    const synth = filled
+      .filter((b) => !have.has(b.time) && b.volume === 0)
+      .map((b) => ({
+        symbol,
+        interval,
+        time: Math.floor(b.time / 1000),
+        open: b.open,
+        high: b.high,
+        low: b.low,
+        close: b.close,
+        volume: 0,
+      }));
+    if (!synth.length) return;
+    // Only persist reasonable bursts
+    if (synth.length > 2000) return;
+    try {
+      await this.candleRepo
+        .createQueryBuilder()
+        .insert()
+        .into(Candle)
+        .values(synth)
+        .orIgnore()
+        .execute();
+      this.logger.log(
+        `persisted ${synth.length} synthetic ${interval} bars for ${symbol} (barSec=${barSec})`,
+      );
+    } catch (err) {
+      this.logger.warn(
+        `synthetic persist failed: ${(err as Error).message}`,
+      );
+    }
+  }
+
+  /** One-shot cleanup of bad cache keys like "btc_usdt&resolution=5". */
+  async purgeCorruptCandles(): Promise<number> {
+    const result = await this.candleRepo
+      .createQueryBuilder()
+      .delete()
+      .from(Candle)
+      .where(`symbol LIKE '%&%' OR symbol LIKE '%resolution%' OR symbol LIKE '%?%'`)
+      .execute();
+    const n = result.affected ?? 0;
+    if (n > 0) {
+      this.logger.warn(`Purged ${n} corrupt candle row(s)`);
+    }
+    return n;
+  }
+
+  /**
+   * Paginate backwards through LBank / candle cache until `size` bars are collected.
+   * Used by history reseed for week/month/year windows that exceed a single REST page.
+   */
+  async getKlinesDeep(
+    symbol = 'btc_usdt',
+    resolution = '5',
+    size = 200,
+  ): Promise<
+    Array<{
+      time: number;
+      open: number;
+      high: number;
+      low: number;
+      close: number;
+      volume: number;
+    }>
+  > {
+    const target = Math.max(3, Math.floor(size));
+    const chunk = 1000;
+    if (target <= chunk) {
+      return this.getKlines(symbol, resolution, target);
+    }
+
+    const sym = this.sanitizeSymbol(symbol);
+    const interval = this.toLBankType(resolution);
+    const barSec = this.secondsPerResolution(resolution);
+    const byTime = new Map<
+      number,
+      {
+        time: number;
+        open: number;
+        high: number;
+        low: number;
+        close: number;
+        volume: number;
+      }
+    >();
+    let cursorSec = Math.floor(Date.now() / 1000);
+    let guard = 0;
+    const maxPages = Math.min(300, Math.ceil(target / chunk) + 30);
+
+    while (byTime.size < target && guard < maxPages) {
+      guard += 1;
+      const need = Math.min(chunk, target - byTime.size + 10);
+      const pageFrom = cursorSec - need * barSec;
+      try {
+        const page = await this.fetchAndUpsertKlines(
+          sym,
+          interval,
+          need,
+          pageFrom,
+        );
+        if (!page.length) break;
+        for (const bar of page) {
+          // Only keep bars at/before cursor (pagination window)
+          if (bar.time <= cursorSec * 1000) byTime.set(bar.time, bar);
+        }
+        const oldestMs = Math.min(...page.map((b) => b.time));
+        const nextCursor = Math.floor(oldestMs / 1000) - barSec;
+        if (nextCursor >= cursorSec) break;
+        cursorSec = nextCursor;
+        if (page.length < Math.floor(need * 0.25)) break;
+      } catch (err) {
+        this.logger.warn(
+          `getKlinesDeep page failed ${sym}/${interval}: ${(err as Error).message}`,
+        );
+        // Step back anyway to avoid infinite loop on a bad window
+        cursorSec -= need * barSec;
+      }
+    }
+
+    this.logger.log(
+      `getKlinesDeep ${sym}/${interval}: ${byTime.size}/${target} bars in ${guard} page(s)`,
+    );
+
+    return Array.from(byTime.values())
+      .sort((a, b) => a.time - b.time)
+      .slice(-target);
   }
 
   /** Fetch a window from LBank and upsert OHLC (updates forming bar in place). */
@@ -301,35 +597,72 @@ export class LBankService implements OnModuleDestroy {
     interval: string,
     size: number,
     timeFromSec: number,
-  ): Promise<void> {
-    const url = `${LBankConfig.restBaseUrl}/v2/kline.do?symbol=${symbol}&size=${size}&type=${interval}&time=${timeFromSec}`;
-    const res = await axios.get(url, { timeout: 8000 });
+  ): Promise<
+    Array<{
+      time: number;
+      open: number;
+      high: number;
+      low: number;
+      close: number;
+      volume: number;
+    }>
+  > {
+    const sym = this.sanitizeSymbol(symbol);
+    const fetchSize = Math.max(1, Math.min(Math.floor(size) || 200, 2000));
+    const url = `${LBankConfig.restBaseUrl}/v2/kline.do?symbol=${sym}&size=${fetchSize}&type=${interval}&time=${Math.floor(timeFromSec)}`;
+    const res = await axios.get(url, { timeout: 20000 });
     const payload = res.data as
-      | Array<[number, string, string, string, string, string]>
+      | Array<[number, string | number, string | number, string | number, string | number, string | number]>
       | { result?: string; error_code?: number | string; data?: unknown };
-    let rows: Array<[number, string, string, string, string, string]>;
+    let rows: Array<
+      [number, string | number, string | number, string | number, string | number, string | number]
+    >;
     if (Array.isArray(payload)) {
       rows = payload;
     } else if (payload && Array.isArray((payload as { data?: unknown }).data)) {
-      rows = (payload as { data: Array<[number, string, string, string, string, string]> }).data;
+      rows = (
+        payload as {
+          data: Array<
+            [number, string | number, string | number, string | number, string | number, string | number]
+          >;
+        }
+      ).data;
     } else {
       const code = (payload as { error_code?: number | string })?.error_code;
-      throw new Error(`No klines for ${symbol}${code ? ` (error_code ${code})` : ''}`);
+      throw new Error(
+        `No klines for ${sym}${code ? ` (error_code ${code})` : ''}`,
+      );
     }
-    if (!rows.length) throw new Error(`No klines for ${symbol}`);
+    if (!rows.length) throw new Error(`No klines for ${sym}`);
 
     const bars = rows
-      .map(([ts, open, high, low, close, volume]) => ({
-        symbol,
-        interval,
-        time: ts,
-        open: parseFloat(open),
-        high: parseFloat(high),
-        low: parseFloat(low),
-        close: parseFloat(close),
-        volume: parseFloat(volume),
-      }))
+      .map(([ts, open, high, low, close, volume]) => {
+        const o = Number(open);
+        const c = Number(close);
+        let h = Number(high);
+        let l = Number(low);
+        if (!Number.isFinite(ts) || !Number.isFinite(o) || !Number.isFinite(c)) {
+          return null;
+        }
+        if (!Number.isFinite(h)) h = Math.max(o, c);
+        if (!Number.isFinite(l)) l = Math.min(o, c);
+        h = Math.max(h, o, c);
+        l = Math.min(l, o, c);
+        return {
+          symbol: sym,
+          interval,
+          time: Number(ts),
+          open: o,
+          high: h,
+          low: l,
+          close: c,
+          volume: Number.isFinite(Number(volume)) ? Number(volume) : 0,
+        };
+      })
+      .filter((b): b is NonNullable<typeof b> => b != null)
       .sort((a, b) => a.time - b.time);
+
+    if (!bars.length) throw new Error(`No valid klines for ${sym}`);
 
     await this.candleRepo
       .createQueryBuilder()
@@ -341,6 +674,15 @@ export class LBankService implements OnModuleDestroy {
         ['symbol', 'interval', 'time'],
       )
       .execute();
+
+    return bars.map((b) => ({
+      time: b.time * 1000,
+      open: b.open,
+      high: b.high,
+      low: b.low,
+      close: b.close,
+      volume: b.volume,
+    }));
   }
 
   /** Minimum cached bars required before we trust the DB cache alone. */
@@ -368,6 +710,86 @@ export class LBankService implements OnModuleDestroy {
       close: c.close,
       volume: c.volume,
     };
+  }
+
+  /**
+   * Normalize LBank/cache bars for TradingView:
+   * finite OHLC, high≥max(o,c), low≤min(o,c), sorted, deduped, gap-filled.
+   */
+  normalizeChartBars(
+    bars: Array<{
+      time: number;
+      open: number;
+      high: number;
+      low: number;
+      close: number;
+      volume: number;
+    }>,
+    barMs?: number,
+  ): Array<{
+    time: number;
+    open: number;
+    high: number;
+    low: number;
+    close: number;
+    volume: number;
+  }> {
+    const byTime = new Map<
+      number,
+      {
+        time: number;
+        open: number;
+        high: number;
+        low: number;
+        close: number;
+        volume: number;
+      }
+    >();
+
+    for (const b of bars) {
+      const time = Number(b.time);
+      const open = Number(b.open);
+      const close = Number(b.close);
+      let high = Number(b.high);
+      let low = Number(b.low);
+      const volume = Number(b.volume);
+      if (
+        !Number.isFinite(time) ||
+        !Number.isFinite(open) ||
+        !Number.isFinite(close) ||
+        !Number.isFinite(high) ||
+        !Number.isFinite(low)
+      ) {
+        continue;
+      }
+      high = Math.max(high, open, close);
+      low = Math.min(low, open, close);
+      byTime.set(time, {
+        time,
+        open,
+        high,
+        low,
+        close,
+        volume: Number.isFinite(volume) ? volume : 0,
+      });
+    }
+
+    const sorted = Array.from(byTime.values()).sort((a, b) => a.time - b.time);
+    if (barMs && barMs > 0) {
+      return this.fillBarGaps(sorted, barMs);
+    }
+    // Infer step from median delta when possible
+    if (sorted.length >= 3) {
+      const deltas: number[] = [];
+      for (let i = 1; i < sorted.length; i++) {
+        const d = sorted[i].time - sorted[i - 1].time;
+        if (d > 0) deltas.push(d);
+      }
+      deltas.sort((a, b) => a - b);
+      const median = deltas[Math.floor(deltas.length / 2)];
+      if (median > 0) return this.fillBarGaps(sorted, median);
+    }
+    return sorted;
   }
 
   /** Subscribe a callback to live tick messages for a symbol. */

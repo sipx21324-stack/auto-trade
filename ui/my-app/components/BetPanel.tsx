@@ -1,16 +1,25 @@
 "use client";
 
 import { useState, useEffect, useCallback, useMemo } from "react";
-import { fetchMyBets, getAnonymousUserId, cancelBet, setAutoSubscription, stopAutoSubscription, fetchMyAutoSubscriptions } from "@/lib/bets";
+import {
+  fetchMyBets,
+  getAnonymousUserId,
+  cancelBet,
+  setAutoSubscription,
+  stopAutoSubscription,
+  fetchMyAutoSubscriptions,
+} from "@/lib/bets";
 import { fetchActiveSignals, type AutotradeSignal } from "@/lib/signals";
 import { Button } from "@/components/ui";
-import TimeframeTab from "@/components/signals/TimeframeTab";
-import { useTimeframe } from "@/lib/timeframe-store";
-import { useSignalEvents } from "@/lib/useSignalEvents";
-import type { Account, AutoSubscription, Bet } from "@/lib/types";
+import type { Account, Bet } from "@/lib/types";
 
-const LEVERAGE_PRESETS = [1, 2, 3, 5, 10, 20, 50, 75, 100];
+const RISK_PRESETS = [0.5, 1, 1.5, 2, 3];
+const TF = "30" as const;
 
+/**
+ * Compact auto-trade ticket: timeframe + risk% (crypto lot sizing).
+ * Position notional = riskUsd / (|entry−SL|/entry) so a full stop ≈ riskUsd.
+ */
 export default function BetPanel({
   account,
   externalUserId,
@@ -19,21 +28,16 @@ export default function BetPanel({
   externalUserId?: string | null;
 }) {
   const [bets, setBets] = useState<Bet[]>([]);
-  const [amount, setAmount] = useState<string>("10");
-  const [leverage, setLeverage] = useState<number>(1);
-  const [resolution, setResolution] = useTimeframe();
+  const [riskPercent, setRiskPercent] = useState(1);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [signals, setSignals] = useState<AutotradeSignal[]>([]);
-  const [showAccountTip, setShowAccountTip] = useState(false);
   const [autoOn, setAutoOn] = useState<Record<string, boolean>>({});
   const [autoLoading, setAutoLoading] = useState(false);
-  const { alarms } = useSignalEvents();
 
-  const currentAlarm = alarms.find((a) => a.resolution === resolution);
-
+  const tf = TF;
   const balance = account ? Number(account.balance) : null;
-  const frozenBalance = account ? Number(account.frozenBalance ?? 0) : null;
+  const frozen = account ? Number(account.frozenBalance ?? 0) : 0;
 
   const userId = useMemo(
     () => externalUserId ?? getAnonymousUserId(),
@@ -42,313 +46,275 @@ export default function BetPanel({
 
   const loadBets = useCallback(async () => {
     try {
-      const data = await fetchMyBets(userId);
-      setBets(data);
+      setBets(await fetchMyBets(userId));
     } catch {
-      // silent
+      /* silent */
     }
   }, [userId]);
 
   useEffect(() => {
     loadBets();
-    const interval = setInterval(loadBets, 10000);
-    return () => clearInterval(interval);
+    const id = setInterval(loadBets, 10_000);
+    return () => clearInterval(id);
   }, [loadBets]);
 
   useEffect(() => {
     const load = async () => {
       try {
-        const s = await fetchActiveSignals();
-        setSignals(s);
+        setSignals(await fetchActiveSignals());
       } catch {
-        // silent
+        /* silent */
       }
     };
     load();
-    const interval = setInterval(load, 10000);
-    return () => clearInterval(interval);
+    const id = setInterval(load, 15_000);
+    return () => clearInterval(id);
   }, []);
 
-  // ─── Auto subscriptions ───
   useEffect(() => {
-    if (!account) return; // only for logged-in users with an account
-    const load = async () => {
+    if (!account) return;
+    (async () => {
       try {
         const subs = await fetchMyAutoSubscriptions();
         const map: Record<string, boolean> = {};
         for (const s of subs) {
-          if (s.status === "ACTIVE") map[s.resolution] = true;
+          if (s.status === "ACTIVE") {
+            map[s.resolution] = true;
+            if (s.resolution === tf && s.riskPercent != null) {
+              setRiskPercent(Number(s.riskPercent));
+            }
+          }
         }
         setAutoOn(map);
       } catch {
-        // silent
+        /* silent */
       }
-    };
-    load();
-  }, [account]);
+    })();
+  }, [account, tf]);
 
-  /**
-   * Toggles "Start on Auto" for the currently selected timeframe using the
-   * amount + leverage. Backend opens a trade on the current active signal
-   * (if any) and on every confirmed signal after that.
-   */
+  const activeSignal = signals.find(
+    (s) => s.resolution === tf && s.status === "ACTIVE",
+  );
+
+  const sizingPreview = useMemo(() => {
+    if (balance == null || balance <= 0) return null;
+    const riskUsd = balance * (riskPercent / 100);
+    const entry = activeSignal?.entryPrice
+      ? Number(activeSignal.entryPrice)
+      : null;
+    const sl = activeSignal?.stopLoss ? Number(activeSignal.stopLoss) : null;
+    if (entry == null || sl == null || entry <= 0) {
+      return { riskUsd, notional: null as number | null, rDistPct: null as number | null };
+    }
+    const riskDist = Math.abs(entry - sl);
+    if (riskDist <= 0) {
+      return { riskUsd, notional: null, rDistPct: null };
+    }
+    const notional = Math.min(balance, riskUsd * (entry / riskDist));
+    return {
+      riskUsd,
+      notional,
+      rDistPct: (riskDist / entry) * 100,
+    };
+  }, [balance, riskPercent, activeSignal]);
+
   const handleStartAuto = async () => {
     if (!account) {
-      setError("Please log in and create an account first.");
+      setError("ابتدا وارد شوید و حساب بسازید.");
+      return;
+    }
+    if (!(riskPercent > 0) || riskPercent > 10) {
+      setError("ریسک باید بین ۰.۱٪ تا ۱۰٪ باشد.");
       return;
     }
 
-    const amountNum = parseFloat(amount);
-    if (!amountNum || amountNum <= 0) {
-      setError("Enter a valid amount for auto-trading.");
-      return;
-    }
-
-    const isOn = !!autoOn[resolution];
+    const isOn = !!autoOn[tf];
     setAutoLoading(true);
     setError(null);
     setSuccess(null);
 
     try {
       if (isOn) {
-        await stopAutoSubscription(resolution);
-        setAutoOn((prev) => ({ ...prev, [resolution]: false }));
-        setSuccess(`Auto-trading stopped on ${resolution}m.`);
+        await stopAutoSubscription(tf);
+        setAutoOn((prev) => ({ ...prev, [tf]: false }));
+        setSuccess(`Auto روی ${tf}m متوقف شد.`);
       } else {
-        console.log("[DEBUG] handleStartAuto → sending to backend:", {
-          accountId: account.id,
-          accountUserId: account.userId,
-          resolution,
-          amount: amountNum,
-          leverage,
-          externalUserId,
-        });
         await setAutoSubscription({
           accountId: account.id,
-          resolution,
-          amount: amountNum,
-          leverage,
+          resolution: tf,
+          riskPercent,
         });
-        setAutoOn({ [resolution]: true });
+        setAutoOn({ [tf]: true });
         setSuccess(
-          `Auto-trading ON for ${resolution}m — trades will open automatically on every signal.`,
+          `Auto روی ${tf}m فعال شد — هر ترید حداکثر ${riskPercent}% بالانس ریسک می‌کند.`,
         );
       }
-    } catch (err: any) {
-      console.error("[DEBUG] handleStartAuto → ERROR:", {
-        status: err?.response?.status,
-        data: err?.response?.data,
-        message: err?.message,
-      });
-      const msg = err?.response?.data?.message ?? "Failed to update auto-trading.";
+      loadBets();
+    } catch (err: unknown) {
+      const msg =
+        (err as { response?: { data?: { message?: string } } })?.response?.data
+          ?.message ?? "خطا در به‌روزرسانی Auto.";
       setError(msg);
     } finally {
       setAutoLoading(false);
     }
   };
 
-  const handleCancel = async (betId: number) => {
-    try {
-      await cancelBet(betId);
-      setSuccess("Bet cancelled — funds returned to balance.");
-      loadBets();
-    } catch {
-      setError("Failed to cancel bet");
-    }
-  };
-
-  const totalBets = bets.length;
-  const wonBets = bets.filter((b) => b.status === "WON").length;
-  const effectiveExposure = (parseFloat(amount) || 0) * leverage;
   const pendingBets = bets.filter((b) => b.status === "PENDING");
-
-  const activeSignalForResolution = signals.find(
-    (s) => s.resolution === resolution && s.status === "ACTIVE",
-  );
+  const activeDir = activeSignal?.signalType;
 
   return (
     <div className="flex flex-col gap-3">
-      {/* Header */}
-      <div className="flex items-center justify-between mt-4">
-        <h3 className="text-sm font-semibold text-foreground">Bet on Next Position</h3>
-        <span className="text-[10px] text-muted">
-          {totalBets} bets &middot; {wonBets} won
+      <div className="flex items-center justify-between">
+        <h3 className="text-sm font-semibold text-foreground">Auto Trade</h3>
+        {activeDir && (
+          <span
+            className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+              activeDir === "BUY"
+                ? "bg-profit-500/15 text-profit-500"
+                : "bg-loss-500/15 text-loss-500"
+            }`}
+          >
+            Live {activeDir}
+          </span>
+        )}
+      </div>
+
+      {account && (
+        <div className="flex items-center justify-between rounded-lg bg-surface-sunken/70 px-3 py-2 text-[11px]">
+          <span className="text-muted">Available</span>
+          <span className="font-semibold tabular-nums text-foreground">
+            ${Number(balance).toLocaleString()}
+            {frozen > 0 && (
+              <span className="ml-1.5 font-medium text-amber-500">
+                · frozen ${frozen.toLocaleString()}
+              </span>
+            )}
+          </span>
+        </div>
+      )}
+
+      <div className="flex items-center justify-between rounded-lg bg-surface-sunken/70 px-3 py-2 text-[11px]">
+        <span className="text-muted">Market</span>
+        <span className="font-semibold text-foreground">
+          BTCUSDT · <span className="text-brand-400">30m</span>
         </span>
       </div>
 
-      {/* Balance indicator */}
-      {account && (
-        <div className="flex flex-col gap-1 rounded-lg bg-surface-sunken px-3 py-2">
-          <div className="flex items-center justify-between">
-            <span className="text-[10px] uppercase tracking-wide text-muted">Available</span>
-            <span className="text-xs font-semibold text-foreground tabular">
-              ${Number(balance).toLocaleString()} {account.currency}
-            </span>
-          </div>
-          {frozenBalance != null && frozenBalance > 0 && (
-            <div className="flex items-center justify-between">
-              <span className="text-[10px] uppercase tracking-wide text-muted">Frozen</span>
-              <span className="text-xs font-semibold text-warn-500 tabular">
-                ${Number(frozenBalance).toLocaleString()} {account.currency}
-              </span>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Resolution selector */}
-      <div className="flex flex-col gap-1.5">
-        <span className="text-[10px] uppercase tracking-wide text-muted">Timeframe</span>
-        <div className="flex items-center gap-2">
-          <TimeframeTab
-            label="5m"
-            active={resolution === "5"}
-            signal={signals.find((s) => s.resolution === "5" && s.status === "ACTIVE")}
-            onClick={() => setResolution("5")}
-          />
-          <TimeframeTab
-            label="30m"
-            active={resolution === "30"}
-            signal={signals.find((s) => s.resolution === "30" && s.status === "ACTIVE")}
-            onClick={() => setResolution("30")}
-          />
-        </div>
-        {Object.values(autoOn).some(Boolean) && (
-          <p className="text-[10px] text-brand-500">
-            Auto-trading ON ({Object.keys(autoOn).filter((k) => autoOn[k]).join(", ")}m) — trades open on every signal.
-          </p>
-        )}
-      </div>
-
-      {/* Alarm banner — forming candle color change detected */}
-      {currentAlarm && (
-        <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2.5 animate-pulse">
-          <div className="flex items-center gap-2">
-            <span className="h-2 w-2 rounded-full bg-amber-400 animate-ping" />
-            <span className="text-[11px] font-semibold text-amber-400">
-              ALARM: Potential {currentAlarm.signalType} forming on {currentAlarm.resolution}m
-            </span>
-          </div>
-          <p className="mt-1 text-[10px] text-amber-300/70">
-            HA color changing — candle not yet closed
-          </p>
-        </div>
-      )}
-
-      {/* Next signal banner */}
-      {/* <NextSignalBanner signal={activeSignalForResolution} resolution={resolution} /> */}
-
-  
-      {/* Amount input */}
-      <div className="flex items-center gap-2">
-        <div className="relative flex-1">
-          <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs text-muted">$</span>
-          <input
-            type="number"
-            value={amount}
-            onChange={(e) => setAmount(e.target.value)}
-            min="1"
-            step="1"
-            className="w-full rounded-lg bg-surface-sunken py-2 pl-7 pr-3 text-sm text-foreground outline-none focus:ring-2 focus:ring-brand-500/30"
-            placeholder="Amount"
-          />
-        </div>
-        <div className="relative flex-1"
-          onMouseEnter={() => !account && setShowAccountTip(true)}
-          onMouseLeave={() => setShowAccountTip(false)}
-          onFocus={() => !account && setShowAccountTip(true)}
-          onBlur={() => setShowAccountTip(false)}
-        >
-          <Button
-            onClick={handleStartAuto}
-            variant="primary"
-            size="md"
-            loading={autoLoading}
-            disabled={!account}
-            fullWidth
-          >
-            {autoOn[resolution] ? "Stop Auto" : "Start on Auto"}
-          </Button>
-          {!account && showAccountTip && (
-            <span className="absolute -top-11 left-1/2 z-20 -translate-x-1/2 whitespace-nowrap rounded-lg bg-foreground px-3 py-2 text-xs font-medium text-background shadow-floating">
-              Please log in and create an account first
-              <span className="absolute -bottom-1 left-1/2 h-2 w-2 -translate-x-1/2 rotate-45 bg-foreground" />
-            </span>
-          )}
-        </div>
-      </div>
-
-      {/* Leverage slider */}
-      <div className="flex flex-col gap-1.5">
+      <div className="space-y-1.5">
         <div className="flex items-center justify-between">
-          <span className="text-[10px] uppercase tracking-wide text-muted">Leverage</span>
-          <span className="text-xs font-bold text-brand-600 tabular">{leverage}x</span>
+          <span className="text-[10px] font-medium uppercase tracking-wider text-muted">
+            Risk / trade
+          </span>
+          <span className="text-xs font-bold tabular-nums text-brand-500">
+            {riskPercent}%
+          </span>
         </div>
         <input
           type="range"
-          min={1}
-          max={100}
-          step={1}
-          value={leverage}
-          onChange={(e) => setLeverage(Number(e.target.value))}
+          min={0.25}
+          max={5}
+          step={0.25}
+          value={riskPercent}
+          onChange={(e) => setRiskPercent(Number(e.target.value))}
           className="leverage-slider w-full accent-brand-500"
         />
-        <div className="flex justify-between gap-1">
-          {LEVERAGE_PRESETS.map((p) => (
+        <div className="flex gap-1">
+          {RISK_PRESETS.map((p) => (
             <button
               key={p}
               type="button"
-              onClick={() => setLeverage(p)}
-              className={`flex-1 rounded py-0.5 text-[9px] font-medium tabular transition-colors ${
-                leverage === p
-                  ? "bg-brand-500 text-white"
-                  : "bg-surface-sunken text-muted hover:bg-brand-500/10 hover:text-brand-600"
+              onClick={() => setRiskPercent(p)}
+              className={`flex-1 rounded py-1 text-[9px] font-semibold tabular-nums transition ${
+                riskPercent === p
+                  ? "bg-brand-500 text-[#020617]"
+                  : "bg-surface-sunken text-muted hover:text-foreground"
               }`}
             >
-              {p}x
+              {p}%
             </button>
           ))}
         </div>
-        {effectiveExposure > 0 && (
-          <div className="flex items-center justify-between rounded-lg bg-brand-500/5 px-3 py-1.5">
-            <span className="text-[10px] text-muted">To freeze</span>
-            <span className="text-xs font-semibold text-brand-600 tabular">
-              ${effectiveExposure.toLocaleString()}
-            </span>
-          </div>
-        )}
       </div>
 
-      {error && <p className="text-[11px] text-loss-500">{error}</p>}
-      {success && <p className="text-[11px] text-profit-500">{success}</p>}
+      {sizingPreview && (
+        <div className="space-y-1 rounded-lg bg-surface-sunken/60 px-3 py-2 text-[10px] text-muted">
+          <div className="flex justify-between">
+            <span>Risk budget</span>
+            <span className="font-semibold tabular-nums text-foreground">
+              ${sizingPreview.riskUsd.toFixed(2)}
+            </span>
+          </div>
+          {sizingPreview.notional != null && sizingPreview.rDistPct != null ? (
+            <>
+              <div className="flex justify-between">
+                <span>SL distance</span>
+                <span className="font-semibold tabular-nums text-foreground">
+                  {sizingPreview.rDistPct.toFixed(2)}% (= 1R)
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span>Est. notional</span>
+                <span className="font-semibold tabular-nums text-foreground">
+                  ${sizingPreview.notional.toLocaleString(undefined, { maximumFractionDigits: 0 })}
+                </span>
+              </div>
+            </>
+          ) : (
+            <p className="text-muted/80" dir="rtl">
+              با سیگنال فعال، حجم از فاصله SL محاسبه می‌شود.
+            </p>
+          )}
+        </div>
+      )}
 
-      {/* Pending bets (waiting for signal) */}
+      <Button
+        onClick={handleStartAuto}
+        variant={autoOn[tf] ? "danger" : "primary"}
+        size="md"
+        loading={autoLoading}
+        disabled={!account}
+        className="w-full"
+      >
+        {autoOn[tf] ? "Stop Auto" : "Start Auto"}
+      </Button>
+
+      {error && (
+        <p className="text-[11px] text-loss-500" dir="rtl">
+          {error}
+        </p>
+      )}
+      {success && (
+        <p className="text-[11px] text-profit-500" dir="rtl">
+          {success}
+        </p>
+      )}
+
       {pendingBets.length > 0 && (
-        <div className="flex flex-col gap-1">
-          <p className="text-[10px] font-medium text-warn-500">
-            Pending — waiting for signal ({pendingBets.length})
+        <div className="rounded-lg border border-amber-500/20 bg-amber-500/5 px-2.5 py-2">
+          <p className="mb-1 text-[10px] font-medium text-amber-400">
+            Pending ({pendingBets.length})
           </p>
-          <div className="max-h-24 overflow-y-auto rounded-lg bg-surface-sunken scroll-thin">
-            {pendingBets.map((bet) => (
+          <div className="max-h-16 space-y-1 overflow-y-auto scroll-thin">
+            {pendingBets.slice(0, 4).map((bet) => (
               <div
                 key={bet.id}
-                className="flex items-center justify-between px-3 py-1.5"
+                className="flex items-center justify-between text-[10px]"
               >
-                <div className="flex items-center gap-2">
-                  <span className="text-[10px] font-medium text-foreground tabular">
-                    #{bet.id}
-                  </span>
-                  <span className="text-[10px] text-muted tabular">
-                    ${Number(bet.amount).toLocaleString()} × {bet.leverage ?? 1}x
-                  </span>
-                  <span className="rounded bg-warn-500/10 px-1 py-0.5 text-[8px] font-bold text-warn-500">
-                    {bet.resolution ?? "30"}m
-                  </span>
-                </div>
+                <span className="tabular-nums text-muted">
+                  risk ${Number(bet.amount)} · {bet.resolution}m
+                </span>
                 <button
                   type="button"
-                  onClick={() => handleCancel(bet.id)}
-                  className="rounded px-1.5 py-0.5 text-[9px] font-medium text-loss-500 transition-colors hover:bg-loss-500/10"
+                  onClick={async () => {
+                    try {
+                      await cancelBet(bet.id);
+                      loadBets();
+                    } catch {
+                      setError("لغو نشد.");
+                    }
+                  }}
+                  className="font-semibold text-loss-500 hover:underline"
                 >
                   Cancel
                 </button>
@@ -357,164 +323,6 @@ export default function BetPanel({
           </div>
         </div>
       )}
-
-      {/* Recent resolved bets */}
-      {bets.filter((b) => b.status !== "PENDING").length > 0 && (
-        <div className="flex flex-col gap-1">
-          <p className="text-[10px] font-medium text-muted">Recent Bets</p>
-          <div className="max-h-32 overflow-y-auto rounded-lg bg-surface-sunken scroll-thin">
-            {bets
-              .filter((b) => b.status !== "PENDING")
-              .slice(0, 10)
-              .map((bet) => (
-                <div
-                  key={bet.id}
-                  className="flex items-center justify-between px-3 py-1.5"
-                >
-                  <div className="flex items-center gap-2">
-                    <span className="text-[10px] text-muted tabular">
-                      ${Number(bet.amount).toLocaleString()}
-                    </span>
-                    <span className="rounded bg-surface px-1 py-0.5 text-[8px] font-medium text-muted">
-                      {bet.resolution ?? "30"}m
-                    </span>
-                    {bet.pnlPercentage != null && (
-                      <span
-                        className={`text-[10px] font-bold tabular ${
-                          Number(bet.pnlPercentage) >= 0 ? "text-profit-500" : "text-loss-500"
-                        }`}
-                      >
-                        {Number(bet.pnlPercentage) >= 0 ? "+" : ""}
-                        {Number(bet.pnlPercentage).toFixed(2)}%
-                      </span>
-                    )}
-                  </div>
-                  <span
-                    className={`text-[10px] font-medium ${
-                      bet.status === "WON"
-                        ? "text-profit-500"
-                        : bet.status === "LOST"
-                          ? "text-loss-500"
-                          : bet.status === "OPEN"
-                            ? "text-brand-600"
-                            : "text-muted"
-                    }`}
-                  >
-                    {bet.status}
-                  </span>
-                </div>
-              ))}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-/* ─────────────── Next Signal Banner ─────────────── */
-
-function NextSignalBanner({
-  signal,
-  resolution,
-}: {
-  signal: AutotradeSignal | undefined;
-  resolution: string;
-}) {
-  const [now, setNow] = useState(Date.now());
-
-  useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(t);
-  }, []);
-
-  if (!signal) {
-    return (
-      <div className="rounded-lg border border-dashed border-white/10 bg-surface-sunken px-3 py-3 text-center">
-        <p className="text-[11px] text-muted">
-          No active {resolution}m signal — your bet will wait for the next one
-        </p>
-      </div>
-    );
-  }
-
-  const isBuy = signal.signalType === "BUY";
-  const elapsed = now - new Date(signal.timestamp).getTime();
-  const resolutionMin = parseInt(signal.resolution, 10) || 30;
-  const totalMs = resolutionMin * 60 * 1000;
-  const remaining = Math.max(0, totalMs - elapsed);
-  const progress = Math.min(100, (elapsed / totalMs) * 100);
-  const mins = Math.floor(remaining / 60000);
-  const secs = Math.floor((remaining % 60000) / 1000);
-
-  return (
-    <div
-      className={`rounded-lg border px-3 py-3 ${
-        isBuy
-          ? "border-profit-500/30 bg-profit-500/5"
-          : "border-loss-500/30 bg-loss-500/5"
-      }`}
-    >
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <span
-            className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
-              isBuy
-                ? "bg-profit-500/20 text-profit-600 dark:text-profit-400"
-                : "bg-loss-500/20 text-loss-600 dark:text-loss-400"
-            }`}
-          >
-            {signal.signalType}
-          </span>
-          <span className="text-xs font-semibold text-foreground">
-            {signal.resolution}m Signal
-          </span>
-        </div>
-        <span className="text-[10px] font-medium text-muted tabular">
-          {mins}:{secs.toString().padStart(2, "0")}
-        </span>
-      </div>
-
-      <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-white/[.06]">
-        <div
-          className={`h-full rounded-full transition-all duration-1000 ${
-            isBuy ? "bg-profit-500" : "bg-loss-500"
-          }`}
-          style={{ width: `${progress}%` }}
-        />
-      </div>
-
-      <div className="mt-2 flex items-center justify-between text-[10px] text-muted">
-        <span>
-          Entry{" "}
-          <span className="font-semibold text-foreground tabular">
-            ${Number(signal.entryPrice).toLocaleString()}
-          </span>
-        </span>
-        {signal.stopLoss && (
-          <span>
-            SL{" "}
-            <span className="font-semibold text-loss-500 tabular">
-              ${Number(signal.stopLoss).toLocaleString()}
-            </span>
-          </span>
-        )}
-        {signal.takeProfit && (
-          <span>
-            TP{" "}
-            <span className="font-semibold text-profit-500 tabular">
-              ${Number(signal.takeProfit).toLocaleString()}
-            </span>
-          </span>
-        )}
-        {signal.riskRewardRatio && (
-          <span>
-            R:R{" "}
-            <span className="font-semibold text-brand-600 tabular">
-              {Number(signal.riskRewardRatio).toFixed(1)}
-            </span>
-          </span>
-        )}
-      </div>
     </div>
   );
 }

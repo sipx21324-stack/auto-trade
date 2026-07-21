@@ -55,35 +55,33 @@
 
 /*
  * ============================================================
- * AutoTrade Design System
+ * CELORAX Design System
  * ------------------------------------------------------------
- * Single source of truth for color, radius, shadow and motion
- * tokens. Components should consume these via Tailwind's
- * `@theme inline` bridge (bg-brand-500, text-profit, etc.)
- * instead of hard-coding indigo/emerald/rose ad-hoc.
+ * Palette from the official mark: deep navy void, metallic gold,
+ * and a single cyan focal point. Components use tokens via
+ * Tailwind `@theme inline` (bg-brand-500, text-accent-500, …).
  * ============================================================
  */
 
 :root {
-  /* Brand — deep space indigo/violet with an electric cyan accent.
-     Chosen to feel like a serious trading terminal, not a generic SaaS. */
-  --brand-50: #f0f9ff;
-  --brand-100: #e0f2fe;
-  --brand-200: #bae6fd;
-  --brand-300: #7dd3fc;
-  --brand-400: #38bdf8;
-  --brand-500: #0ea5e9;
-  --brand-600: #0284c7;
-  --brand-700: #0369a1;
-  --brand-800: #075985;
-  --brand-900: #0c4a6e;
+  /* Brand — metallic gold (primary actions / active) */
+  --brand-50: #fbf6e8;
+  --brand-100: #f5ebc8;
+  --brand-200: #ead48a;
+  --brand-300: #dfc05a;
+  --brand-400: #d4af37;
+  --brand-500: #c9a227;
+  --brand-600: #a8841c;
+  --brand-700: #866616;
+  --brand-800: #5c4510;
+  --brand-900: #3a2c0a;
 
-  --accent-400: #22d3ee;
-  --accent-500: #06b6d4;
-  --accent-600: #0891b2;
+  /* Accent — cyan/teal focal from the logo nucleus */
+  --accent-400: #5eead4;
+  --accent-500: #2dd4bf;
+  --accent-600: #14b8a6;
 
-/* Semantic market colors — used everywhere for buy/sell, pnl, etc.
-     Keep these as the ONLY green/red tokens referenced by components. */
+  /* Semantic market colors */
   --profit-400: #86efac;
   --profit-500: #22c55e;
   --profit-600: #16a34a;
@@ -93,39 +91,23 @@
   --warn-400: #fbbf24;
   --warn-500: #f59e0b;
 
-  /* Surfaces */
-  --background: #f7f7fb;
-  --surface: #ffffff;
-  --surface-raised: #ffffff;
-  --surface-sunken: #eef0f6;
-  --foreground: #14141f;
-  --muted: #6b6b80;
-  --border-subtle: #e4e4ec;
-  --border-strong: #c8c8d8;
+  /* Surfaces — logo void (dark navy), always on-brand */
+  --background: #020617;
+  --surface: #0a1224;
+  --surface-raised: #0f1a30;
+  --surface-sunken: #060b16;
+  --foreground: #f8fafc;
+  --muted: #94a3b8;
+  --border-subtle: #1e293b;
+  --border-strong: #334155;
 
   --radius-sm: 0.5rem;
   --radius-md: 0.75rem;
   --radius-lg: 1rem;
   --radius-xl: 1.25rem;
 
-  --shadow-color: 220 30% 10%;
-  --shadow-elevated: 0 4px 24px -4px rgb(20 20 40 / 0.08), 0 1px 2px rgb(20 20 40 / 0.04);
-  --shadow-floating: 0 16px 40px -12px rgb(20 20 40 / 0.18);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a12;
-    --surface: #12121c;
-    --surface-raised: #171724;
-    --surface-sunken: #0d0d15;
-    --foreground: #f2f2f7;
-    --muted: #8f8fa3;
-    --border-subtle: #27273a;
-    --border-strong: #3a3a52;
-    --shadow-elevated: 0 4px 24px -4px rgb(0 0 0 / 0.4), 0 1px 2px rgb(0 0 0 / 0.3);
-    --shadow-floating: 0 16px 48px -12px rgb(0 0 0 / 0.6);
-  }
+  --shadow-elevated: 0 4px 24px -4px rgb(0 0 0 / 0.5), 0 1px 2px rgb(0 0 0 / 0.35);
+  --shadow-floating: 0 16px 48px -12px rgb(0 0 0 / 0.65);
 }
 
 @theme inline {
@@ -162,8 +144,9 @@
   --color-warn-400: var(--warn-400);
   --color-warn-500: var(--warn-500);
 
-  --font-sans: var(--font-geist-sans);
+  --font-sans: var(--font-body);
   --font-mono: var(--font-geist-mono);
+  --font-display: var(--font-display);
 }
 
 * {
@@ -171,13 +154,17 @@
 }
 
 html {
-  color-scheme: light dark;
+  color-scheme: dark;
 }
 
 body {
   background: var(--background);
   color: var(--foreground);
-  font-family: var(--font-sans), "Kalameh", Arial, Helvetica, sans-serif;
+  font-family: var(--font-body), "Kalameh", Arial, Helvetica, sans-serif;
+  background-image:
+    radial-gradient(ellipse 80% 50% at 50% -20%, rgb(201 162 39 / 0.12), transparent),
+    radial-gradient(ellipse 40% 30% at 90% 10%, rgb(45 212 191 / 0.06), transparent);
+  background-attachment: fixed;
 }
 
 [dir="rtl"],
@@ -185,10 +172,9 @@ body {
 [dir="rtl"] button,
 [dir="rtl"] textarea,
 [dir="rtl"] select {
-  font-family: "Kalameh", var(--font-sans), Arial, Helvetica, sans-serif;
+  font-family: "Kalameh", var(--font-body), Arial, Helvetica, sans-serif;
 }
 
-/* Subtle animated ambient glow used behind hero/header areas */
 @keyframes ambient-drift {
   0%, 100% { transform: translate(-50%, 0) scale(1); }
   50% { transform: translate(-45%, 2%) scale(1.08); }
@@ -197,7 +183,6 @@ body {
   animation: ambient-drift 14s ease-in-out infinite;
 }
 
-/* Thin, brand-tinted scrollbars for dense trading panels */
 .scroll-thin {
   scrollbar-width: thin;
   scrollbar-color: var(--border-strong) transparent;
@@ -211,7 +196,19 @@ body {
   border-radius: 999px;
 }
 
-/* Numeric readouts should never jitter in width */
 .tabular {
   font-variant-numeric: tabular-nums;
+}
+
+/* Thin gold hairline — matches logo divider motif */
+.gold-rule {
+  height: 1px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    var(--brand-400) 20%,
+    var(--brand-300) 50%,
+    var(--brand-400) 80%,
+    transparent
+  );
 }
