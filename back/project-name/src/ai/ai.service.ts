@@ -3,6 +3,7 @@ import { Cron } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { OpenRouterService } from './openrouter.service';
+import { AiCreditsService } from './ai-credits.service';
 import { QuantService } from '../quant/quant.service';
 import { RedisService } from '../redis/redis.service';
 import { AiAnalysis } from './ai-analysis.entity';
@@ -10,6 +11,11 @@ import type { QuantSnapshot } from '../quant/dto/quant-analysis.dto';
 import type { AiTradingAnalysis } from './dto/ai.dto';
 
 const SYSTEM_PROMPT = `You are a professional cryptocurrency quantitative analyst AI. You analyze market data provided as structured JSON and produce precise trading assessments.
+
+CRITICAL OUTPUT RULES:
+- Reply with ONE JSON object only.
+- No markdown fences, no prose before/after, no chain-of-thought outside the JSON.
+- The first character must be "{" and the last must be "}".
 
 You MUST respond with a valid JSON object matching this exact schema:
 {
@@ -62,6 +68,8 @@ export type EnsureContext = {
   signalId?: number;
   candleTime?: string;
   model?: string;
+  /** When set, 1 AI credit is charged only if a new analysis is generated */
+  userId?: number;
 };
 
 @Injectable()
@@ -70,6 +78,7 @@ export class AiService {
 
   constructor(
     private readonly openRouter: OpenRouterService,
+    private readonly credits: AiCreditsService,
     private readonly quantService: QuantService,
     private readonly redis: RedisService,
     @InjectRepository(AiAnalysis)
@@ -95,14 +104,22 @@ export class AiService {
     const snapshot = await this.quantService.buildSnapshot(symbol, resolution);
     const userPrompt = this.formatPrompt(snapshot, symbol, resolution, ctx);
 
+    const resolvedModel = model ?? this.openRouter.model;
+    // DeepSeek supports json_object; Hy3 often dumps reasoning without schema JSON
+    const wantsJsonMode =
+      this.openRouter.providerName === 'deepseek' || !/hy3/i.test(resolvedModel);
+
     const response = await this.openRouter.prompt(
       SYSTEM_PROMPT,
       userPrompt,
       {
-        model,
+        model: resolvedModel,
         maxTokens: 4096,
         temperature: 0.2,
-        responseFormat: { type: 'json_object' },
+        // Hy3 often ignores / mishandles json_object and dumps reasoning only
+        ...(wantsJsonMode
+          ? { responseFormat: { type: 'json_object' as const } }
+          : {}),
       },
     );
 
@@ -111,12 +128,22 @@ export class AiService {
     let error: string | null = null;
 
     try {
-      analysis = this.parseResponse(response.content);
+      analysis = this.parseResponse(response.content, ctx?.signalType ?? null);
       parsed = true;
     } catch (parseErr) {
       error = `Parse error: ${(parseErr as Error).message}`;
       this.logger.warn(`Failed to parse AI response: ${error}`);
-      this.logger.debug(`Raw response: ${response.content.substring(0, 500)}`);
+      this.logger.warn(
+        `Raw response head: ${response.content.substring(0, 400).replace(/\s+/g, ' ')}`,
+      );
+      // Keep UI usable — synthesize a minimal card from context + text
+      analysis = this.fallbackAnalysis(
+        response.content,
+        ctx?.signalType ?? null,
+        ctx?.price ?? null,
+      );
+      parsed = true;
+      error = `${error} (used fallback card)`;
     }
 
     const entity = this.analysisRepo.create({
@@ -162,20 +189,44 @@ export class AiService {
     if (existing) return existing;
 
     if (!this.openRouter.isConfigured) {
-      throw new Error('OPENROUTER_API_KEY is not configured');
+      throw new Error('AI API key is not configured (set DEEPSEEK_API_KEY)');
     }
 
+    // Hy3 often needs 30–90s; lock/wait must outlive that.
+    const LOCK_TTL_SEC = 180;
+    const WAIT_SEC = 120;
     const lockKey = `ai:ensure:${resolution}:${ctx.signalId ?? ctx.candleTime}`;
-    const gotLock = await this.redis.setNx(lockKey, '1', 90);
+
+    let gotLock = await this.redis.setNx(lockKey, '1', LOCK_TTL_SEC);
 
     if (!gotLock) {
-      // Another caller is generating — poll DB briefly
-      for (let i = 0; i < 30; i++) {
+      this.logger.log(`AI ensure waiting on lock ${lockKey}`);
+      for (let i = 0; i < WAIT_SEC; i++) {
         await sleep(1000);
         const hit = await this.findExisting(symbol, resolution, ctx);
         if (hit) return hit;
+
+        // Lock may have expired while the previous worker died — try steal
+        if (i > 0 && i % 20 === 0) {
+          gotLock = await this.redis.setNx(lockKey, '1', LOCK_TTL_SEC);
+          if (gotLock) {
+            this.logger.warn(`AI ensure stole stale lock ${lockKey}`);
+            break;
+          }
+        }
       }
-      throw new Error('Timed out waiting for AI analysis');
+
+      if (!gotLock) {
+        // Last resort: clear and take over so the UI is not stuck forever
+        await this.redis.del(lockKey);
+        gotLock = await this.redis.setNx(lockKey, '1', LOCK_TTL_SEC);
+        if (!gotLock) {
+          throw new Error(
+            'Timed out waiting for AI analysis — another request is still running. Retry in a few seconds.',
+          );
+        }
+        this.logger.warn(`AI ensure force-acquired lock ${lockKey}`);
+      }
     }
 
     try {
@@ -183,12 +234,22 @@ export class AiService {
       const again = await this.findExisting(symbol, resolution, ctx);
       if (again) return again;
 
-      return await this.analyze(symbol, resolution, ctx.model, {
+      if (ctx.userId != null) {
+        await this.credits.requireCredits(ctx.userId, 1);
+      }
+
+      const saved = await this.analyze(symbol, resolution, ctx.model, {
         signalId: ctx.signalId ?? null,
         candleTime: ctx.candleTime ?? null,
         signalType: ctx.signalType ?? null,
         price: ctx.price ?? null,
       });
+
+      if (ctx.userId != null) {
+        await this.credits.deduct(ctx.userId, 1);
+      }
+
+      return saved;
     } finally {
       await this.redis.del(lockKey);
     }
@@ -364,20 +425,44 @@ Respond with JSON following the schema. Include signalScore (1-10) and priceTarg
     };
   }
 
-  private parseResponse(raw: string): AiTradingAnalysis {
+  private parseResponse(
+    raw: string,
+    hintSignal?: string | null,
+  ): AiTradingAnalysis {
     let jsonStr = raw.trim();
+
+    // Strip common reasoning wrappers
+    jsonStr = jsonStr
+      .replace(/<think>[\s\S]*?<\/think>/gi, '')
+      .replace(/<\/?think>/gi, '')
+      .trim();
 
     const fenceMatch = jsonStr.match(/```(?:json)?\s*([\s\S]*?)```/);
     if (fenceMatch) {
       jsonStr = fenceMatch[1].trim();
     }
 
-    const objMatch = jsonStr.match(/\{[\s\S]*\}/);
-    if (!objMatch) {
+    const extracted = this.extractJsonObject(jsonStr);
+    if (!extracted) {
       throw new Error('No JSON object found in response');
     }
 
-    const parsed = JSON.parse(objMatch[0]);
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(extracted) as Record<string, unknown>;
+    } catch {
+      throw new Error('Invalid JSON in model response');
+    }
+
+    if (parsed.signal === undefined && hintSignal) {
+      parsed.signal = hintSignal;
+    }
+    if (parsed.reasoning === undefined) {
+      parsed.reasoning = String(raw).slice(0, 600);
+    }
+    if (parsed.confidence === undefined) {
+      parsed.confidence = 55;
+    }
 
     const required = ['signal', 'confidence', 'reasoning'];
     for (const field of required) {
@@ -387,12 +472,12 @@ Respond with JSON following the schema. Include signalScore (1-10) and priceTarg
     }
 
     const validSignals = ['BUY', 'SELL', 'HOLD', 'STRONG_BUY', 'STRONG_SELL'];
-    if (!validSignals.includes(parsed.signal)) {
+    if (!validSignals.includes(String(parsed.signal))) {
       parsed.signal = 'HOLD';
     }
 
     const validRisk = ['LOW', 'MEDIUM', 'HIGH', 'EXTREME'];
-    if (!validRisk.includes(parsed.riskLevel)) {
+    if (!validRisk.includes(String(parsed.riskLevel))) {
       parsed.riskLevel = 'MEDIUM';
     }
 
@@ -434,7 +519,88 @@ Respond with JSON following the schema. Include signalScore (1-10) and priceTarg
     if (!Array.isArray(parsed.keyFactors)) parsed.keyFactors = [];
     if (!Array.isArray(parsed.warnings)) parsed.warnings = [];
 
-    return parsed as AiTradingAnalysis;
+    return parsed as unknown as AiTradingAnalysis;
+  }
+
+  /** Prefer the JSON object that contains a "signal" field (balanced braces). */
+  private extractJsonObject(text: string): string | null {
+    const withSignal = [...text.matchAll(/\{/g)].map((m) => m.index ?? -1);
+    for (const start of withSignal) {
+      if (start < 0) continue;
+      let depth = 0;
+      let inStr = false;
+      let esc = false;
+      for (let i = start; i < text.length; i++) {
+        const ch = text[i];
+        if (inStr) {
+          if (esc) esc = false;
+          else if (ch === '\\') esc = true;
+          else if (ch === '"') inStr = false;
+          continue;
+        }
+        if (ch === '"') {
+          inStr = true;
+          continue;
+        }
+        if (ch === '{') depth++;
+        else if (ch === '}') {
+          depth--;
+          if (depth === 0) {
+            const slice = text.slice(start, i + 1);
+            if (/"signal"\s*:/.test(slice) || /"reasoning"\s*:/.test(slice)) {
+              return slice;
+            }
+            break;
+          }
+        }
+      }
+    }
+    // Fallback: greedy first {...}
+    const m = text.match(/\{[\s\S]*\}/);
+    return m ? m[0] : null;
+  }
+
+  private fallbackAnalysis(
+    raw: string,
+    signalType: string | null,
+    price: number | null,
+  ): AiTradingAnalysis {
+    const sig =
+      signalType === 'BUY' || signalType === 'SELL' ? signalType : 'HOLD';
+    const snippet = raw
+      .replace(/<think>[\s\S]*?<\/think>/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 700);
+    return {
+      signal: sig,
+      confidence: 50,
+      signalScore: 5,
+      priceTarget: price,
+      entryPrice: price,
+      stopLoss: null,
+      takeProfit1: null,
+      takeProfit2: null,
+      takeProfit3: null,
+      riskRewardRatio: null,
+      timeframe: '30m',
+      reasoning:
+        snippet ||
+        'Model returned unstructured text; showing direction from the live autotrade signal.',
+      keyFactors: ['Fallback parse — model did not return schema JSON'],
+      riskLevel: 'MEDIUM',
+      departureScore: 50,
+      trendStrength: 50,
+      continuationProbability: 50,
+      fakeSignalProbability: 50,
+      expectedMove: '',
+      stopLossQuality: 50,
+      marketStructure: '',
+      momentumAnalysis: '',
+      volumeAnalysis: '',
+      indicatorConfluence: '',
+      warnings: ['AI response was not valid JSON; results are approximate'],
+    };
   }
 }
 

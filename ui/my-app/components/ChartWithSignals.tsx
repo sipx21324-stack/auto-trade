@@ -20,6 +20,7 @@ import TradingTerminal, {
 } from "./TradingTerminal";
 import AIChatSidebar from "./AIChatSidebar";
 import DashboardSidebar from "./DashboardSidebar";
+import SupportChatWidget from "./SupportChatWidget";
 import HealthStatus from "@/app/(site)/health-status";
 import type { AutotradeSignal } from "@/lib/signals";
 import type { Account } from "@/lib/types";
@@ -58,7 +59,7 @@ export default function ChartWithSignals({
     realized: 0,
   });
   const [closingAll, startCloseAll] = useTransition();
-  const [aiOpen, setAiOpen] = useState(false);
+  const [aiOpen, setAiOpen] = useState(true);
   const [mobileSheet, setMobileSheet] = useState<MobileSheet>(null);
   const [isLg, setIsLg] = useState(false);
 
@@ -212,6 +213,8 @@ export default function ChartWithSignals({
             <History size={14} />
             <span className="hidden lg:inline">History</span>
           </Link>
+
+          <SupportChatWidget loggedIn={Boolean(profile)} variant="toolbar" />
 
           <button
             type="button"

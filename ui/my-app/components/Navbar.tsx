@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 import { Menu, X, LogOut, User } from "lucide-react";
 import { Logo } from "@/components/ui";
 import LanguageSelector from "@/components/LanguageSelector";
+import AiCreditsBadge from "@/components/AiCreditsBadge";
 import { useLanguage } from "@/lib/i18n/context";
 import { t } from "@/lib/i18n/register";
 import { userLogout } from "@/app/(site)/logout/actions";
@@ -34,7 +35,7 @@ export default function Navbar({ user }: { user?: NavbarUser }) {
   ];
 
   return (
-    <header className="relative z-50  shrink-0 border-b border-border-subtle bg-surface/80 backdrop-blur-xl">
+    <header className="relative z-40 shrink-0 border-b border-border-subtle bg-surface/80 backdrop-blur-xl">
       <nav className="flex h-16 w-full items-center justify-between px-4 sm:px-6">
         {/* Left — Logo */}
         <Link href="/" className="flex shrink-0 items-center gap-2.5">
@@ -62,8 +63,9 @@ export default function Navbar({ user }: { user?: NavbarUser }) {
           ))}
         </ul>
 
-        {/* Right — Language + Auth (desktop only) */}
-        <div className="flex  items-center gap-2" >
+        {/* Right — AI tokens + Language + Auth */}
+        <div className="flex items-center gap-2">
+          <AiCreditsBadge loggedIn={Boolean(user)} />
           <LanguageSelector />
           {user ? (
             <form action={userLogout}>

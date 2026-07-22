@@ -35,6 +35,11 @@ export class User {
   @JoinColumn({ name: 'roleId' })
   role: Role;
 
+  /** Credits spent on AI analysis (1 credit ≈ 1 ensure/analyze call). */
+  @ApiProperty({ example: 20 })
+  @Column({ type: 'int', default: 20 })
+  aiCredits: number;
+
   @ApiProperty()
   @CreateDateColumn()
   createdAt: Date;

@@ -5,6 +5,7 @@ import { LogoutButton } from "../logout-button";
 
 const nav = [
   { href: "/adminpanel", label: "Dashboard" },
+  { href: "/adminpanel/support", label: "Support" },
   { href: "/adminpanel/users", label: "Users" },
   { href: "/adminpanel/accounts", label: "Accounts" },
   { href: "/adminpanel/wallets", label: "Wallets" },

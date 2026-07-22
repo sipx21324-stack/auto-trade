@@ -12,6 +12,8 @@ import axios from "axios";
 export const api = axios.create({
   baseURL: "/api",
   withCredentials: true,
+  // OpenRouter Hy3 analyses often take 20–60s
+  timeout: 120_000,
 });
 
 export default api;

@@ -122,7 +122,7 @@ function AiSignalAnalysisPanel({
     }
 
     const cached = cacheRef.current.get(ctx.key);
-    if (cached) {
+    if (cached?.analysis) {
       setRecord(cached);
       setError(null);
       setLoading(false);
@@ -135,6 +135,7 @@ function AiSignalAnalysisPanel({
     inflightRef.current = ctx.key;
     setLoading(true);
     setError(null);
+    setRecord(null);
 
     (async () => {
       try {
@@ -154,8 +155,17 @@ function AiSignalAnalysisPanel({
               },
         );
         if (cancelled) return;
-        cacheRef.current.set(ctx.key, result);
-        setRecord(result);
+        if (result.analysis) {
+          cacheRef.current.set(ctx.key, result);
+          setRecord(result);
+          setError(null);
+        } else {
+          setRecord(result);
+          setError(
+            result.error ||
+              "AI returned no structured analysis. Try again in a moment.",
+          );
+        }
       } catch (err: unknown) {
         if (cancelled) return;
         const status = (
@@ -166,8 +176,13 @@ function AiSignalAnalysisPanel({
             ?.message ??
           (err as Error)?.message ??
           "AI analysis failed";
-        if (status === 503 || String(msg).includes("OPENROUTER_API_KEY")) {
-          setError("OpenRouter not configured");
+        if (
+          status === 503 ||
+          String(msg).includes("OPENROUTER_API_KEY") ||
+          String(msg).includes("DEEPSEEK_API_KEY") ||
+          String(msg).includes("AI API key")
+        ) {
+          setError("AI not configured — set DEEPSEEK_API_KEY on the server");
         } else {
           setError(String(msg));
         }
@@ -219,7 +234,7 @@ function AiSignalAnalysisPanel({
           <div className="flex items-center gap-2">
             <span className="h-2 w-2 animate-pulse rounded-full bg-brand-500" />
             <span className="text-[12px] font-medium text-brand-500">
-              Analyzing with OpenRouter…
+              Analyzing with DeepSeek…
             </span>
           </div>
         </div>
@@ -233,6 +248,12 @@ function AiSignalAnalysisPanel({
 
       {analysis && ctx && !loading && (
         <AnalysisCard ctx={ctx} analysis={analysis} model={record?.model} />
+      )}
+
+      {!loading && !error && ctx && !analysis && (
+        <p className="rounded-lg border border-border-subtle bg-surface-sunken/50 px-3 py-3 text-[11px] text-muted">
+          Analysis finished but returned empty. Open AI again to retry.
+        </p>
       )}
     </div>
   );
