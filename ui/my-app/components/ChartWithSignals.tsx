@@ -112,7 +112,7 @@ export default function ChartWithSignals({
   }, [chartSymbolId]);
 
   const activeSignal = signals[0] ?? null;
-  const chartTf = "30" as const;
+  const chartTf = "5" as const;
   const signalDirection = activeSignal?.signalType;
   const desktopRailLive = isLg && railOpen;
   const needHiddenSignalLoader =
@@ -133,7 +133,7 @@ export default function ChartWithSignals({
       </div>
       <Link
         href={`/signals?tf=${chartTf}`}
-        className="group flex shrink-0 items-center justify-between gap-2 rounded-xl border border-brand-500/40 bg-brand-500 px-3 py-2.5 text-[#020617] shadow-[0_0_20px_-6px_rgb(201_162_39_/_0.55)] transition hover:bg-brand-400 hover:shadow-[0_0_24px_-4px_rgb(201_162_39_/_0.7)]"
+        className="group flex shrink-0 items-center justify-between gap-2 rounded-xl border border-brand-500/25 bg-brand-500 px-3 py-2.5 text-[#09090b] shadow-[0_0_24px_-8px_rgb(4_172_121_/_0.4)] transition hover:bg-brand-400 hover:shadow-[0_0_28px_-6px_rgb(29_191_142_/_0.35)]"
         onClick={closeMobile}
       >
         <span className="flex items-center gap-2">
@@ -179,8 +179,8 @@ export default function ChartWithSignals({
             <h1 className="truncate text-sm font-semibold tracking-tight text-foreground sm:text-base">
               {chartSymbol.ticker}
             </h1>
-            <span className="rounded-md bg-brand-500/15 px-1.5 py-0.5 text-[10px] font-bold text-brand-400 ring-1 ring-brand-500/25">
-              30m
+            <span className="rounded-md border border-brand-500/20 bg-brand-500/10 px-1.5 py-0.5 text-[10px] font-bold text-brand-400">
+              5m
             </span>
             <span className="hidden h-1 w-1 rounded-full bg-accent-500 sm:inline-block" aria-hidden />
           </div>

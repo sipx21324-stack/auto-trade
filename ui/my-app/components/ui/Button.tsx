@@ -9,7 +9,7 @@ type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
 
 const variantMap: Record<NonNullable<ButtonProps["variant"]>, string> = {
   primary:
-    "bg-brand-500 text-[#020617] hover:bg-brand-400 font-semibold",
+    "bg-brand-500 text-[#09090b] hover:bg-brand-400 font-semibold",
   secondary: "bg-surface-sunken text-foreground hover:bg-brand-500/5",
   outline:
     "bg-transparent text-foreground hover:bg-brand-500/5",

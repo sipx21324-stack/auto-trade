@@ -6,31 +6,35 @@ import {
   PrimaryGeneratedColumn,
   UpdateDateColumn,
 } from 'typeorm';
+import type { DepositNetwork } from './networks';
 
 /**
- * A deterministically-derived TRON deposit address.
+ * A deterministically-derived deposit address for one network.
  *
- * Private keys are NEVER stored. They are re-derived on demand from the
- * Master Seed (`WALLET_MASTER_SEED`) using `index` and the fixed
- * derivation path `m/44'/195'/0'/0/<index>` (BIP44 coin type 195 = TRON).
- * This matches the standard exchange/payment-gateway HD wallet model where a
- * single seed backs every user address.
+ * Private keys are NEVER stored. They are re-derived from
+ * `WALLET_MASTER_SEED`:
+ *  - TRC20:  m/44'/195'/0'/0/<index>
+ *  - BEP20 / ERC20: m/44'/60'/0'/0/<index>
  */
 @Entity('deposit_addresses')
+@Index(['network', 'index'], { unique: true })
+@Index(['network', 'address'], { unique: true })
+@Index(['network', 'accountId'], { unique: true })
 export class DepositAddress {
   @PrimaryGeneratedColumn()
   id: number;
 
-  /** BIP44 address index (the last component of the derivation path). */
-  @Index({ unique: true })
+  /** BIP44 address index (last path component) — unique per network. */
   @Column({ type: 'int' })
   index: number;
 
-  @Index({ unique: true })
-  @Column({ type: 'varchar', length: 42 })
+  @Column({ type: 'varchar', length: 16, default: 'trc20' })
+  network: DepositNetwork;
+
+  @Column({ type: 'varchar', length: 64 })
   address: string;
 
-  /** Owning account (real accounts only receive a deposit address). */
+  /** Owning account (real accounts only). */
   @Index()
   @Column({ type: 'int' })
   accountId: number;
@@ -39,7 +43,7 @@ export class DepositAddress {
   @Column({ type: 'int' })
   userId: number;
 
-  /** Set true once the watcher has scanned this address at least once. */
+  /** Set true once the watcher has seen activity. */
   @Column({ type: 'boolean', default: false })
   scanned: boolean;
 
@@ -53,20 +57,23 @@ export class DepositAddress {
 export type DepositStatus = 'pending' | 'credited' | 'ignored';
 
 /**
- * A single confirmed USDT-TRC20 transfer observed on a deposit address.
- * Used for idempotent crediting (we never credit the same tx twice).
+ * A confirmed USDT transfer on a deposit address.
+ * Idempotent via (network, txId).
  */
 @Entity('wallet_deposits')
+@Index(['network', 'txId'], { unique: true })
 export class WalletDeposit {
   @PrimaryGeneratedColumn()
   id: number;
 
-  @Index({ unique: true })
-  @Column({ type: 'varchar', length: 64 })
+  @Column({ type: 'varchar', length: 16, default: 'trc20' })
+  network: DepositNetwork;
+
+  @Column({ type: 'varchar', length: 80 })
   txId: string;
 
   @Index()
-  @Column({ type: 'varchar', length: 42 })
+  @Column({ type: 'varchar', length: 64 })
   address: string;
 
   @Column({ type: 'int' })
@@ -75,14 +82,14 @@ export class WalletDeposit {
   @Column({ type: 'int' })
   userId: number;
 
-  /** Amount in USDT (human units, 6-decimals on chain). */
+  /** Amount in USDT (human units). */
   @Column({ type: 'numeric', precision: 18, scale: 6 })
   amount: number;
 
   @Column({ type: 'varchar', length: 20, default: 'pending' })
   status: DepositStatus;
 
-  /** Auto-incrementing block number from TronGrid, used as watermark. */
+  /** Chain watermark (block timestamp or block number). */
   @Column({ type: 'bigint', default: 0 })
   blockNumber: number;
 
@@ -91,18 +98,20 @@ export class WalletDeposit {
 }
 
 /**
- * Singleton row holding the next free HD index and the block watermark so the
- * watcher can resume without re-scanning the whole chain.
+ * One row per network: next free HD index + watcher watermark.
  */
 @Entity('wallet_state')
+@Index(['network'], { unique: true })
 export class WalletState {
   @PrimaryGeneratedColumn()
   id: number;
 
+  @Column({ type: 'varchar', length: 16, default: 'trc20' })
+  network: DepositNetwork;
+
   @Column({ type: 'int', default: 0 })
   nextIndex: number;
 
-  /** Highest block number already processed by the watcher. */
   @Column({ type: 'bigint', default: 0 })
   lastBlock: number;
 

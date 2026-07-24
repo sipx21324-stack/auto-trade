@@ -16,5 +16,9 @@ export default async function DepositPage({
 
   const initial = await fetchDepositStatus(accountId);
 
-  return <DepositClient accountId={accountId} initial={initial} />;
+  return (
+    <main className="min-h-full">
+      <DepositClient accountId={accountId} initial={initial} />
+    </main>
+  );
 }

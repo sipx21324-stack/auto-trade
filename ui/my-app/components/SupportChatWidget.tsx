@@ -93,7 +93,7 @@ function SupportPanel({
     >
       <button
         type="button"
-        className="absolute inset-0 bg-[#020617]/55 backdrop-blur-[2px]"
+        className="absolute inset-0 bg-[#09090b]/55 backdrop-blur-[2px]"
         aria-label="بستن"
         onClick={onClose}
       />
@@ -205,7 +205,7 @@ function SupportPanel({
                     type="button"
                     disabled={busy || !draft.trim()}
                     onClick={() => void handleSend()}
-                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-brand-500 text-[#020617] transition hover:bg-brand-400 disabled:opacity-40"
+                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-brand-500 text-[#09090b] transition hover:bg-brand-400 disabled:opacity-40"
                     aria-label="ارسال"
                   >
                     <Send size={16} />
@@ -281,7 +281,7 @@ export default function SupportChatWidget({
 
   const triggerClass =
     variant === "fab"
-      ? "fixed bottom-20 end-4 z-40 flex h-12 w-12 items-center justify-center rounded-full border border-brand-500/40 bg-brand-500 text-[#020617] shadow-lg transition hover:bg-brand-400 md:bottom-6"
+      ? "fixed bottom-20 end-4 z-40 flex h-12 w-12 items-center justify-center rounded-full border border-brand-500/40 bg-brand-500 text-[#09090b] shadow-lg transition hover:bg-brand-400 md:bottom-6"
       : `relative hidden items-center gap-1.5 rounded-md px-2 py-1.5 text-[11px] font-medium transition md:inline-flex ${
           open
             ? "bg-accent-500/15 text-accent-400"
@@ -312,7 +312,7 @@ export default function SupportChatWidget({
         <button
           type="button"
           onClick={() => setOpen(true)}
-          className="fixed bottom-20 end-3 z-40 flex h-11 w-11 items-center justify-center rounded-full border border-brand-500/40 bg-brand-500 text-[#020617] shadow-lg lg:hidden"
+          className="fixed bottom-20 end-3 z-40 flex h-11 w-11 items-center justify-center rounded-full border border-brand-500/40 bg-brand-500 text-[#09090b] shadow-lg lg:hidden"
           aria-label="پشتیبانی زنده"
         >
           <Headphones size={18} />

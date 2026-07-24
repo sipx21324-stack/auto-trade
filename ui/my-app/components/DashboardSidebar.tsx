@@ -67,7 +67,7 @@ export default function DashboardSidebar({
             <div className="flex gap-2">
               <Link
                 href="/login"
-                className="flex-1 rounded-lg bg-brand-500 py-2 text-center text-xs font-semibold text-[#020617]"
+                className="flex-1 rounded-lg bg-brand-500 py-2 text-center text-xs font-semibold text-[#09090b]"
               >
                 {t(lang, "dash.signin")}
               </Link>

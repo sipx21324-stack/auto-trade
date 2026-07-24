@@ -1,9 +1,12 @@
 import {
+  Body,
   Controller,
   ForbiddenException,
   Get,
   Param,
   ParseIntPipe,
+  Post,
+  Query,
   Request,
   UseGuards,
 } from '@nestjs/common';
@@ -14,6 +17,7 @@ import { Roles } from '../auth/decorators/roles.decorator';
 import { WalletService } from './wallet.service';
 import { AccountService } from '../account/account.service';
 import { DepositAddress } from './wallet.entity';
+import type { EvmNetwork } from './evm-rpc.service';
 
 @ApiTags('wallet')
 @ApiBearerAuth()
@@ -25,12 +29,13 @@ export class WalletController {
     private readonly accounts: AccountService,
   ) {}
 
-  /** Returns the TRON deposit address for one of the caller's real accounts. */
+  /** Returns the deposit address for one of the caller's real accounts (default TRC20). */
   @Get('accounts/:id/address')
-  @ApiOperation({ summary: 'Get (or assign) the USDT-TRC20 deposit address' })
+  @ApiOperation({ summary: 'Get (or assign) a USDT deposit address (query: network=trc20|bep20|erc20)' })
   async address(
     @Request() req: any,
     @Param('id', ParseIntPipe) id: number,
+    @Query('network') network?: string,
   ): Promise<DepositAddress> {
     const user = req.user;
     const isAdmin = user?.role?.slug === 'admin';
@@ -40,12 +45,16 @@ export class WalletController {
         throw new ForbiddenException('You do not own this account');
       }
     }
-    return this.wallet.getOrAssignAddress(id);
+    const net =
+      network === 'bep20' || network === 'erc20' || network === 'trc20'
+        ? network
+        : 'trc20';
+    return this.wallet.getOrAssignAddress(id, net);
   }
 
-  /** Returns deposit address + live on-chain balance for one of the caller's accounts. */
+  /** Returns deposit addresses + live on-chain balances for all enabled networks. */
   @Get('accounts/:id/deposit-status')
-  @ApiOperation({ summary: 'Get TRC20 address and live on-chain balance' })
+  @ApiOperation({ summary: 'Get multi-network USDT deposit status' })
   async depositStatus(
     @Request() req: any,
     @Param('id', ParseIntPipe) id: number,
@@ -97,5 +106,22 @@ export class WalletController {
   @ApiOperation({ summary: 'Deposit log for a specific account' })
   accountDeposits(@Param('accountId', ParseIntPipe) accountId: number) {
     return this.wallet.listDeposits(accountId);
+  }
+
+  @Post('admin/credit-tx')
+  @UseGuards(RolesGuard)
+  @Roles('admin')
+  @ApiOperation({
+    summary: 'Manually credit an EVM USDT deposit by transaction hash',
+  })
+  creditTx(
+    @Body() body: { network?: string; txId?: string },
+  ) {
+    const network = body.network === 'erc20' ? 'erc20' : 'bep20';
+    const txId = String(body.txId ?? '').trim();
+    if (!/^0x[a-fA-F0-9]{64}$/.test(txId)) {
+      return { error: 'Invalid txId' };
+    }
+    return this.wallet.creditEvmTx(network as EvmNetwork, txId);
   }
 }

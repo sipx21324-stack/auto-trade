@@ -62,12 +62,13 @@ export class SeedService implements OnApplicationBootstrap {
       return;
     }
 
+    const passwordHash = await bcrypt.hash(password, 10);
     let admin = await this.users.findOne({ where: { email } });
     if (!admin) {
       admin = this.users.create({
         name: 'Super Admin',
         email,
-        password: await bcrypt.hash(password, 10),
+        password: passwordHash,
         roleId: adminRole.id,
       });
       await this.users.save(admin);
@@ -75,11 +76,25 @@ export class SeedService implements OnApplicationBootstrap {
       return;
     }
 
+    let changed = false;
+
+    // Keep bootstrap password in sync with ADMIN_PASSWORD after DB rebuilds.
+    const passwordMatches = await bcrypt.compare(password, admin.password);
+    if (!passwordMatches) {
+      admin.password = passwordHash;
+      changed = true;
+      this.logger.log(`Synced admin password for ${email}`);
+    }
+
     // Existing account without admin role (e.g. after roles wipe) — restore it.
     if (admin.roleId !== adminRole.id) {
       admin.roleId = adminRole.id;
-      await this.users.save(admin);
+      changed = true;
       this.logger.log(`Restored admin role on ${email}`);
+    }
+
+    if (changed) {
+      await this.users.save(admin);
     }
   }
 }

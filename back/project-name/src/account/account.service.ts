@@ -49,16 +49,17 @@ export class AccountService {
       if (!owner) throw new NotFoundException(`User #${ownerId} not found`);
     }
 
-    // A user may only have ONE demo account. Enforce this regardless of who
-    // creates it (admins included) so demo balances can't be duplicated.
+    // One demo and one real account per user (admins included).
     const type = (dto.type ?? 'demo') as AccountType;
-    if (type === 'demo') {
-      const existingDemo = await this.repo.findOne({
-        where: { userId: ownerId, type: 'demo' },
-      });
-      if (existingDemo) {
-        throw new ConflictException('You already have a demo account.');
-      }
+    const existingSameType = await this.repo.findOne({
+      where: { userId: ownerId, type },
+    });
+    if (existingSameType) {
+      throw new ConflictException(
+        type === 'demo'
+          ? 'شما قبلاً یک حساب دمو دارید. از همان حساب استفاده کنید.'
+          : 'شما قبلاً یک حساب واقعی دارید. از همان حساب استفاده کنید.',
+      );
     }
 
     const account = this.repo.create({
@@ -152,6 +153,7 @@ export class AccountService {
    * Returns false if insufficient balance.
    */
   async freezeBalance(id: number, amount: number): Promise<boolean> {
+    if (!(amount > 0)) return false;
     const account = await this.findById(id);
     const available = Number(account.balance);
     if (available < amount) return false;

@@ -2,7 +2,7 @@ import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/commo
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { WebSocket } from 'ws';
-import axios from 'axios';
+import axios, { type AxiosInstance } from 'axios';
 import { LBankConfig } from './lbank.config';
 import { Candle } from './candle.entity';
 
@@ -22,6 +22,12 @@ export type TickMessage = {
   price: string;
   ts: number;
 };
+
+/** Never inherit process HTTP(S)_PROXY — Cursor sandbox proxy breaks LBank REST. */
+const http: AxiosInstance = axios.create({
+  timeout: 20_000,
+  proxy: false,
+});
 
 @Injectable()
 export class LBankService implements OnModuleDestroy, OnModuleInit {
@@ -169,7 +175,7 @@ export class LBankService implements OnModuleDestroy, OnModuleInit {
     timestamp: number;
   } | null> {
     const url = `${LBankConfig.restBaseUrl}/v2/ticker/24hr.do?symbol=${symbol}`;
-    const res = await axios.get(url, { timeout: 5000 });
+    const res = await http.get(url, { timeout: 5000 });
     const body = res.data as
       | { data?: Array<any> }
       | Array<any>
@@ -346,12 +352,80 @@ export class LBankService implements OnModuleDestroy, OnModuleInit {
       .getMany();
 
     const bars = fresh.map((c) => this.toBar(c));
-    const filled = this.fillBarGaps(bars, barSec * 1000);
+    let filled = this.fillBarGaps(bars, barSec * 1000);
     // Persist synthetic fills so the next read is contiguous
     if (filled.length > bars.length) {
       await this.persistSyntheticBars(sym, interval, bars, filled, barSec);
     }
+    // If REST tip is still behind wall-clock but WS has a live price, extend
+    // bars to "now" so the chart doesn't jump when the socket takes over.
+    filled = this.extendTipWithLivePrice(sym, filled, barSec * 1000, end);
     return filled.slice(-want);
+  }
+
+  /**
+   * When candle cache lags (REST outage) but WS price is fresh, synthesize
+   * intermediate bars up to the current period so TradingView has no hole.
+   */
+  private extendTipWithLivePrice(
+    symbol: string,
+    bars: Array<{
+      time: number;
+      open: number;
+      high: number;
+      low: number;
+      close: number;
+      volume: number;
+    }>,
+    barMs: number,
+    endSec: number,
+  ): typeof bars {
+    if (!bars.length || !(barMs > 0)) return bars;
+    const live = this.lastPrice.get(symbol);
+    const liveAt = this.lastPriceTime.get(symbol) ?? 0;
+    if (live == null || !Number.isFinite(live) || Date.now() - liveAt > 60_000) {
+      return bars;
+    }
+
+    const tipOpenMs = Math.floor((endSec * 1000) / barMs) * barMs;
+    const last = bars[bars.length - 1];
+    if (last.time >= tipOpenMs) {
+      // Same forming bar — just refresh close toward live price
+      const high = Math.max(last.high, live);
+      const low = Math.min(last.low, live);
+      return [
+        ...bars.slice(0, -1),
+        { ...last, high, low, close: live },
+      ];
+    }
+
+    const out = [...bars];
+    let t = last.time + barMs;
+    let prevClose = last.close;
+    let guard = 0;
+    while (t < tipOpenMs && guard < 500) {
+      out.push({
+        time: t,
+        open: prevClose,
+        high: Math.max(prevClose, live),
+        low: Math.min(prevClose, live),
+        close: live,
+        volume: 0,
+      });
+      prevClose = live;
+      t += barMs;
+      guard += 1;
+    }
+    // Forming tip bar
+    out.push({
+      time: tipOpenMs,
+      open: prevClose,
+      high: Math.max(prevClose, live),
+      low: Math.min(prevClose, live),
+      close: live,
+      volume: 0,
+    });
+    return out;
   }
 
   /** Strip query junk so "btc_usdt&resolution=5" never becomes a cache key. */
@@ -610,7 +684,7 @@ export class LBankService implements OnModuleDestroy, OnModuleInit {
     const sym = this.sanitizeSymbol(symbol);
     const fetchSize = Math.max(1, Math.min(Math.floor(size) || 200, 2000));
     const url = `${LBankConfig.restBaseUrl}/v2/kline.do?symbol=${sym}&size=${fetchSize}&type=${interval}&time=${Math.floor(timeFromSec)}`;
-    const res = await axios.get(url, { timeout: 20000 });
+    const res = await http.get(url, { timeout: 20000 });
     const payload = res.data as
       | Array<[number, string | number, string | number, string | number, string | number, string | number]>
       | { result?: string; error_code?: number | string; data?: unknown };
@@ -1083,7 +1157,7 @@ export class LBankService implements OnModuleDestroy, OnModuleInit {
       formData.append('timestamp', String(timestamp));
       formData.append('sign', sign);
 
-      const res = await axios.post(url, formData.toString(), {
+      const res = await http.post(url, formData.toString(), {
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         timeout: 10000,
       });

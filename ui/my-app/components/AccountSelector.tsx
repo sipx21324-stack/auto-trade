@@ -20,7 +20,7 @@ function ModalShell({
 }) {
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#020617]/75 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#09090b]/75 p-4 backdrop-blur-sm"
       onClick={onClose}
       role="presentation"
     >
@@ -104,7 +104,7 @@ function FundForm({
               onClick={() => setAmount(String(p))}
               className={`flex-1 rounded-lg py-1.5 text-[11px] font-semibold tabular-nums transition ${
                 amount === String(p)
-                  ? "bg-brand-500 text-[#020617]"
+                  ? "bg-brand-500 text-[#09090b]"
                   : "bg-surface-sunken text-muted hover:text-foreground"
               }`}
             >
@@ -198,10 +198,22 @@ export default function AccountSelector({
     onAccountChange?.(active ?? null);
   }, [active?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const hasDemo = accounts.some((a) => a.type === "demo");
+  const hasReal = accounts.some((a) => a.type === "real");
+  const canCreateMore = !hasDemo || !hasReal;
+
   const needsFunds =
     !!active && Number(active.balance) <= 0 && active.type === "demo";
 
   function handleCreate(type: "demo" | "real") {
+    if (type === "demo" && hasDemo) {
+      setError("شما قبلاً یک حساب دمو دارید. از همان حساب استفاده کنید.");
+      return;
+    }
+    if (type === "real" && hasReal) {
+      setError("شما قبلاً یک حساب واقعی دارید. از همان حساب استفاده کنید.");
+      return;
+    }
     setError(null);
     setCreatingType(type);
     expectNewId.current = true;
@@ -248,7 +260,7 @@ export default function AccountSelector({
             <Button
               variant="success"
               size="md"
-              disabled={creatingType !== null}
+              disabled={creatingType !== null || hasDemo}
               loading={creatingType === "demo"}
               onClick={() => handleCreate("demo")}
             >
@@ -257,7 +269,7 @@ export default function AccountSelector({
             <Button
               variant="primary"
               size="md"
-              disabled={creatingType !== null}
+              disabled={creatingType !== null || hasReal}
               loading={creatingType === "real"}
               onClick={() => handleCreate("real")}
             >
@@ -377,18 +389,28 @@ export default function AccountSelector({
             </div>
           )}
 
-          {/* ── Create another — always visible secondary CTA ──── */}
-          <button
-            type="button"
-            onClick={() => {
-              setError(null);
-              setMode("create");
-            }}
-            className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-border-strong px-3 py-2 text-xs font-medium text-muted transition hover:border-brand-500/40 hover:bg-brand-500/5 hover:text-brand-300"
-          >
-            <Plus size={14} />
-            ساخت حساب جدید
-          </button>
+          {/* ── Create another — only if missing demo or real ──── */}
+          {canCreateMore ? (
+            <button
+              type="button"
+              onClick={() => {
+                setError(null);
+                setMode("create");
+              }}
+              className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-border-strong px-3 py-2 text-xs font-medium text-muted transition hover:border-brand-500/40 hover:bg-brand-500/5 hover:text-brand-300"
+            >
+              <Plus size={14} />
+              {!hasDemo
+                ? "ساخت حساب دمو"
+                : !hasReal
+                  ? "ساخت حساب واقعی"
+                  : "ساخت حساب جدید"}
+            </button>
+          ) : (
+            <p className="px-1 text-center text-[10px] leading-relaxed text-muted">
+              حداکثر یک حساب دمو و یک حساب واقعی دارید. از همان‌ها استفاده کنید.
+            </p>
+          )}
         </>
       )}
 
@@ -406,14 +428,14 @@ export default function AccountSelector({
                 ساخت حساب جدید
               </h3>
               <p className="mt-1 text-xs leading-relaxed text-muted">
-                دمو: پول مجازی برای تمرین. واقعی: واریز USDT روی شبکه TRC20.
+                حداکثر یک دمو و یک واقعی. دمو: پول مجازی؛ واقعی: واریز USDT.
               </p>
             </div>
             <div className="grid grid-cols-2 gap-2">
               <Button
                 variant="success"
                 size="md"
-                disabled={creatingType !== null}
+                disabled={creatingType !== null || hasDemo}
                 loading={creatingType === "demo"}
                 onClick={() => handleCreate("demo")}
               >
@@ -422,13 +444,23 @@ export default function AccountSelector({
               <Button
                 variant="primary"
                 size="md"
-                disabled={creatingType !== null}
+                disabled={creatingType !== null || hasReal}
                 loading={creatingType === "real"}
                 onClick={() => handleCreate("real")}
               >
                 واقعی
               </Button>
             </div>
+            {(hasDemo || hasReal) && (
+              <p className="text-[11px] text-muted">
+                {hasDemo && hasReal
+                  ? "هر دو نوع حساب را دارید."
+                  : hasDemo
+                    ? "حساب دمو دارید — فقط می‌توانید واقعی بسازید."
+                    : "حساب واقعی دارید — فقط می‌توانید دمو بسازید."}
+              </p>
+            )}
+            {error && <p className="text-xs text-loss-500">{error}</p>}
             {error && <p className="text-xs text-loss-500">{error}</p>}
             <Button
               variant="ghost"

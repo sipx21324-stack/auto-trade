@@ -55,59 +55,62 @@
 
 /*
  * ============================================================
- * CELORAX Design System
+ * CELORAX · 2026 crypto terminal
  * ------------------------------------------------------------
- * Palette from the official mark: deep navy void, metallic gold,
- * and a single cyan focal point. Components use tokens via
- * Tailwind `@theme inline` (bg-brand-500, text-accent-500, …).
+ * Near-black zinc surfaces, brand green #04ac79, ice accent.
+ * Glass borders, quiet glow — modern crypto terminal language.
  * ============================================================
  */
 
 :root {
-  /* Brand — metallic gold (primary actions / active) */
-  --brand-50: #fbf6e8;
-  --brand-100: #f5ebc8;
-  --brand-200: #ead48a;
-  --brand-300: #dfc05a;
-  --brand-400: #d4af37;
-  --brand-500: #c9a227;
-  --brand-600: #a8841c;
-  --brand-700: #866616;
-  --brand-800: #5c4510;
-  --brand-900: #3a2c0a;
+  /* Brand green — #04ac79 */
+  --brand-50: #e8faf3;
+  --brand-100: #c5f2e0;
+  --brand-200: #8ee4c4;
+  --brand-300: #4dcea3;
+  --brand-400: #1dbf8e;
+  --brand-500: #04ac79;
+  --brand-600: #038f65;
+  --brand-700: #027352;
+  --brand-800: #025a41;
+  --brand-900: #014530;
 
-  /* Accent — cyan/teal focal from the logo nucleus */
-  --accent-400: #5eead4;
-  --accent-500: #2dd4bf;
-  --accent-600: #14b8a6;
+  /* Ice cyan — secondary crypto accent */
+  --accent-400: #7dd3fc;
+  --accent-500: #38bdf8;
+  --accent-600: #0ea5e9;
 
-  /* Semantic market colors */
-  --profit-400: #86efac;
-  --profit-500: #22c55e;
-  --profit-600: #16a34a;
-  --loss-400: #f87171;
-  --loss-500: #ef4444;
-  --loss-600: #dc2626;
-  --warn-400: #fbbf24;
-  --warn-500: #f59e0b;
+  /* Market semantics */
+  --profit-400: #4dcea3;
+  --profit-500: #04ac79;
+  --profit-600: #038f65;
+  --loss-400: #fb7185;
+  --loss-500: #f43f5e;
+  --loss-600: #e11d48;
+  --warn-400: #fde68a;
+  --warn-500: #fbbf24;
 
-  /* Surfaces — logo void (dark navy), always on-brand */
-  --background: #020617;
-  --surface: #0a1224;
-  --surface-raised: #0f1a30;
-  --surface-sunken: #060b16;
-  --foreground: #f8fafc;
-  --muted: #94a3b8;
-  --border-subtle: #1e293b;
-  --border-strong: #334155;
+  /* Zinc terminal surfaces */
+  --background: #09090b;
+  --surface: #111113;
+  --surface-raised: #18181b;
+  --surface-sunken: #0c0c0e;
+  --foreground: #fafafa;
+  --muted: #a1a1aa;
+  --border-subtle: rgb(255 255 255 / 0.06);
+  --border-strong: rgb(255 255 255 / 0.12);
 
   --radius-sm: 0.5rem;
   --radius-md: 0.75rem;
   --radius-lg: 1rem;
   --radius-xl: 1.25rem;
 
-  --shadow-elevated: 0 4px 24px -4px rgb(0 0 0 / 0.5), 0 1px 2px rgb(0 0 0 / 0.35);
-  --shadow-floating: 0 16px 48px -12px rgb(0 0 0 / 0.65);
+  --shadow-elevated:
+    0 0 0 1px rgb(255 255 255 / 0.04),
+    0 8px 32px -8px rgb(0 0 0 / 0.65);
+  --shadow-floating:
+    0 0 0 1px rgb(255 255 255 / 0.06),
+    0 24px 64px -16px rgb(0 0 0 / 0.75);
 }
 
 @theme inline {
@@ -162,8 +165,8 @@ body {
   color: var(--foreground);
   font-family: var(--font-body), "Kalameh", Arial, Helvetica, sans-serif;
   background-image:
-    radial-gradient(ellipse 80% 50% at 50% -20%, rgb(201 162 39 / 0.12), transparent),
-    radial-gradient(ellipse 40% 30% at 90% 10%, rgb(45 212 191 / 0.06), transparent);
+    radial-gradient(ellipse 70% 42% at 50% -22%, rgb(4 172 121 / 0.1), transparent 58%),
+    radial-gradient(ellipse 45% 30% at 100% 0%, rgb(56 189 248 / 0.04), transparent 50%);
   background-attachment: fixed;
 }
 
@@ -177,22 +180,22 @@ body {
 
 @keyframes ambient-drift {
   0%, 100% { transform: translate(-50%, 0) scale(1); }
-  50% { transform: translate(-45%, 2%) scale(1.08); }
+  50% { transform: translate(-45%, 2%) scale(1.06); }
 }
 .ambient-glow {
-  animation: ambient-drift 14s ease-in-out infinite;
+  animation: ambient-drift 16s ease-in-out infinite;
 }
 
 .scroll-thin {
   scrollbar-width: thin;
-  scrollbar-color: var(--border-strong) transparent;
+  scrollbar-color: rgb(255 255 255 / 0.14) transparent;
 }
 .scroll-thin::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
 }
 .scroll-thin::-webkit-scrollbar-thumb {
-  background: var(--border-strong);
+  background: rgb(255 255 255 / 0.14);
   border-radius: 999px;
 }
 
@@ -200,15 +203,23 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-/* Thin gold hairline — matches logo divider motif */
+/* Quiet mint → ice hairline */
 .gold-rule {
   height: 1px;
   background: linear-gradient(
     90deg,
     transparent,
-    var(--brand-400) 20%,
-    var(--brand-300) 50%,
-    var(--brand-400) 80%,
+    rgb(4 172 121 / 0.4) 22%,
+    rgb(56 189 248 / 0.4) 50%,
+    rgb(4 172 121 / 0.4) 78%,
     transparent
   );
+}
+
+/* Glass panel utility — crypto terminal chrome */
+.glass-panel {
+  background: rgb(17 17 19 / 0.72);
+  border: 1px solid rgb(255 255 255 / 0.06);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
 }

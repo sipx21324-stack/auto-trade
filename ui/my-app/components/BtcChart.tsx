@@ -19,15 +19,45 @@ interface ChartApi {
     options: Record<string, unknown>,
   ) => unknown;
   removeEntity: (id: unknown) => void;
-  setResolution: (resolution: string) => void;
+  setResolution: (resolution: string, onReady?: () => void) => void;
+  setVisibleRange?: (range: { from: number; to: number }) => Promise<void> | void;
+  setBarSpacing?: (spacing: number) => void;
+  applyOverrides?: (overrides: Record<string, unknown>) => void;
+  getSeries?: () => { setChartStyleType?: (style: number) => void };
 }
 
 interface ChartWidget {
   remove?: () => void;
   chart?: () => ChartApi;
   onChartReady?: (cb: () => void) => void;
+  applyOverrides?: (overrides: Record<string, unknown>) => void;
 }
 
+const CANDLE_OVERRIDES: Record<string, unknown> = {
+  "mainSeriesProperties.style": 1, // Candles
+  "mainSeriesProperties.candleStyle.upColor": "#04ac79",
+  "mainSeriesProperties.candleStyle.downColor": "#f43f5e",
+  "mainSeriesProperties.candleStyle.borderUpColor": "#04ac79",
+  "mainSeriesProperties.candleStyle.borderDownColor": "#f43f5e",
+  "mainSeriesProperties.candleStyle.wickUpColor": "rgba(4,172,121,0.75)",
+  "mainSeriesProperties.candleStyle.wickDownColor": "rgba(244,63,94,0.7)",
+  "mainSeriesProperties.candleStyle.drawWick": true,
+  "mainSeriesProperties.candleStyle.drawBorder": true,
+  "paneProperties.background": "#09090b",
+  "paneProperties.backgroundType": "solid",
+  "paneProperties.vertGridProperties.color": "rgba(255,255,255,0.035)",
+  "paneProperties.horzGridProperties.color": "rgba(255,255,255,0.035)",
+  "scalesProperties.textColor": "rgba(161,161,170,0.9)",
+  "scalesProperties.lineColor": "rgba(255,255,255,0.06)",
+};
+
+function fmtPx(n: number) {
+  return n.toLocaleString(undefined, {
+    maximumFractionDigits: n >= 1000 ? 1 : 4,
+  });
+}
+
+/** Delicate entry / SL overlays — thin lines, soft labels, small markers. */
 function drawSignalOnChart(chartApi: ChartApi, signal: AutotradeSignal) {
   const ts = Math.floor(new Date(signal.timestamp).getTime() / 1000);
   const entryPrice = signal.entryPrice
@@ -36,11 +66,13 @@ function drawSignalOnChart(chartApi: ChartApi, signal: AutotradeSignal) {
   if (!entryPrice) return { shapes: [] };
 
   const isBuy = signal.signalType === "BUY";
+  const entryColor = isBuy ? "rgba(52, 211, 153, 0.85)" : "rgba(251, 113, 133, 0.85)";
+  const entrySoft = isBuy ? "rgba(52, 211, 153, 0.55)" : "rgba(251, 113, 133, 0.55)";
   const shapes: unknown[] = [];
 
-  // Entry arrow marker
+  // Small entry marker (not a loud arrow)
   try {
-    const arrowShape = chartApi.createShape(
+    const marker = chartApi.createShape(
       { time: ts, price: entryPrice },
       {
         shape: isBuy ? "arrow_up" : "arrow_down",
@@ -48,22 +80,55 @@ function drawSignalOnChart(chartApi: ChartApi, signal: AutotradeSignal) {
         disableSelection: true,
         disableSave: true,
         disableUndo: true,
-        showLabel: true,
-        text: `${signal.resolution === "5" ? "5m" : "30m"} ${signal.signalType} $${entryPrice.toLocaleString()}`,
+        showLabel: false,
         overrides: {
-          color: isBuy ? "#10b981" : "#f43f5e",
-          backgroundColor: isBuy ? "#10b981" : "#f43f5e",
-          fontsize: 14,
-          fontWeight: "bold",
+          color: entryColor,
+          backgroundColor: entryColor,
+          transparency: 25,
+          size: "small",
+          fontsize: 10,
         },
       },
     );
-    if (arrowShape) shapes.push(arrowShape);
+    if (marker) shapes.push(marker);
   } catch (e) {
-    console.warn("Failed to draw entry arrow:", e);
+    console.warn("Failed to draw entry marker:", e);
   }
 
-  // Stop Loss horizontal line
+  // Entry — thin solid hairline
+  try {
+    const entryShape = chartApi.createShape(
+      { time: ts, price: entryPrice },
+      {
+        shape: "horizontal_line",
+        lock: true,
+        disableSelection: true,
+        disableSave: true,
+        disableUndo: true,
+        showLabel: true,
+        showPrice: true,
+        text: `Entry  ${fmtPx(entryPrice)}`,
+        overrides: {
+          linecolor: entrySoft,
+          color: entrySoft,
+          linewidth: 1,
+          linestyle: 0,
+          showLabel: true,
+          showPrice: true,
+          fontsize: 10,
+          bold: false,
+          textcolor: entryColor,
+          horzLabelsAlign: "right",
+          vertLabelsAlign: "middle",
+        },
+      },
+    );
+    if (entryShape) shapes.push(entryShape);
+  } catch (e) {
+    console.warn("Failed to draw entry line:", e);
+  }
+
+  // Stop loss — thin dashed muted red
   if (signal.stopLoss != null) {
     const sl = Number(signal.stopLoss);
     try {
@@ -77,13 +142,19 @@ function drawSignalOnChart(chartApi: ChartApi, signal: AutotradeSignal) {
           disableUndo: true,
           showLabel: true,
           showPrice: true,
-          text: `SL $${sl.toLocaleString()}`,
+          text: `SL  ${fmtPx(sl)}`,
           overrides: {
-            color: "#ef4444",
-            linewidth: 2,
-            linestyle: 2, // dashed
-            fontSize: 12,
-            fontWeight: "bold",
+            linecolor: "rgba(248, 113, 113, 0.55)",
+            color: "rgba(248, 113, 113, 0.55)",
+            linewidth: 1,
+            linestyle: 2,
+            showLabel: true,
+            showPrice: true,
+            fontsize: 10,
+            bold: false,
+            textcolor: "rgba(252, 165, 165, 0.9)",
+            horzLabelsAlign: "right",
+            vertLabelsAlign: "middle",
           },
         },
       );
@@ -93,46 +164,40 @@ function drawSignalOnChart(chartApi: ChartApi, signal: AutotradeSignal) {
     }
   }
 
-  // No hard TP line — exits are SL or HA flip only
+  return { shapes };
+}
 
-  // Entry price horizontal line
+/** ~90–120 five-minute bars visible → modest zoom-out. */
+function applyZoomOut(chartApi: ChartApi, resolutionMin: number) {
+  const bars = 110;
+  const nowSec = Math.floor(Date.now() / 1000);
+  const span = bars * resolutionMin * 60;
+  const from = nowSec - span;
+  const to = nowSec + resolutionMin * 60 * 8;
+
   try {
-    const entryShape = chartApi.createShape(
-      { time: ts, price: entryPrice },
-      {
-        shape: "horizontal_line",
-        lock: true,
-        disableSelection: true,
-        disableSave: true,
-        disableUndo: true,
-        showLabel: true,
-        showPrice: true,
-        text: `ENTRY $${entryPrice.toLocaleString()}`,
-        overrides: {
-          color: isBuy ? "#10b981" : "#f43f5e",
-          linewidth: 2,
-          linestyle: 0, // solid
-          fontSize: 12,
-          fontWeight: "bold",
-        },
-      },
-    );
-    if (entryShape) shapes.push(entryShape);
-  } catch (e) {
-    console.warn("Failed to draw entry price line:", e);
+    chartApi.setBarSpacing?.(6);
+  } catch {
+    /* older builds */
   }
 
-  return { shapes };
+  try {
+    const p = chartApi.setVisibleRange?.({ from, to });
+    if (p && typeof (p as Promise<void>).then === "function") {
+      (p as Promise<void>).catch(() => undefined);
+    }
+  } catch {
+    /* ignore */
+  }
 }
 
 export default function BtcChart({
   signal,
-  timeframe = "30",
+  timeframe = "5",
   symbolId = "btc_usdt",
 }: {
   signal?: AutotradeSignal | null;
   timeframe?: "5" | "30";
-  /** LBank symbol id e.g. btc_usdt, paxg_usdt */
   symbolId?: string;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -142,45 +207,53 @@ export default function BtcChart({
   const chartReadyRef = useRef(false);
   const shapesRef = useRef<unknown[]>([]);
   const market = resolveMarketSymbol(symbolId);
+  const interval = timeframe === "30" ? "30" : "5";
+  const resMinutes = timeframe === "30" ? 30 : 5;
 
   const clearDrawings = useCallback(() => {
     const chartApi = chartApiRef.current;
     if (!chartApi) return;
     for (const id of shapesRef.current) {
-      try { chartApi.removeEntity(id); } catch { /* noop */ }
+      try {
+        chartApi.removeEntity(id);
+      } catch {
+        /* noop */
+      }
     }
     shapesRef.current = [];
   }, []);
 
-  const drawSignal = useCallback((sig: AutotradeSignal) => {
-    const chartApi = chartApiRef.current;
-    if (!chartApi) return;
-    clearDrawings();
-    const result = drawSignalOnChart(chartApi, sig);
-    for (const shape of result.shapes) {
-      shapesRef.current.push(shape);
-    }
-  }, [clearDrawings]);
+  const drawSignal = useCallback(
+    (sig: AutotradeSignal) => {
+      const chartApi = chartApiRef.current;
+      if (!chartApi) return;
+      clearDrawings();
+      const result = drawSignalOnChart(chartApi, sig);
+      for (const shape of result.shapes) {
+        shapesRef.current.push(shape);
+      }
+    },
+    [clearDrawings],
+  );
 
-  // Redraw on signal change — only if chart is ready
   useEffect(() => {
     if (!chartReadyRef.current || !signal) return;
     drawSignal(signal);
   }, [signal, drawSignal]);
 
-  // Switch chart interval when timeframe changes
   useEffect(() => {
     const chartApi = chartApiRef.current;
     if (!chartApi || !chartReadyRef.current) return;
-    const targetInterval = timeframe === "30" ? "30" : "5";
     try {
-      chartApi.setResolution(targetInterval);
+      chartApi.setResolution(interval, () => {
+        applyZoomOut(chartApi, resMinutes);
+        if (signal) drawSignal(signal);
+      });
     } catch (e) {
       console.warn("Failed to switch resolution:", e);
     }
-  }, [timeframe]);
+  }, [interval, resMinutes, signal, drawSignal]);
 
-  // Init chart
   useEffect(() => {
     if (!containerRef.current) return;
 
@@ -217,7 +290,7 @@ export default function BtcChart({
           locale: "en",
           debug: false,
           symbol: market.ticker,
-          interval: timeframe === "30" ? "30" : "5",
+          interval,
           datafeed: createLBankDatafeed(market.id),
           theme: "dark",
           timezone: "Etc/UTC",
@@ -226,9 +299,22 @@ export default function BtcChart({
           enable_publishing: false,
           allow_symbol_change: false,
           save_image: false,
-          backgroundColor: "#0a0a0a",
-          gridColor: "rgba(255,255,255,0.06)",
+          backgroundColor: "#09090b",
+          gridColor: "rgba(255,255,255,0.04)",
           library_path: "/charting_library/",
+          disabled_features: [
+            "header_symbol_search",
+            "symbol_search_hot_key",
+            "header_compare",
+          ],
+          enabled_features: ["hide_left_toolbar_by_default"],
+          overrides: CANDLE_OVERRIDES,
+          time_frames: [
+            { text: "6h", resolution: "5", description: "6 Hours" },
+            { text: "1D", resolution: "5", description: "1 Day" },
+            { text: "3D", resolution: "15", description: "3 Days" },
+            { text: "1W", resolution: "30", description: "1 Week" },
+          ],
         }) as ChartWidget;
         widgetRef.current = widget;
 
@@ -239,11 +325,21 @@ export default function BtcChart({
           chartApiRef.current = api;
           chartReadyRef.current = true;
 
-          // Draw signal if already available
+          try {
+            widget?.applyOverrides?.(CANDLE_OVERRIDES);
+            api.applyOverrides?.(CANDLE_OVERRIDES);
+            api.getSeries?.()?.setChartStyleType?.(1);
+          } catch {
+            /* style best-effort */
+          }
+
+          // Zoom out after first paint so history is loaded
+          const zoom = () => applyZoomOut(api, resMinutes);
+          setTimeout(zoom, 400);
+          setTimeout(zoom, 1600);
+
           if (signal) {
-            setTimeout(() => {
-              drawSignal(signal);
-            }, 2000);
+            setTimeout(() => drawSignal(signal), 1800);
           }
         });
       })
@@ -258,14 +354,13 @@ export default function BtcChart({
       chartReadyRef.current = false;
       chartApiRef.current = null;
       clearDrawings();
-      try { widget?.remove?.(); } catch { /* noop */ }
+      try {
+        widget?.remove?.();
+      } catch {
+        /* noop */
+      }
     };
-  }, [market.id, market.ticker]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [market.id, market.ticker, interval]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  return (
-    <div
-      ref={containerRef}
-      className="h-full min-h-0 w-full"
-    />
-  );
+  return <div ref={containerRef} className="h-full min-h-0 w-full" />;
 }

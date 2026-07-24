@@ -4,17 +4,14 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import axios from 'axios';
-import { DepositAddress, WalletDeposit, WalletState } from './wallet.entity';
+import { DepositAddress, WalletDeposit } from './wallet.entity';
 import { WalletService } from './wallet.service';
+import { USDT_TRC20_CONTRACT } from './trongrid.service';
 
-/** USDT TRC20 contract on TRON mainnet. */
-export const USDT_TRC20_CONTRACT = 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t';
 const TRONGRID_BASE = 'https://api.trongrid.io';
 
 /**
- * Polls TronGrid for incoming USDT-TRC20 transfers to our deposit addresses
- * and credits them to the owning account. Runs purely as a deposit watcher: it
- * never spends from a deposit address, so there is no TRX-fee problem.
+ * Polls TronGrid for incoming USDT-TRC20 transfers to TRC20 deposit addresses.
  */
 @Injectable()
 export class TronWatcherService implements OnModuleInit {
@@ -27,15 +24,17 @@ export class TronWatcherService implements OnModuleInit {
     private readonly addressRepo: Repository<DepositAddress>,
     @InjectRepository(WalletDeposit)
     private readonly depositRepo: Repository<WalletDeposit>,
-    @InjectRepository(WalletState)
-    private readonly stateRepo: Repository<WalletState>,
     private readonly wallet: WalletService,
     config: ConfigService,
   ) {
     this.apiKey = config.get<string>('TRONGRID_API_KEY');
+    const networks = (config.get<string>('WALLET_NETWORKS') ?? 'trc20,bep20,erc20')
+      .split(',')
+      .map((s) => s.trim().toLowerCase());
     this.enabled =
       config.get<string>('WALLET_WATCHER_ENABLED') !== 'false' &&
-      !!config.get<string>('WALLET_MASTER_SEED');
+      !!config.get<string>('WALLET_MASTER_SEED') &&
+      networks.includes('trc20');
   }
 
   onModuleInit() {
@@ -50,14 +49,14 @@ export class TronWatcherService implements OnModuleInit {
   async poll(): Promise<void> {
     if (!this.enabled) return;
 
-    // Ensure every real account has a deposit address (lazy provisioning).
     await this.wallet.ensureAddressesForRealAccounts();
 
-    const addresses = await this.addressRepo.find();
+    const addresses = await this.addressRepo.find({
+      where: { network: 'trc20' },
+    });
     if (addresses.length === 0) return;
 
-    const state = await this.ensureState();
-    let maxBlock = state.lastBlock;
+    let maxBlock = 0;
 
     for (const addr of addresses) {
       const transfers = await this.fetchTransfers(addr.address);
@@ -65,18 +64,21 @@ export class TronWatcherService implements OnModuleInit {
         const blockNum = Number(t.block_timestamp ?? 0);
         if (blockNum > maxBlock) maxBlock = blockNum;
 
-        // Skip transfers already recorded (idempotency by tx id).
+        const txId = t.transaction_id as string;
+        if (!txId) continue;
+
         const exists = await this.depositRepo.findOne({
-          where: { txId: t.transaction_id },
+          where: { network: 'trc20', txId },
         });
         if (exists) continue;
 
-        const amount = this.fromSun(t.value);
+        const amount = this.fromSun(t.value ?? t.quant);
         if (amount <= 0) continue;
 
         const deposit = await this.depositRepo.save(
           this.depositRepo.create({
-            txId: t.transaction_id,
+            network: 'trc20',
+            txId,
             address: addr.address,
             accountId: addr.accountId,
             userId: addr.userId,
@@ -86,27 +88,25 @@ export class TronWatcherService implements OnModuleInit {
           }),
         );
 
-        // Mark address as scanned and credit immediately.
         addr.scanned = true;
         await this.addressRepo.save(addr);
         await this.wallet.creditDeposit(deposit);
       }
     }
 
-    if (maxBlock > state.lastBlock) {
-      state.lastBlock = maxBlock;
-      await this.stateRepo.save(state);
+    if (maxBlock > 0) {
+      await this.wallet.setLastBlock('trc20', maxBlock);
     }
   }
 
-  /** Queries TronGrid for TRC20 transfers into `address` (most recent first). */
+  /** Prefer account TRC20 history; fall back to empty on error. */
   private async fetchTransfers(address: string): Promise<any[]> {
-    const url = `${TRONGRID_BASE}/v1/contracts/${USDT_TRC20_CONTRACT}/triggers/transferFrom`;
+    const url = `${TRONGRID_BASE}/v1/accounts/${address}/transactions/trc20`;
     const params = {
       limit: 50,
       contract_address: USDT_TRC20_CONTRACT,
+      only_to: true,
       order_by: 'block_timestamp,desc',
-      'filter[to_address]': address,
     };
     try {
       const res = await axios.get(url, {
@@ -123,19 +123,8 @@ export class TronWatcherService implements OnModuleInit {
     }
   }
 
-  /** Converts TRC20 6-decimal integer string into a JS number. */
-  private fromSun(value: string | number): number {
+  private fromSun(value: string | number | undefined): number {
+    if (value == null) return 0;
     return Number(value) / 1_000_000;
-  }
-
-  private async ensureState(): Promise<WalletState> {
-    // Singleton row — find() avoids TypeORM's findOne() requiring a where clause.
-    let state = (await this.stateRepo.find())[0];
-    if (!state) {
-      state = await this.stateRepo.save(
-        this.stateRepo.create({ nextIndex: 0, lastBlock: 0 }),
-      );
-    }
-    return state;
   }
 }

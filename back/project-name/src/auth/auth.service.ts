@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   Injectable,
   UnauthorizedException,
@@ -9,6 +10,11 @@ import { UserService } from '../user/user.service';
 import { RoleService } from '../role/role.service';
 import { LoginDto } from './dto/login.dto';
 import { RegisterDto } from './dto/register.dto';
+import {
+  ChangePasswordDto,
+  DeleteAccountDto,
+  UpdateProfileDto,
+} from './dto/profile.dto';
 
 @Injectable()
 export class AuthService {
@@ -59,5 +65,52 @@ export class AuthService {
       access_token: await this.jwt.signAsync(payload),
       user: safeUser,
     };
+  }
+
+  async updateProfile(userId: number, dto: UpdateProfileDto) {
+    if (!dto.name && !dto.email) {
+      throw new BadRequestException('Nothing to update');
+    }
+    if (dto.email) {
+      const existing = await this.users.findByEmail(dto.email);
+      if (existing && existing.id !== userId) {
+        throw new ConflictException('این ایمیل قبلاً ثبت شده است.');
+      }
+    }
+    return this.users.update(userId, {
+      ...(dto.name ? { name: dto.name.trim() } : {}),
+      ...(dto.email ? { email: dto.email.trim().toLowerCase() } : {}),
+    });
+  }
+
+  async changePassword(userId: number, dto: ChangePasswordDto) {
+    const safe = await this.users.findOne(userId);
+    const user = await this.users.findByEmail(safe.email);
+    if (!user) throw new UnauthorizedException();
+
+    const ok = await bcrypt.compare(dto.currentPassword, user.password);
+    if (!ok) {
+      throw new UnauthorizedException('رمز فعلی اشتباه است.');
+    }
+    if (dto.currentPassword === dto.newPassword) {
+      throw new BadRequestException(
+        'رمز جدید باید با رمز فعلی فرق داشته باشد.',
+      );
+    }
+    await this.users.update(userId, { password: dto.newPassword });
+    return { ok: true };
+  }
+
+  async deleteAccount(userId: number, dto: DeleteAccountDto) {
+    const safe = await this.users.findOne(userId);
+    const user = await this.users.findByEmail(safe.email);
+    if (!user) throw new UnauthorizedException();
+
+    const ok = await bcrypt.compare(dto.password, user.password);
+    if (!ok) {
+      throw new UnauthorizedException('رمز عبور برای حذف حساب اشتباه است.');
+    }
+    await this.users.remove(userId);
+    return { ok: true, message: 'حساب حذف شد.' };
   }
 }

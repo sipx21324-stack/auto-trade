@@ -23,8 +23,48 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "CELORAX",
+  metadataBase: new URL("https://celorax.com"),
+  title: {
+    default: "CELORAX",
+    template: "%s · CELORAX",
+  },
   description: "Build beyond limits — automated Bitcoin trading.",
+  applicationName: "CELORAX",
+  authors: [{ name: "CELORAX", url: "https://celorax.com" }],
+  keywords: ["CELORAX", "Bitcoin", "autotrade", "BTC", "trading"],
+  icons: {
+    icon: [
+      { url: "/icon.jpg", type: "image/jpeg" },
+      { url: "/brand/celorax-mascot.jpg", type: "image/jpeg" },
+    ],
+    apple: [{ url: "/apple-icon.jpg", type: "image/jpeg" }],
+    shortcut: ["/favicon.jpg"],
+  },
+  openGraph: {
+    type: "website",
+    locale: "fa_IR",
+    url: "https://celorax.com",
+    siteName: "CELORAX",
+    title: "CELORAX",
+    description: "Build beyond limits — automated Bitcoin trading.",
+    images: [
+      {
+        url: "/brand/celorax-mascot.jpg",
+        width: 231,
+        height: 237,
+        alt: "CELORAX",
+      },
+    ],
+  },
+  twitter: {
+    card: "summary",
+    title: "CELORAX",
+    description: "Build beyond limits — automated Bitcoin trading.",
+    images: ["/brand/celorax-mascot.jpg"],
+  },
+  alternates: {
+    canonical: "https://celorax.com",
+  },
 };
 
 export default function RootLayout({

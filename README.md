@@ -114,7 +114,7 @@ Key routes (all prefixed with the base URL):
 
 | Domain              | Upstream          |
 | ------------------- | ----------------- |
-| `o2trade.atmp.xyz`  | `localhost:3000`  |
+| `celorax.com`       | `localhost:3000`  |
 | `o2api.atmp.xyz`    | `localhost:5000`  |
 
 ## License

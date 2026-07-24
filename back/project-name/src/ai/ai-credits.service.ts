@@ -37,7 +37,7 @@ export class AiCreditsService {
       'XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX';
     this.callbackUrl =
       this.config.get<string>('ZARINPAL_CALLBACK_URL') ??
-      'http://localhost:3000/ai/credits/callback';
+      'https://celorax.com/ai/credits/callback';
   }
 
   private requestUrl() {

@@ -54,7 +54,7 @@ function ChargeModal({
 
   return (
     <div
-      className="fixed inset-0 z-[200] flex items-center justify-center bg-[#020617]/80 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-[200] flex items-center justify-center bg-[#09090b]/80 p-4 backdrop-blur-sm"
       onClick={onClose}
       role="presentation"
     >
@@ -182,7 +182,7 @@ export default function AiCreditsBadge({ loggedIn }: { loggedIn: boolean }) {
         <button
           type="button"
           onClick={() => setOpen(true)}
-          className="rounded-full bg-brand-500 px-3 py-1.5 text-xs font-bold text-[#020617] transition hover:bg-brand-400"
+          className="rounded-full bg-brand-500 px-3 py-1.5 text-xs font-bold text-[#09090b] transition hover:bg-brand-400"
           title="شارژ توکن هوش مصنوعی"
         >
           خرید

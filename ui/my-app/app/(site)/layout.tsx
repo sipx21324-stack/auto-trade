@@ -30,9 +30,9 @@ export default async function SiteLayout({
   const user = await getNavbarUser();
 
   return (
-    <div className="flex h-screen flex-col overflow-hidden">
+    <div className="flex h-dvh flex-col overflow-hidden">
       <Navbar user={user} />
-      <div className="min-h-0 flex-1">{children}</div>
+      <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">{children}</div>
     </div>
   );
 }

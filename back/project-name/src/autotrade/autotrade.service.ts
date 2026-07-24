@@ -2523,8 +2523,14 @@ export class AutotradeService implements OnApplicationBootstrap {
    * Opens a trade for every ACTIVE "Start on Auto" subscription on this
    * resolution when a signal is confirmed. Previous OPEN bets for the prior
    * signal were already closed in closeActiveSignals.
+   *
+   * Rules:
+   *  - Real accounts: skipped (coming soon — live LBank later)
+   *  - Demo accounts: paper trade only (log + webhook, no live LBank)
+   *  - Minimum balance $100; never open with notional ≤ 0
    */
   private async openAutoSubscriptionBets(signal: AutotradeSignal) {
+    const MIN_BALANCE = 100;
     const subs = await this.autoSubService.findActiveByResolution(signal.resolution);
     if (subs.length === 0) {
       this.logger.debug(
@@ -2542,6 +2548,23 @@ export class AutotradeService implements OnApplicationBootstrap {
 
     for (const sub of subs) {
       try {
+        const account = await this.accountService.findById(sub.accountId);
+
+        if (account.type === 'real') {
+          this.logger.warn(
+            `Auto-sub #${sub.id}: skip real account #${account.id} — live LBank coming soon`,
+          );
+          continue;
+        }
+
+        const balance = Number(account.balance ?? 0);
+        if (balance < MIN_BALANCE) {
+          this.logger.warn(
+            `Auto-sub #${sub.id}: skip — balance $${balance} < $${MIN_BALANCE} (account #${account.id})`,
+          );
+          continue;
+        }
+
         // Don't double-open if the user already queued a manual PENDING bet
         const pending = await this.betRepository.findOne({
           where: {
@@ -2579,24 +2602,41 @@ export class AutotradeService implements OnApplicationBootstrap {
         const leverage = sub.leverage ?? 1;
         const riskPercent = Number(sub.riskPercent ?? 0);
 
-        let riskUsd = amount;
-        let frozenAmount = amount * leverage;
+        let riskUsd = 0;
+        let frozenAmount = 0;
         let usedLeverage = leverage;
 
-        // Prefer risk-% sizing when set (crypto lot analogue)
         if (riskPercent > 0 && signal.stopLoss != null) {
-          const account = await this.accountService.findById(sub.accountId);
           const sized = this.sizePositionFromRisk(
-            Number(account.balance),
+            balance,
             riskPercent,
             currentPrice,
             Number(signal.stopLoss),
           );
-          if (sized) {
-            riskUsd = sized.riskUsd;
-            frozenAmount = sized.notional;
-            usedLeverage = sized.effectiveLeverage;
+          if (!sized || !(sized.notional > 0) || !(sized.riskUsd > 0)) {
+            this.logger.warn(
+              `Auto-sub #${sub.id}: skip — risk sizing failed (balance=$${balance}, risk%=${riskPercent})`,
+            );
+            continue;
           }
+          riskUsd = sized.riskUsd;
+          frozenAmount = sized.notional;
+          usedLeverage = sized.effectiveLeverage;
+        } else if (amount > 0) {
+          riskUsd = amount;
+          frozenAmount = amount * leverage;
+        } else {
+          this.logger.warn(
+            `Auto-sub #${sub.id}: skip — no risk% and no amount`,
+          );
+          continue;
+        }
+
+        if (!(frozenAmount > 0)) {
+          this.logger.warn(
+            `Auto-sub #${sub.id}: skip — notional is 0`,
+          );
+          continue;
         }
 
         const frozen = await this.accountService.freezeBalance(
@@ -2610,11 +2650,9 @@ export class AutotradeService implements OnApplicationBootstrap {
           continue;
         }
 
-        const orderResult = await this.lbankService.placeMarketOrder(
-          'btc_usdt',
-          signal.signalType === 'BUY' ? 'buy' : 'sell',
-          frozenAmount / currentPrice,
-        );
+        // Demo = paper only (log + webhook). Real is already skipped above.
+        // Live LBank orders for real accounts will be wired later.
+        const orderResult = null as { orderId: string } | null;
 
         const bet = this.betRepository.create({
           userId: sub.userId,
@@ -2627,14 +2665,12 @@ export class AutotradeService implements OnApplicationBootstrap {
           signalId: signal.id,
           leverage: usedLeverage,
           resolution: signal.resolution,
-          message: orderResult
-            ? `AUTO OPEN | Signal: ${signal.signalType} ${signal.resolution}m | Risk $${riskUsd.toFixed(2)} (${riskPercent || 'fixed'}%) | Notional $${frozenAmount.toFixed(2)} | LBank: ${orderResult.orderId} | Entry: $${currentPrice}`
-            : `AUTO OPEN (simulated) | Signal: ${signal.signalType} ${signal.resolution}m | Risk $${riskUsd.toFixed(2)} (${riskPercent || 'fixed'}%) | Notional $${frozenAmount.toFixed(2)} | Entry: $${currentPrice}`,
+          message: `AUTO OPEN (demo paper) | Signal: ${signal.signalType} ${signal.resolution}m | Risk $${riskUsd.toFixed(2)} (${riskPercent || 'fixed'}%) | Notional $${frozenAmount.toFixed(2)} | Entry: $${currentPrice}`,
         });
         const saved = await this.betRepository.save(bet);
 
         this.logger.log(
-          `Auto-sub #${sub.id} → Bet #${saved.id} OPEN | ${sub.userId} | ${signal.signalType} ${signal.resolution}m | risk $${riskUsd.toFixed(2)} notional $${frozenAmount.toFixed(2)} (~${usedLeverage}x) @ $${currentPrice}`,
+          `Auto-sub #${sub.id} → Bet #${saved.id} OPEN (demo paper) | ${sub.userId} | ${signal.signalType} ${signal.resolution}m | risk $${riskUsd.toFixed(2)} notional $${frozenAmount.toFixed(2)} (~${usedLeverage}x) @ $${currentPrice}`,
         );
 
         this.marketGateway.emitBetOpened({
@@ -2648,13 +2684,16 @@ export class AutotradeService implements OnApplicationBootstrap {
         await this.sendWebhook('bet-opened', {
           betId: saved.id,
           userId: sub.userId,
+          accountId: sub.accountId,
+          accountType: 'demo',
           resolution: signal.resolution,
           signalType: signal.signalType,
           entryPrice: currentPrice,
           amount: riskUsd,
           leverage: usedLeverage,
           auto: true,
-          simulated: !orderResult,
+          simulated: true,
+          paper: true,
         });
       } catch (err) {
         this.logger.error(
@@ -2730,105 +2769,21 @@ export class AutotradeService implements OnApplicationBootstrap {
   }
 
   /**
-   * If the user just enabled Start-on-Auto and there is already an ACTIVE
-   * signal for that resolution, open a trade immediately (don't wait for the
-   * next color change).
+   * @deprecated Start Auto must wait for the NEXT signal.
+   * Kept as a no-op so any leftover callers cannot open immediate trades.
    */
   async joinActiveSignalForSubscription(
     userId: string,
-    accountId: number,
+    _accountId: number,
     resolution: string,
-    amount: number,
-    leverage: number,
-    riskPercent = 0,
+    _amount: number,
+    _leverage: number,
+    _riskPercent = 0,
   ): Promise<Bet | null> {
-    const signals = await this.autotradeSignalRepository.find({
-      where: { resolution, status: 'ACTIVE' },
-      order: { id: 'DESC' },
-      take: 1,
-    });
-    const signal = signals[0];
-    if (!signal) return null;
-
-    const ticker = await this.lbankService.getTicker('btc_usdt');
-    const currentPrice = parseFloat(ticker.price);
-
-    const existingOpen = await this.betRepository.findOne({
-      where: { userId, resolution, status: 'OPEN' },
-    });
-    if (existingOpen) {
-      if (existingOpen.signalId === signal.id) {
-        this.logger.log(
-          `joinActive: user ${userId} already has OPEN bet #${existingOpen.id} on ${resolution}m`,
-        );
-        return existingOpen;
-      }
-      await this.closeSingleBet(existingOpen, currentPrice);
-    }
-
-    let riskUsd = amount;
-    let frozenAmount = amount * leverage;
-    let usedLeverage = leverage;
-
-    if (riskPercent > 0 && signal.stopLoss != null) {
-      const account = await this.accountService.findById(accountId);
-      const sized = this.sizePositionFromRisk(
-        Number(account.balance),
-        riskPercent,
-        currentPrice,
-        Number(signal.stopLoss),
-      );
-      if (sized) {
-        riskUsd = sized.riskUsd;
-        frozenAmount = sized.notional;
-        usedLeverage = sized.effectiveLeverage;
-      }
-    }
-
-    const frozen = await this.accountService.freezeBalance(accountId, frozenAmount);
-    if (!frozen) {
-      this.logger.warn(
-        `joinActive: insufficient balance user=${userId} account=#${accountId} need=$${frozenAmount}`,
-      );
-      return null;
-    }
-
-    const orderResult = await this.lbankService.placeMarketOrder(
-      'btc_usdt',
-      signal.signalType === 'BUY' ? 'buy' : 'sell',
-      frozenAmount / currentPrice,
-    );
-
-    const bet = this.betRepository.create({
-      userId,
-      accountId,
-      betDirection: signal.signalType,
-      amount: riskUsd,
-      frozenAmount,
-      entryPrice: currentPrice,
-      status: 'OPEN',
-      signalId: signal.id,
-      leverage: usedLeverage,
-      resolution,
-      message: orderResult
-        ? `AUTO JOIN | Signal #${signal.id} ${signal.signalType} ${resolution}m | Risk $${riskUsd.toFixed(2)} | Notional $${frozenAmount.toFixed(2)} | LBank: ${orderResult.orderId} | Entry: $${currentPrice}`
-        : `AUTO JOIN (simulated) | Signal #${signal.id} ${signal.signalType} ${resolution}m | Risk $${riskUsd.toFixed(2)} | Notional $${frozenAmount.toFixed(2)} | Entry: $${currentPrice}`,
-    });
-    const saved = await this.betRepository.save(bet);
-
     this.logger.log(
-      `joinActive → Bet #${saved.id} OPEN | ${userId} | ${signal.signalType} ${resolution}m | risk $${riskUsd.toFixed(2)} notional $${frozenAmount.toFixed(2)}`,
+      `joinActive skipped for ${userId} @ ${resolution}m — wait for next signal`,
     );
-
-    this.marketGateway.emitBetOpened({
-      betId: saved.id,
-      userId,
-      resolution,
-      signalType: signal.signalType,
-      entryPrice: currentPrice,
-    });
-
-    return saved;
+    return null;
   }
 
   // ─── Live Profit Recording → REDIS ────────────────────────────────────

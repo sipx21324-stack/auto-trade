@@ -118,9 +118,17 @@ export default function BetPanel({
     };
   }, [balance, riskPercent, activeSignal]);
 
+  const MIN_AUTO_BALANCE = 100;
+
   const handleStartAuto = async () => {
     if (!account) {
       setError("ابتدا وارد شوید و حساب بسازید.");
+      return;
+    }
+    if (account.type === "real") {
+      setError(
+        "ترید خودکار حساب واقعی به‌زودی فعال می‌شود. فعلاً از حساب دمو استفاده کنید.",
+      );
       return;
     }
     if (!(riskPercent > 0) || riskPercent > 10) {
@@ -139,6 +147,12 @@ export default function BetPanel({
         setAutoOn((prev) => ({ ...prev, [tf]: false }));
         setSuccess(`Auto روی ${tf}m متوقف شد.`);
       } else {
+        if ((balance ?? 0) < MIN_AUTO_BALANCE) {
+          setError(
+            `برای Start Auto حداقل $${MIN_AUTO_BALANCE} موجودی لازم است. موجودی فعلی: $${Number(balance ?? 0).toFixed(2)}`,
+          );
+          return;
+        }
         await setAutoSubscription({
           accountId: account.id,
           resolution: tf,
@@ -146,15 +160,15 @@ export default function BetPanel({
         });
         setAutoOn({ [tf]: true });
         setSuccess(
-          `Auto روی ${tf}m فعال شد — هر ترید حداکثر ${riskPercent}% بالانس ریسک می‌کند.`,
+          `Auto فعال شد — منتظر سیگنال بعدی ${tf}m بمانید. ترید بلافاصله باز نمی‌شود (ریسک ${riskPercent}% به‌ازای هر ترید).`,
         );
       }
       loadBets();
     } catch (err: unknown) {
       const msg =
-        (err as { response?: { data?: { message?: string } } })?.response?.data
-          ?.message ?? "خطا در به‌روزرسانی Auto.";
-      setError(msg);
+        (err as { response?: { data?: { message?: string | string[] } } })
+          ?.response?.data?.message ?? "خطا در به‌روزرسانی Auto.";
+      setError(Array.isArray(msg) ? msg.join(" ") : msg);
     } finally {
       setAutoLoading(false);
     }
@@ -227,7 +241,7 @@ export default function BetPanel({
               onClick={() => setRiskPercent(p)}
               className={`flex-1 rounded py-1 text-[9px] font-semibold tabular-nums transition ${
                 riskPercent === p
-                  ? "bg-brand-500 text-[#020617]"
+                  ? "bg-brand-500 text-[#09090b]"
                   : "bg-surface-sunken text-muted hover:text-foreground"
               }`}
             >
@@ -273,11 +287,27 @@ export default function BetPanel({
         variant={autoOn[tf] ? "danger" : "primary"}
         size="md"
         loading={autoLoading}
-        disabled={!account}
+        disabled={
+          !account ||
+          (!autoOn[tf] &&
+            (account.type === "real" || Number(account.balance) < 100))
+        }
         className="w-full"
       >
         {autoOn[tf] ? "Stop Auto" : "Start Auto"}
       </Button>
+      {account?.type === "real" && !autoOn[tf] && (
+        <p className="text-[10px] text-muted" dir="rtl">
+          حساب واقعی: ترید خودکار به‌زودی.
+        </p>
+      )}
+      {account?.type === "demo" &&
+        !autoOn[tf] &&
+        Number(account.balance) < 100 && (
+          <p className="text-[10px] text-amber-500" dir="rtl">
+            حداقل $100 موجودی برای Start Auto لازم است.
+          </p>
+        )}
 
       {error && (
         <p className="text-[11px] text-loss-500" dir="rtl">

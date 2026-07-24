@@ -1,15 +1,13 @@
 "use client";
 
-import { useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Menu, X, LogOut, User } from "lucide-react";
 import { Logo } from "@/components/ui";
 import LanguageSelector from "@/components/LanguageSelector";
 import AiCreditsBadge from "@/components/AiCreditsBadge";
+import UserMenu from "@/components/UserMenu";
 import { useLanguage } from "@/lib/i18n/context";
 import { t } from "@/lib/i18n/register";
-import { userLogout } from "@/app/(site)/logout/actions";
 
 type NavbarUser = {
   name: string;
@@ -18,7 +16,6 @@ type NavbarUser = {
 export default function Navbar({ user }: { user?: NavbarUser }) {
   const pathname = usePathname();
   const { lang } = useLanguage();
-  const [mobileOpen, setMobileOpen] = useState(false);
 
   const isActive = (href: string) =>
     href === "/" ? pathname === "/" : pathname.startsWith(href);
@@ -35,20 +32,18 @@ export default function Navbar({ user }: { user?: NavbarUser }) {
   ];
 
   return (
-    <header className="relative z-40 shrink-0 border-b border-border-subtle bg-surface/80 backdrop-blur-xl">
-      <nav className="flex h-16 w-full items-center justify-between px-4 sm:px-6">
-        {/* Left — Logo */}
+    <header className="relative z-40 shrink-0 border-b border-border-subtle bg-background/70 backdrop-blur-2xl">
+      <nav className="flex h-14 w-full items-center justify-between px-4 sm:px-6">
         <Link href="/" className="flex shrink-0 items-center gap-2.5">
           <Logo size={40} showWordmark />
         </Link>
 
-        {/* Center — Nav links (desktop only) */}
-        <ul className="absolute left-1/2 top-1/2 hidden -translate-x-1/2 -translate-y-1/2 items-center gap-1 md:flex">
+        <ul className="absolute left-1/2 top-1/2 hidden -translate-x-1/2 -translate-y-1/2 items-center gap-0.5 md:flex">
           {links.map((link) => (
             <li key={link.href}>
               <Link
                 href={link.href}
-                className={`relative px-4 py-2 text-sm font-medium transition-colors ${
+                className={`relative px-3.5 py-2 text-[13px] font-medium tracking-wide transition-colors ${
                   isActive(link.href)
                     ? "text-foreground"
                     : "text-muted hover:text-foreground"
@@ -56,28 +51,18 @@ export default function Navbar({ user }: { user?: NavbarUser }) {
               >
                 {link.label}
                 {isActive(link.href) && (
-                  <span className="absolute inset-x-4 -bottom-[1.05rem] h-0.5 rounded-full bg-gradient-to-r from-brand-600 via-brand-400 to-accent-500" />
+                  <span className="absolute inset-x-3.5 -bottom-[0.85rem] h-px rounded-full bg-gradient-to-r from-transparent via-brand-400 to-transparent" />
                 )}
               </Link>
             </li>
           ))}
         </ul>
 
-        {/* Right — AI tokens + Language + Auth */}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 sm:gap-2">
           <AiCreditsBadge loggedIn={Boolean(user)} />
           <LanguageSelector />
           {user ? (
-            <form action={userLogout}>
-              <button
-                type="submit"
-                className="flex items-center gap-2 rounded-full px-4 py-2 text-sm font-medium text-muted transition-colors hover:text-foreground"
-              >
-                <User size={16} />
-                <span className="hidden sm:inline">{user.name}</span>
-                <LogOut size={14} className="opacity-60" />
-              </button>
-            </form>
+            <UserMenu name={user.name} />
           ) : (
             authLinks.map((link, i) => (
               <Link
@@ -85,8 +70,8 @@ export default function Navbar({ user }: { user?: NavbarUser }) {
                 href={link.href}
                 className={
                   i === 0
-                    ? "rounded-full px-4 py-2 text-sm font-medium text-muted transition-colors hover:text-foreground"
-                    : "rounded-full bg-foreground px-4 py-2 text-sm font-semibold text-background transition-opacity hover:opacity-90"
+                    ? "rounded-lg px-3 py-2 text-[13px] font-medium text-muted transition-colors hover:text-foreground"
+                    : "rounded-lg bg-brand-500 px-3.5 py-2 text-[13px] font-semibold text-[#09090b] shadow-[0_0_20px_-6px_rgb(4_172_121_/_0.45)] transition hover:bg-brand-400"
                 }
               >
                 {link.label}
@@ -94,11 +79,7 @@ export default function Navbar({ user }: { user?: NavbarUser }) {
             ))
           )}
         </div>
-
-      
       </nav>
-
-      
     </header>
   );
 }
