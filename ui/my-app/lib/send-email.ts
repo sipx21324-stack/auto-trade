@@ -1,17 +1,39 @@
 import "server-only";
 import nodemailer from "nodemailer";
 
-const GMAIL_USER = process.env.GMAIL_USER;
-const GMAIL_APP_PASSWORD = process.env.GMAIL_APP_PASSWORD;
+/** Prefer Zoho/custom SMTP; fall back to legacy Gmail env vars. */
+const SMTP_HOST =
+  process.env.SMTP_HOST ??
+  (process.env.GMAIL_USER ? "smtp.gmail.com" : undefined);
+const SMTP_PORT = Number(process.env.SMTP_PORT ?? "465");
+const SMTP_SECURE = (process.env.SMTP_SECURE ?? "true") === "true";
+const SMTP_USER = process.env.SMTP_USER ?? process.env.GMAIL_USER;
+const SMTP_PASS =
+  process.env.SMTP_PASS ?? process.env.GMAIL_APP_PASSWORD;
+const MAIL_FROM =
+  process.env.MAIL_FROM ?? SMTP_USER ?? "info@celorax.com";
+const MAIL_FROM_NAME = process.env.MAIL_FROM_NAME ?? "CELORAX";
 const APP_URL = process.env.NEXT_PUBLIC_APP_URL ?? "https://celorax.com";
 
+function requireSmtp(): void {
+  if (!SMTP_HOST || !SMTP_USER || !SMTP_PASS) {
+    throw new Error(
+      "SMTP_HOST, SMTP_USER, and SMTP_PASS must be set (Zoho Mail).",
+    );
+  }
+}
+
 const transporter = nodemailer.createTransport({
-  service: "gmail",
+  host: SMTP_HOST,
+  port: SMTP_PORT,
+  secure: SMTP_SECURE,
   auth: {
-    user: GMAIL_USER,
-    pass: GMAIL_APP_PASSWORD,
+    user: SMTP_USER,
+    pass: SMTP_PASS,
   },
 });
+
+const fromHeader = () => `"${MAIL_FROM_NAME}" <${MAIL_FROM}>`;
 
 export async function sendVerificationEmail(
   to: string,
@@ -19,18 +41,14 @@ export async function sendVerificationEmail(
   token: string,
   code: string,
 ): Promise<void> {
-  if (!GMAIL_USER || !GMAIL_APP_PASSWORD) {
-    throw new Error(
-      "GMAIL_USER and GMAIL_APP_PASSWORD must be set in environment variables",
-    );
-  }
+  requireSmtp();
 
   const verifyUrl = `${APP_URL}/verify?token=${encodeURIComponent(token)}`;
 
   await transporter.sendMail({
-    from: `"AutoTrade" <${GMAIL_USER}>`,
+    from: fromHeader(),
     to,
-    subject: "Verify your email — AutoTrade",
+    subject: "Verify your email — CELORAX",
     html: `
       <!DOCTYPE html>
       <html lang="en">
@@ -43,7 +61,7 @@ export async function sendVerificationEmail(
                 <!-- Header band -->
                 <tr>
                   <td style="background:linear-gradient(135deg,#0ea5e9,#06b6d4);padding:28px 32px;">
-                    <span style="color:#ffffff;font-size:22px;font-weight:700;letter-spacing:-0.5px;">AutoTrade</span>
+                    <span style="color:#ffffff;font-size:22px;font-weight:700;letter-spacing:-0.5px;">CELORAX</span>
                   </td>
                 </tr>
                 <!-- Body -->
@@ -93,18 +111,14 @@ export async function sendPasswordResetEmail(
   to: string,
   token: string,
 ): Promise<void> {
-  if (!GMAIL_USER || !GMAIL_APP_PASSWORD) {
-    throw new Error(
-      "GMAIL_USER and GMAIL_APP_PASSWORD must be set in environment variables",
-    );
-  }
+  requireSmtp();
 
   const resetUrl = `${APP_URL}/reset-password?token=${encodeURIComponent(token)}`;
 
   await transporter.sendMail({
-    from: `"AutoTrade" <${GMAIL_USER}>`,
+    from: fromHeader(),
     to,
-    subject: "Reset your password — AutoTrade",
+    subject: "Reset your password — CELORAX",
     html: `
       <!DOCTYPE html>
       <html lang="en">
@@ -117,7 +131,7 @@ export async function sendPasswordResetEmail(
                 <!-- Header band -->
                 <tr>
                   <td style="background:linear-gradient(135deg,#0ea5e9,#06b6d4);padding:28px 32px;">
-                    <span style="color:#ffffff;font-size:22px;font-weight:700;letter-spacing:-0.5px;">AutoTrade</span>
+                    <span style="color:#ffffff;font-size:22px;font-weight:700;letter-spacing:-0.5px;">CELORAX</span>
                   </td>
                 </tr>
                 <!-- Body -->

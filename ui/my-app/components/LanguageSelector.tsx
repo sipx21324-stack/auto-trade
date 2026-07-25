@@ -3,9 +3,9 @@
 import { useState, useRef, useEffect } from "react";
 import { ChevronDown, Globe } from "lucide-react";
 import { useLanguage } from "@/lib/i18n/context";
-import { langMeta, type Lang } from "@/lib/i18n/register";
+import { langMeta, t, type Lang } from "@/lib/i18n/register";
 
-const langs: Lang[] = ["fa", "ar", "ru"];
+const langs: Lang[] = ["fa", "en", "ar", "ru"];
 
 export default function LanguageSelector() {
   const { lang, setLang } = useLanguage();
@@ -29,6 +29,8 @@ export default function LanguageSelector() {
       <button
         type="button"
         onClick={() => setOpen((prev) => !prev)}
+        aria-label={t(lang, "lang.label")}
+        aria-expanded={open}
         className="flex items-center gap-1.5 rounded-full border border-border bg-background px-3 py-1.5 text-sm transition-colors hover:bg-muted/20"
       >
         <Globe size={14} />

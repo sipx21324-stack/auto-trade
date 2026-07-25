@@ -9,6 +9,8 @@ import {
   Wallet,
 } from "lucide-react";
 import { userLogout } from "@/app/(site)/logout/actions";
+import { useLanguage } from "@/lib/i18n/context";
+import { t } from "@/lib/i18n/register";
 
 type Props = {
   name: string;
@@ -17,6 +19,7 @@ type Props = {
 export default function UserMenu({ name }: Props) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
+  const { lang } = useLanguage();
 
   useEffect(() => {
     if (!open) return;
@@ -66,7 +69,7 @@ export default function UserMenu({ name }: Props) {
             <p className="truncate text-sm font-semibold text-foreground">
               {name}
             </p>
-            <p className="text-[11px] text-muted">حساب کاربری</p>
+            <p className="text-[11px] text-muted">{t(lang, "menu.account")}</p>
           </div>
 
           <div className="p-1.5">
@@ -77,7 +80,7 @@ export default function UserMenu({ name }: Props) {
               className="flex items-center gap-2.5 rounded-lg px-3 py-2.5 text-sm text-foreground transition hover:bg-surface-sunken"
             >
               <User size={15} className="text-muted" />
-              ویرایش حساب
+              {t(lang, "menu.editProfile")}
             </Link>
             <Link
               href="/withdraw"
@@ -86,7 +89,7 @@ export default function UserMenu({ name }: Props) {
               className="flex items-center gap-2.5 rounded-lg px-3 py-2.5 text-sm text-foreground transition hover:bg-surface-sunken"
             >
               <Wallet size={15} className="text-muted" />
-              درخواست برداشت
+              {t(lang, "menu.withdraw")}
             </Link>
           </div>
 
@@ -98,7 +101,7 @@ export default function UserMenu({ name }: Props) {
                 className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-sm text-loss-500 transition hover:bg-loss-500/10"
               >
                 <LogOut size={15} />
-                خروج
+                {t(lang, "menu.logout")}
               </button>
             </form>
           </div>

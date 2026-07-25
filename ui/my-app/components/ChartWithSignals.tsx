@@ -30,6 +30,8 @@ import {
   resolveMarketSymbol,
 } from "@/lib/market-symbols";
 import { closeAllBets, getAnonymousUserId } from "@/lib/bets";
+import { useLanguage } from "@/lib/i18n/context";
+import { langMeta, t } from "@/lib/i18n/register";
 
 type MobileSheet = "desk" | "ai" | null;
 
@@ -62,6 +64,8 @@ export default function ChartWithSignals({
   const [aiOpen, setAiOpen] = useState(true);
   const [mobileSheet, setMobileSheet] = useState<MobileSheet>(null);
   const [isLg, setIsLg] = useState(false);
+  const { lang } = useLanguage();
+  const dir = langMeta[lang].dir;
 
   const handleSignalsLoaded = useCallback((loaded: AutotradeSignal[]) => {
     setSignals(loaded);
@@ -125,7 +129,7 @@ export default function ChartWithSignals({
       <div className="flex shrink-0 items-center gap-1.5 px-0.5">
         <Signal size={13} className="text-brand-400" />
         <h2 className="text-[11px] font-semibold uppercase tracking-wider text-muted">
-          Signal
+          {t(lang, "chart.signal")}
         </h2>
       </div>
       <div className="min-h-[200px] flex-1">
@@ -140,15 +144,21 @@ export default function ChartWithSignals({
           <History size={15} className="shrink-0" />
           <span className="flex flex-col leading-tight">
             <span className="text-[12px] font-bold tracking-wide">
-              تاریخچه سیگنال‌ها
+              {t(lang, "chart.signalHistory")}
             </span>
             <span className="text-[9px] font-medium opacity-70">
-              All signals · P&amp;L · 1Y
+              {t(lang, "chart.signalHistorySub")}
             </span>
           </span>
         </span>
-        <span className="text-sm font-bold transition group-hover:translate-x-0.5">
-          →
+        <span
+          className={`text-sm font-bold transition ${
+            dir === "rtl"
+              ? "group-hover:-translate-x-0.5"
+              : "group-hover:translate-x-0.5"
+          }`}
+        >
+          {dir === "rtl" ? "←" : "→"}
         </span>
       </Link>
     </section>
@@ -159,7 +169,7 @@ export default function ChartWithSignals({
       <div className="flex shrink-0 items-center gap-1.5 px-0.5">
         <Wallet size={13} className="text-brand-400" />
         <h2 className="text-[11px] font-semibold uppercase tracking-wider text-muted">
-          Trade
+          {t(lang, "chart.trade")}
         </h2>
       </div>
       <DashboardSidebar
@@ -208,10 +218,10 @@ export default function ChartWithSignals({
           <Link
             href={`/signals?tf=${chartTf}`}
             className="hidden items-center gap-1 rounded-md px-2 py-1.5 text-[11px] font-medium text-muted transition hover:bg-surface-sunken hover:text-foreground sm:inline-flex"
-            title="Signal history"
+            title={t(lang, "chart.historyTitle")}
           >
             <History size={14} />
-            <span className="hidden lg:inline">History</span>
+            <span className="hidden lg:inline">{t(lang, "chart.history")}</span>
           </Link>
 
           <SupportChatWidget loggedIn={Boolean(profile)} variant="toolbar" />
@@ -227,7 +237,7 @@ export default function ChartWithSignals({
             aria-pressed={aiOpen}
           >
             <Bot size={14} />
-            <span className="hidden lg:inline">AI</span>
+            <span className="hidden lg:inline">{t(lang, "chart.ai")}</span>
           </button>
 
           <button
@@ -241,7 +251,9 @@ export default function ChartWithSignals({
             aria-pressed={railOpen}
           >
             <Wallet size={14} />
-            <span>{railOpen ? "Hide panel" : "Trade"}</span>
+            <span>
+              {railOpen ? t(lang, "chart.hidePanel") : t(lang, "chart.tradePanel")}
+            </span>
           </button>
         </div>
       </header>
@@ -260,10 +272,10 @@ export default function ChartWithSignals({
               href="https://sipx.ir"
               target="_blank"
               rel="noopener noreferrer"
-              dir="rtl"
+              dir={dir}
               className="absolute bottom-[130px] left-[72px] z-20 max-w-[min(280px,calc(100%-5rem))] rounded-[7px] border border-brand-500/30 bg-surface/95 px-[5px] py-[5px] text-[11px] font-medium leading-snug text-brand-300 shadow-elevated backdrop-blur-sm transition hover:border-brand-400/50 hover:bg-surface-raised hover:text-brand-200"
             >
-              sipx team — ارائه‌دهنده انواع خدمات فین‌تک، صرافی و بروکری و لیکوئیدیتی پرووایدر
+              {t(lang, "sipx.credit")}
             </a>
           </div>
 
@@ -282,7 +294,7 @@ export default function ChartWithSignals({
               >
                 <ChartCandlestick size={14} className="shrink-0 text-brand-400" />
                 <span className="text-[12px] font-semibold text-foreground">
-                  Positions
+                  {t(lang, "chart.positions")}
                 </span>
                 <span
                   className={`inline-flex min-w-[1.25rem] items-center justify-center rounded-md px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
@@ -295,7 +307,7 @@ export default function ChartWithSignals({
                 </span>
                 {termStats.pendingCount > 0 && (
                   <span className="hidden rounded-md bg-accent-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-accent-400 sm:inline">
-                    {termStats.pendingCount} pending
+                    {termStats.pendingCount} {t(lang, "chart.pending")}
                   </span>
                 )}
                 <span
@@ -325,9 +337,9 @@ export default function ChartWithSignals({
                 onClick={handleCloseAll}
                 disabled={closingAll || termStats.openCount === 0}
                 className="shrink-0 rounded-md border border-loss-500/30 bg-loss-500/10 px-2.5 py-1.5 text-[10px] font-semibold text-loss-500 transition hover:bg-loss-500/20 disabled:cursor-not-allowed disabled:opacity-40"
-                title="Close all open positions"
+                title={t(lang, "chart.closeAllTitle")}
               >
-                {closingAll ? "Closing…" : "Close all"}
+                {closingAll ? t(lang, "chart.closing") : t(lang, "chart.closeAll")}
               </button>
             </div>
 
@@ -357,9 +369,11 @@ export default function ChartWithSignals({
             <div className="flex shrink-0 items-center gap-2 border-b border-border-subtle px-3 py-2.5">
               <Signal size={14} className="text-brand-400" />
               <span className="text-[12px] font-semibold text-foreground">
-                Desk
+                {t(lang, "chart.desk")}
               </span>
-              <span className="text-[10px] text-muted">Signal · Trade</span>
+              <span className="text-[10px] text-muted">
+                {t(lang, "chart.signalTrade")}
+              </span>
             </div>
             <div className="flex min-h-0 flex-1 flex-row flex-nowrap items-stretch overflow-hidden">
               <div className="flex h-full w-1/2 min-w-0 flex-col border-r border-border-subtle">
@@ -385,13 +399,13 @@ export default function ChartWithSignals({
         <div className="absolute inset-y-0 left-0 z-30 hidden w-[320px] flex-col border-r border-border-subtle bg-surface shadow-xl md:flex">
           <div className="flex items-center justify-between border-b border-border-subtle px-3 py-2">
             <span className="text-xs font-semibold text-foreground">
-              AI Analysis
+              {t(lang, "chart.aiAnalysis")}
             </span>
             <button
               type="button"
               onClick={() => setAiOpen(false)}
               className="rounded-md p-1.5 text-muted transition hover:bg-surface-sunken hover:text-foreground"
-              aria-label="Close AI panel"
+              aria-label={t(lang, "chart.closeAi")}
             >
               <X size={16} />
             </button>
@@ -416,7 +430,7 @@ export default function ChartWithSignals({
           }`}
         >
           <Wallet size={18} />
-          Desk
+          {t(lang, "chart.desk")}
         </button>
         <button
           type="button"
@@ -430,7 +444,7 @@ export default function ChartWithSignals({
           }`}
         >
           <Bot size={18} />
-          AI
+          {t(lang, "chart.ai")}
         </button>
         <button
           type="button"
@@ -443,7 +457,7 @@ export default function ChartWithSignals({
           }`}
         >
           <ChartCandlestick size={18} />
-          Positions
+          {t(lang, "chart.positions")}
         </button>
       </nav>
 
@@ -453,19 +467,21 @@ export default function ChartWithSignals({
           <button
             type="button"
             className="absolute inset-0 bg-black/40"
-            aria-label="Close panel"
+            aria-label={t(lang, "chart.closePanel")}
             onClick={closeMobile}
           />
           <div className="relative flex max-h-[78vh] flex-col overflow-hidden rounded-t-2xl border-t border-border-subtle bg-surface shadow-2xl">
             <div className="flex items-center justify-between border-b border-border-subtle px-4 py-3">
               <span className="text-sm font-semibold text-foreground">
-                {mobileSheet === "desk" ? "Signal · Trade" : "AI Analysis"}
+                {mobileSheet === "desk"
+                  ? t(lang, "chart.signalTrade")
+                  : t(lang, "chart.aiAnalysis")}
               </span>
               <button
                 type="button"
                 onClick={closeMobile}
                 className="rounded-md p-1.5 text-muted hover:bg-surface-sunken hover:text-foreground"
-                aria-label="Close"
+                aria-label={t(lang, "chart.close")}
               >
                 <X size={18} />
               </button>

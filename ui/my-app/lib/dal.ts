@@ -139,6 +139,7 @@ export async function getAdminPositions(): Promise<Position[]> {
 
 export type WalletDepositView = {
   id: number;
+  network?: "trc20" | "bep20" | "erc20";
   txId: string;
   address: string;
   accountId: number;
@@ -217,12 +218,24 @@ export type RealAccountWalletView = {
     userId: number;
     user?: { id: number; name: string; email: string } | null;
   };
+  /** Per-network deposit addresses (trc20 / bep20 / erc20). */
+  addresses?: Partial<Record<"trc20" | "bep20" | "erc20", string>>;
+  /** Per-network on-chain USDT balances. */
+  onChainUsdtByNetwork?: Partial<Record<"trc20" | "bep20" | "erc20", number>>;
+  /**
+   * Backend currently returns `onChainUsdt` as either a single TRC20 number
+   * (legacy) or a per-network map. Prefer `addresses` + map when present.
+   */
+  onChainUsdt:
+    | number
+    | null
+    | Partial<Record<"trc20" | "bep20" | "erc20", number>>;
+  /** @deprecated TRC20-only legacy field */
   address: string | null;
-  onChainUsdt: number | null;
   onChainTrx: number | null;
 };
 
-/** Real accounts enriched with their TRC20 address + on-chain balance. */
+/** Real accounts enriched with multi-network deposit addresses + balances. */
 export async function getRealAccountsWithWallet(): Promise<
   RealAccountWalletView[]
 > {

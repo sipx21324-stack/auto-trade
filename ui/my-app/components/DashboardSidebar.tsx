@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { t } from "@/lib/i18n/register";
+import { langMeta, t } from "@/lib/i18n/register";
 import { useLanguage } from "@/lib/i18n/context";
 import TradingSidebar from "@/components/TradingSidebar";
 import TodayPnlCard from "@/components/TodayPnlCard";
@@ -30,6 +30,7 @@ export default function DashboardSidebar({
   embedded = false,
 }: DashboardSidebarProps) {
   const { lang } = useLanguage();
+  const dir = langMeta[lang].dir;
   const userId = user ? `u:${user.id}` : null;
 
   return (
@@ -61,7 +62,7 @@ export default function DashboardSidebar({
           </div>
         ) : (
           <div className="space-y-2 rounded-xl border border-border-subtle bg-surface-sunken/40 p-3">
-            <p className="text-sm text-foreground/80" dir="rtl">
+            <p className="text-sm text-foreground/80" dir={dir}>
               {t(lang, "dash.notSignedIn")}
             </p>
             <div className="flex gap-2">

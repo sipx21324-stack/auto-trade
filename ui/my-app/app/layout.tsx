@@ -25,7 +25,7 @@ const geistMono = Geist_Mono({
 export const metadata: Metadata = {
   metadataBase: new URL("https://celorax.com"),
   title: {
-    default: "CELORAX",
+    default: "CELORAX 4369715",
     template: "%s · CELORAX",
   },
   description: "Build beyond limits — automated Bitcoin trading.",
@@ -64,6 +64,9 @@ export const metadata: Metadata = {
   },
   alternates: {
     canonical: "https://celorax.com",
+  },
+  other: {
+    enamad: "4369715",
   },
 };
 

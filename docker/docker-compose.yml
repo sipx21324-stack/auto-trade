@@ -44,6 +44,8 @@ services:
       - ./nginx/certs:/etc/nginx/certs:ro
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    # Proxies mail.celorax.com → Mailcow on 127.0.0.1:8080
+    # Mailcow runs as a separate stack: ./mailcow (docker compose up -d)
 
 volumes:
   postgres-data:
