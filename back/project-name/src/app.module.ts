@@ -8,6 +8,7 @@ import { RoleModule } from './role/role.module';
 import { UserModule } from './user/user.module';
 import { AuthModule } from './auth/auth.module';
 import { LBankModule } from './lbank/lbank.module';
+import { ToobitModule } from './toobit/toobit.module';
 import { AccountModule } from './account/account.module';
 import { WalletModule } from './wallet/wallet.module';
 import { PositionModule } from './position/position.module';
@@ -17,6 +18,8 @@ import { AiModule } from './ai/ai.module';
 import { SupportModule } from './support/support.module';
 import { RedisModule } from './redis/redis.module';
 import { DerafeedModule } from './v2/derafeed/derafeed.module';
+import { TelegramModule } from './telegram/telegram.module';
+import { NotificationModule } from './notification/notification.module';
 
 import { ScheduleModule } from '@nestjs/schedule';
 
@@ -37,8 +40,11 @@ import { ScheduleModule } from '@nestjs/schedule';
     }),
     RoleModule,
     UserModule,
+    TelegramModule,
+    NotificationModule,
     AuthModule,
     LBankModule,
+    ToobitModule,
     AccountModule,
     WalletModule,
     PositionModule,

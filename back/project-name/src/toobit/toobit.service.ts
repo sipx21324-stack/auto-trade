@@ -1,0 +1,564 @@
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+} from '@nestjs/common';
+import axios, { type AxiosInstance } from 'axios';
+import * as crypto from 'crypto';
+import { ToobitConfig } from './toobit.config';
+
+/** Never inherit process HTTP(S)_PROXY — sandbox proxies break exchange REST. */
+const http: AxiosInstance = axios.create({
+  timeout: 20_000,
+  proxy: false,
+  validateStatus: () => true,
+});
+
+type NetworkKey = 'bep20' | 'erc20' | 'trc20';
+
+const CHAIN_FOR_NETWORK: Record<NetworkKey, string[]> = {
+  bep20: ['BSC', 'BEP20', 'BNB'],
+  erc20: ['ETH', 'ERC20'],
+  trc20: ['TRX', 'TRC20'],
+};
+
+@Injectable()
+export class ToobitService {
+  private readonly logger = new Logger(ToobitService.name);
+
+  private ensureKeys() {
+    if (!ToobitConfig.apiKey || !ToobitConfig.secretKey) {
+      throw new BadRequestException(
+        'TOOBIT_API_KEY / TOOBIT_SECRET_KEY not configured',
+      );
+    }
+  }
+
+  /**
+   * Toobit HMAC: sign query string in insertion order (do NOT alphabet-sort).
+   * Docs: parameter order in request must match signature calculation order.
+   */
+  private signParams(
+    params: Record<string, string | number>,
+  ): { query: string; headers: Record<string, string> } {
+    this.ensureKeys();
+    const ordered: Record<string, string | number> = { ...params };
+    if (ordered.timestamp == null) {
+      ordered.timestamp = Date.now();
+    }
+    if (ordered.recvWindow == null) {
+      ordered.recvWindow = ToobitConfig.recvWindow;
+    }
+
+    const toSign = Object.entries(ordered)
+      .map(([k, v]) => `${k}=${v}`)
+      .join('&');
+    const signature = crypto
+      .createHmac('sha256', ToobitConfig.secretKey)
+      .update(toSign)
+      .digest('hex');
+
+    const query = `${toSign}&signature=${signature}`;
+    return {
+      query,
+      headers: {
+        'X-BB-APIKEY': ToobitConfig.apiKey,
+      },
+    };
+  }
+
+  private async signedGet(path: string, params: Record<string, string | number> = {}) {
+    const { query, headers } = this.signParams(params);
+    const url = `${ToobitConfig.restBaseUrl}${path}?${query}`;
+    const res = await http.get(url, { headers });
+    return { status: res.status, body: res.data };
+  }
+
+  private async signedPost(path: string, params: Record<string, string | number> = {}) {
+    const { query, headers } = this.signParams(params);
+    const url = `${ToobitConfig.restBaseUrl}${path}`;
+    const res = await http.post(url, query, {
+      headers: {
+        ...headers,
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+    });
+    return { status: res.status, body: res.data };
+  }
+
+  private assertOk(status: number, body: any, label: string) {
+    if (status >= 200 && status < 300 && body?.code == null) return;
+    // Some endpoints return { code: 0 } or bare objects without code
+    if (status >= 200 && status < 300) {
+      if (body?.code === 0 || body?.code === '0' || body?.code === 200) return;
+      if (body?.msg && body?.code != null && Number(body.code) !== 0) {
+        throw new BadRequestException(
+          `Toobit ${label}: ${body.msg} (code ${body.code})`,
+        );
+      }
+      // Success payloads without error code (account, deposit address, order)
+      if (body?.address != null || body?.balances != null || body?.orderId != null) {
+        return;
+      }
+      if (body?.code != null && Number(body.code) !== 0) {
+        throw new BadRequestException(
+          `Toobit ${label}: ${body.msg ?? JSON.stringify(body)}`,
+        );
+      }
+      return;
+    }
+    throw new BadRequestException(
+      `Toobit ${label} HTTP ${status}: ${typeof body === 'string' ? body.slice(0, 200) : JSON.stringify(body)}`,
+    );
+  }
+
+  async getSpotUsdt(): Promise<{ usable: number; total: number; raw: unknown }> {
+    const { status, body } = await this.signedGet('/api/v1/account');
+    this.assertOk(status, body, 'account');
+    const rows: any[] = Array.isArray(body?.balances) ? body.balances : [];
+    const usdt = rows.find(
+      (r) => String(r?.coin ?? r?.asset ?? '').toUpperCase() === 'USDT',
+    );
+    return {
+      usable: Number(usdt?.free ?? 0) || 0,
+      total: Number(usdt?.total ?? usdt?.free ?? 0) || 0,
+      raw: body,
+    };
+  }
+
+  async getDepositAddress(
+    coin = 'USDT',
+    network: NetworkKey = 'bep20',
+  ): Promise<{
+    address: string;
+    memo: string | null;
+    coin: string;
+    chainType: string;
+    minQuantity: string | null;
+    canDeposit: boolean;
+  }> {
+    const variants = CHAIN_FOR_NETWORK[network] ?? ['BSC'];
+    let lastErr: unknown = null;
+    for (const chainType of variants) {
+      try {
+        const { status, body } = await this.signedGet(
+          '/api/v1/account/deposit/address',
+          { coin, chainType },
+        );
+        if (status >= 200 && status < 300 && body?.address) {
+          return {
+            address: String(body.address),
+            memo: body.addressExt ? String(body.addressExt) : null,
+            coin,
+            chainType: String(body.chainType ?? chainType),
+            minQuantity:
+              body.minQuantity != null ? String(body.minQuantity) : null,
+            canDeposit: Boolean(body.canDeposit ?? true),
+          };
+        }
+        lastErr = { status, body };
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    throw new BadRequestException(
+      `Toobit deposit address failed for ${coin}/${network}: ${JSON.stringify(lastErr)}`,
+    );
+  }
+
+  /**
+   * Spot market order on BTCUSDT.
+   * BUY  → quantity = quote USDT to spend
+   * SELL → quantity = base BTC amount
+   */
+  async placeSpotMarketOrder(params: {
+    symbol?: string;
+    side: 'BUY' | 'SELL';
+    quantity: number;
+  }): Promise<{
+    orderId: string;
+    symbol: string;
+    side: string;
+    status: string;
+    origQty: string;
+    executedQty: string;
+    raw: unknown;
+  }> {
+    const symbol = (params.symbol ?? 'BTCUSDT').toUpperCase();
+    const quantity = Number(params.quantity);
+    if (!(quantity > 0)) {
+      throw new BadRequestException('quantity must be > 0');
+    }
+
+    const { status, body } = await this.signedPost('/api/v1/spot/order', {
+      symbol,
+      side: params.side,
+      type: 'MARKET',
+      quantity: String(quantity),
+    });
+
+    this.logger.log(
+      `Toobit ${params.side} MARKET ${quantity} ${symbol} → HTTP ${status} ${JSON.stringify(body)}`,
+    );
+
+    if (!(status >= 200 && status < 300) || body?.code != null && Number(body.code) !== 0) {
+      throw new BadRequestException(
+        `Toobit order failed: ${body?.msg ?? JSON.stringify(body)}`,
+      );
+    }
+    if (!body?.orderId && !body?.clientOrderId) {
+      throw new BadRequestException(
+        `Toobit order unexpected response: ${JSON.stringify(body)}`,
+      );
+    }
+
+    return {
+      orderId: String(body.orderId ?? ''),
+      symbol: String(body.symbol ?? symbol),
+      side: String(body.side ?? params.side),
+      status: String(body.status ?? ''),
+      origQty: String(body.origQty ?? quantity),
+      executedQty: String(body.executedQty ?? ''),
+      raw: body,
+    };
+  }
+
+  /** Public: USDT chain list from exchangeInfo (for diagnostics). */
+  async getUsdtChains(): Promise<Array<{ chainType: string; allowDeposit: boolean }>> {
+    const res = await http.get(`${ToobitConfig.restBaseUrl}/api/v1/exchangeInfo`);
+    const coins = res.data?.coins ?? [];
+    const usdt = coins.find(
+      (c: any) => String(c?.coinId ?? c?.coinName ?? '').toUpperCase() === 'USDT',
+    );
+    return (usdt?.chainTypes ?? []).map((c: any) => ({
+      chainType: String(c.chainType),
+      allowDeposit: Boolean(c.allowDeposit),
+    }));
+  }
+
+  // ─── Futures (USDT-M) ───────────────────────────────────────────────
+
+  private readonly defaultFuturesSymbol = 'BTC-SWAP-USDT';
+  private readonly defaultContractMultiplier = 0.001;
+
+  async getFuturesUsdt(): Promise<{
+    available: number;
+    balance: number;
+    positionMargin: number;
+    orderMargin: number;
+    unrealizedPnl: number;
+    raw: unknown;
+  }> {
+    const { status, body } = await this.signedGet('/api/v1/futures/balance');
+    this.assertOk(status, body, 'futures balance');
+    const rows: any[] = Array.isArray(body) ? body : body?.balances ?? [];
+    const usdt = rows.find(
+      (r) => String(r?.coin ?? r?.asset ?? '').toUpperCase() === 'USDT',
+    );
+    return {
+      available: Number(usdt?.availableBalance ?? usdt?.available ?? 0) || 0,
+      balance: Number(usdt?.balance ?? 0) || 0,
+      positionMargin: Number(usdt?.positionMargin ?? 0) || 0,
+      orderMargin: Number(usdt?.orderMargin ?? 0) || 0,
+      unrealizedPnl: Number(usdt?.crossUnRealizedPnl ?? 0) || 0,
+      raw: body,
+    };
+  }
+
+  async getFuturesPositions(symbol = this.defaultFuturesSymbol): Promise<
+    Array<{
+      symbol: string;
+      side: string;
+      position: number;
+      available: number;
+      leverage: number;
+      avgPrice: number;
+      markPrice: number;
+      positionValue: number;
+      unrealizedPnL: number;
+      profitRate: number;
+      margin: number;
+      liquidationPrice: number;
+      marginType: string;
+      raw: unknown;
+    }>
+  > {
+    const params: Record<string, string | number> = {};
+    if (symbol) params.symbol = symbol;
+    const { status, body } = await this.signedGet(
+      '/api/v1/futures/positions',
+      params,
+    );
+    this.assertOk(status, body, 'futures positions');
+    const rows: any[] = Array.isArray(body) ? body : body?.data ?? [];
+    return rows
+      .map((r) => ({
+        symbol: String(r.symbol ?? ''),
+        side: String(r.side ?? ''),
+        position: Number(r.position ?? 0) || 0,
+        available: Number(r.available ?? r.position ?? 0) || 0,
+        leverage: Number(r.leverage ?? 1) || 1,
+        avgPrice: Number(r.avgPrice ?? 0) || 0,
+        markPrice: Number(r.markPrice ?? r.lastPrice ?? 0) || 0,
+        positionValue: Number(r.positionValue ?? 0) || 0,
+        unrealizedPnL: Number(r.unrealizedPnL ?? 0) || 0,
+        profitRate: Number(r.profitRate ?? 0) || 0,
+        margin: Number(r.margin ?? 0) || 0,
+        liquidationPrice: Number(r.flp ?? r.liquidationPrice ?? 0) || 0,
+        marginType: String(r.marginType ?? ''),
+        raw: r,
+      }))
+      .filter((p) => Math.abs(p.position) > 0);
+  }
+
+  async getFuturesLeverage(symbol = this.defaultFuturesSymbol): Promise<{
+    symbol: string;
+    leverage: number;
+    marginType: string;
+  }> {
+    const { status, body } = await this.signedGet(
+      '/api/v1/futures/accountLeverage',
+      { symbol },
+    );
+    this.assertOk(status, body, 'futures leverage');
+    const rows: any[] = Array.isArray(body) ? body : [body];
+    const row =
+      rows.find(
+        (r) =>
+          String(r?.symbolId ?? r?.symbol ?? '').toUpperCase() ===
+          symbol.toUpperCase(),
+      ) ?? rows[0];
+    return {
+      symbol,
+      leverage: Number(row?.leverage ?? 1) || 1,
+      marginType: String(row?.marginType ?? 'CROSS'),
+    };
+  }
+
+  async setFuturesLeverage(params: {
+    symbol?: string;
+    leverage: number;
+  }): Promise<{ symbol: string; leverage: number }> {
+    const symbol = (params.symbol ?? this.defaultFuturesSymbol).toUpperCase();
+    const leverage = Math.max(1, Math.min(125, Math.floor(params.leverage)));
+    const { status, body } = await this.signedPost('/api/v1/futures/leverage', {
+      symbol,
+      leverage,
+    });
+    this.logger.log(
+      `Toobit set leverage ${symbol} ${leverage}x → HTTP ${status} ${JSON.stringify(body)}`,
+    );
+    if (
+      !(status >= 200 && status < 300) ||
+      (body?.code != null &&
+        Number(body.code) !== 0 &&
+        Number(body.code) !== 200)
+    ) {
+      throw new BadRequestException(
+        `Toobit set leverage failed: ${body?.msg ?? JSON.stringify(body)}`,
+      );
+    }
+    return {
+      symbol: String(body?.symbolId ?? symbol),
+      leverage: Number(body?.leverage ?? leverage) || leverage,
+    };
+  }
+
+  async getMarkPrice(symbol = this.defaultFuturesSymbol): Promise<number> {
+    const url = `${ToobitConfig.restBaseUrl}/quote/v1/markPrice?symbol=${encodeURIComponent(symbol)}`;
+    const res = await http.get(url);
+    const body = res.data;
+    const row = Array.isArray(body) ? body[0] : body;
+    const price = Number(
+      row?.markPrice ?? row?.price ?? row?.p ?? row?.lastPrice ?? 0,
+    );
+    if (!(price > 0)) {
+      throw new BadRequestException(
+        `Toobit mark price unavailable for ${symbol}`,
+      );
+    }
+    return price;
+  }
+
+  private async resolveUid(): Promise<number> {
+    if (ToobitConfig.uid && Number.isFinite(ToobitConfig.uid)) {
+      return ToobitConfig.uid;
+    }
+    const { status, body } = await this.signedGet('/api/v1/account');
+    this.assertOk(status, body, 'account');
+    const uid = Number(
+      body?.userId ?? body?.uid ?? body?.accountId ?? body?.id ?? 0,
+    );
+    if (!(uid > 0)) {
+      throw new BadRequestException(
+        'Toobit UID unknown — set TOOBIT_UID in backend .env for spot↔futures transfer',
+      );
+    }
+    return uid;
+  }
+
+  /** Transfer USDT between spot (MAIN) and USDT-M futures. */
+  async transferSpotFutures(params: {
+    direction: 'spot_to_futures' | 'futures_to_spot';
+    amount: number;
+  }): Promise<{ ok: true; direction: string; amount: number; raw: unknown }> {
+    const amount = Number(params.amount);
+    if (!(amount > 0)) {
+      throw new BadRequestException('amount must be > 0');
+    }
+    const uid = await this.resolveUid();
+    const fromAccountType =
+      params.direction === 'spot_to_futures' ? 'MAIN' : 'FUTURES';
+    const toAccountType =
+      params.direction === 'spot_to_futures' ? 'FUTURES' : 'MAIN';
+
+    const { status, body } = await this.signedPost(
+      '/api/v1/subAccount/transfer',
+      {
+        fromUid: uid,
+        toUid: uid,
+        fromAccountType,
+        toAccountType,
+        coin: 'USDT',
+        quantity: String(amount),
+      },
+    );
+    this.logger.log(
+      `Toobit transfer ${fromAccountType}→${toAccountType} ${amount} USDT → HTTP ${status} ${JSON.stringify(body)}`,
+    );
+    if (
+      !(status >= 200 && status < 300) ||
+      (body?.code != null &&
+        Number(body.code) !== 0 &&
+        Number(body.code) !== 200)
+    ) {
+      throw new BadRequestException(
+        `Toobit transfer failed: ${body?.msg ?? JSON.stringify(body)}`,
+      );
+    }
+    return { ok: true, direction: params.direction, amount, raw: body };
+  }
+
+  /**
+   * USDT-M futures market order.
+   * marginUsdt × leverage = notional (valueQuantity).
+   * side long → BUY_OPEN, short → SELL_OPEN.
+   */
+  async placeFuturesMarketOrder(params: {
+    side: 'long' | 'short';
+    marginUsdt: number;
+    leverage: number;
+    symbol?: string;
+  }): Promise<{
+    orderId: string;
+    symbol: string;
+    side: string;
+    leverage: number;
+    marginUsdt: number;
+    notionalUsdt: number;
+    quantity: number;
+    markPrice: number;
+    status: string;
+    raw: unknown;
+  }> {
+    const symbol = (params.symbol ?? this.defaultFuturesSymbol).toUpperCase();
+    const marginUsdt = Number(params.marginUsdt);
+    const leverage = Math.max(1, Math.min(125, Math.floor(params.leverage)));
+    if (!(marginUsdt > 0)) {
+      throw new BadRequestException('marginUsdt must be > 0');
+    }
+
+    await this.setFuturesLeverage({ symbol, leverage });
+
+    const markPrice = await this.getMarkPrice(symbol);
+    const notionalUsdt = marginUsdt * leverage;
+    const btcQty = notionalUsdt / markPrice;
+    const contracts = Math.max(
+      1,
+      Math.round(btcQty / this.defaultContractMultiplier),
+    );
+    const orderSide = params.side === 'short' ? 'SELL_OPEN' : 'BUY_OPEN';
+    const clientOrderId = `at_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+    const { status, body } = await this.signedPost('/api/v1/futures/order', {
+      symbol,
+      side: orderSide,
+      type: 'LIMIT',
+      priceType: 'MARKET',
+      quantity: contracts,
+      valueQuantity: String(Number(notionalUsdt.toFixed(2))),
+      newClientOrderId: clientOrderId,
+    });
+
+    this.logger.log(
+      `Toobit futures ${orderSide} ${contracts} cts (~$${notionalUsdt.toFixed(2)} @ ${leverage}x) ${symbol} → HTTP ${status} ${JSON.stringify(body)}`,
+    );
+
+    if (
+      !(status >= 200 && status < 300) ||
+      (body?.code != null &&
+        Number(body.code) !== 0 &&
+        Number(body.code) !== 200)
+    ) {
+      throw new BadRequestException(
+        `Toobit futures order failed: ${body?.msg ?? JSON.stringify(body)}`,
+      );
+    }
+    if (!body?.orderId && !body?.clientOrderId) {
+      throw new BadRequestException(
+        `Toobit futures order unexpected response: ${JSON.stringify(body)}`,
+      );
+    }
+
+    return {
+      orderId: String(body.orderId ?? ''),
+      symbol: String(body.symbol ?? symbol),
+      side: String(body.side ?? orderSide),
+      leverage,
+      marginUsdt,
+      notionalUsdt,
+      quantity: Number(body.origQty ?? contracts) || contracts,
+      markPrice,
+      status: String(body.status ?? ''),
+      raw: body,
+    };
+  }
+
+  /** Market-close an open futures position (LONG or SHORT). */
+  async flashClosePosition(params: {
+    symbol?: string;
+    side: 'LONG' | 'SHORT' | 'long' | 'short';
+  }): Promise<{ orderId: string; symbol: string; side: string; raw: unknown }> {
+    const symbol = (params.symbol ?? this.defaultFuturesSymbol).toUpperCase();
+    const side = String(params.side).toUpperCase() === 'SHORT' ? 'SHORT' : 'LONG';
+    const clientOrderId = `at_close_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+
+    const { status, body } = await this.signedPost('/api/v1/futures/flashClose', {
+      symbol,
+      side,
+      clientOrderId,
+    });
+
+    this.logger.log(
+      `Toobit flashClose ${side} ${symbol} → HTTP ${status} ${JSON.stringify(body)}`,
+    );
+
+    if (
+      !(status >= 200 && status < 300) ||
+      (body?.code != null &&
+        Number(body.code) !== 0 &&
+        Number(body.code) !== 200)
+    ) {
+      throw new BadRequestException(
+        `Toobit flash close failed: ${body?.msg ?? JSON.stringify(body)}`,
+      );
+    }
+
+    return {
+      orderId: String(body?.orderId ?? ''),
+      symbol,
+      side,
+      raw: body,
+    };
+  }
+}

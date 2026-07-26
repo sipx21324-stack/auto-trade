@@ -40,7 +40,7 @@ export default async function WithdrawPage() {
               حساب واقعی ندارید. ابتدا یک حساب واقعی بسازید و واریز کنید.
             </p>
             <Link
-              href="/"
+              href="/dashboard"
               className="mt-4 inline-flex rounded-full bg-foreground px-4 py-2 text-xs font-semibold text-background"
             >
               ساخت / مدیریت حساب

@@ -36,5 +36,5 @@ export async function userLogin(
 
   const data = (await res.json()) as { access_token: string };
   await createUserSession(data.access_token);
-  redirect("/");
+  redirect("/dashboard");
 }

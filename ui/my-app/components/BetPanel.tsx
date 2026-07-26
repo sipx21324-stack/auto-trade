@@ -12,6 +12,8 @@ import {
 import { fetchActiveSignals, type AutotradeSignal } from "@/lib/signals";
 import { Button } from "@/components/ui";
 import type { Account, Bet } from "@/lib/types";
+import { useLanguage } from "@/lib/i18n/context";
+import { langMeta, t } from "@/lib/i18n/register";
 
 const RISK_PRESETS = [0.5, 1, 1.5, 2, 3];
 const TF = "30" as const;
@@ -23,10 +25,15 @@ const TF = "30" as const;
 export default function BetPanel({
   account,
   externalUserId,
+  compact = false,
 }: {
   account?: Account | null;
   externalUserId?: string | null;
+  /** Denser ticket for mobile / embedded rails */
+  compact?: boolean;
 }) {
+  const { lang } = useLanguage();
+  const dir = langMeta[lang].dir;
   const [bets, setBets] = useState<Bet[]>([]);
   const [riskPercent, setRiskPercent] = useState(1);
   const [error, setError] = useState<string | null>(null);
@@ -122,17 +129,15 @@ export default function BetPanel({
 
   const handleStartAuto = async () => {
     if (!account) {
-      setError("ابتدا وارد شوید و حساب بسازید.");
+      setError(t(lang, "trade.errLogin"));
       return;
     }
     if (account.type === "real") {
-      setError(
-        "ترید خودکار حساب واقعی به‌زودی فعال می‌شود. فعلاً از حساب دمو استفاده کنید.",
-      );
+      setError(t(lang, "trade.errRealSoon"));
       return;
     }
     if (!(riskPercent > 0) || riskPercent > 10) {
-      setError("ریسک باید بین ۰.۱٪ تا ۱۰٪ باشد.");
+      setError(t(lang, "trade.errRiskRange"));
       return;
     }
 
@@ -145,11 +150,14 @@ export default function BetPanel({
       if (isOn) {
         await stopAutoSubscription(tf);
         setAutoOn((prev) => ({ ...prev, [tf]: false }));
-        setSuccess(`Auto روی ${tf}m متوقف شد.`);
+        setSuccess(t(lang, "trade.successStopped", { tf }));
       } else {
         if ((balance ?? 0) < MIN_AUTO_BALANCE) {
           setError(
-            `برای Start Auto حداقل $${MIN_AUTO_BALANCE} موجودی لازم است. موجودی فعلی: $${Number(balance ?? 0).toFixed(2)}`,
+            t(lang, "trade.errMinBalance", {
+              min: MIN_AUTO_BALANCE,
+              balance: Number(balance ?? 0).toFixed(2),
+            }),
           );
           return;
         }
@@ -160,14 +168,14 @@ export default function BetPanel({
         });
         setAutoOn({ [tf]: true });
         setSuccess(
-          `Auto فعال شد — منتظر سیگنال بعدی ${tf}m بمانید. ترید بلافاصله باز نمی‌شود (ریسک ${riskPercent}% به‌ازای هر ترید).`,
+          t(lang, "trade.successStarted", { tf, risk: riskPercent }),
         );
       }
       loadBets();
     } catch (err: unknown) {
       const msg =
         (err as { response?: { data?: { message?: string | string[] } } })
-          ?.response?.data?.message ?? "خطا در به‌روزرسانی Auto.";
+          ?.response?.data?.message ?? t(lang, "trade.errUpdate");
       setError(Array.isArray(msg) ? msg.join(" ") : msg);
     } finally {
       setAutoLoading(false);
@@ -178,68 +186,69 @@ export default function BetPanel({
   const activeDir = activeSignal?.signalType;
 
   return (
-    <div className="flex flex-col gap-3">
-      <div className="flex items-center justify-between">
-        <h3 className="text-sm font-semibold text-foreground">Auto Trade</h3>
+    <div className={`flex flex-col ${compact ? "gap-2" : "gap-3"}`}>
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <h3 className="text-[12px] font-semibold text-foreground">
+            {t(lang, "trade.autoTrade")}
+          </h3>
+          <span className="text-[10px] text-muted">BTC · 30m</span>
+        </div>
         {activeDir && (
           <span
-            className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+            className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold ${
               activeDir === "BUY"
                 ? "bg-profit-500/15 text-profit-500"
                 : "bg-loss-500/15 text-loss-500"
             }`}
           >
-            Live {activeDir}
+            {activeDir}
           </span>
         )}
       </div>
 
-      {account && (
+      {/* Balance only when not compact — account strip already shows it */}
+      {!compact && account && (
         <div className="flex items-center justify-between rounded-lg bg-surface-sunken/70 px-3 py-2 text-[11px]">
-          <span className="text-muted">Available</span>
+          <span className="text-muted">{t(lang, "trade.available")}</span>
           <span className="font-semibold tabular-nums text-foreground">
             ${Number(balance).toLocaleString()}
             {frozen > 0 && (
-              <span className="ml-1.5 font-medium text-amber-500">
-                · frozen ${frozen.toLocaleString()}
+              <span className="ms-1.5 font-medium text-amber-500">
+                · {t(lang, "trade.frozen", { amount: frozen.toLocaleString() })}
               </span>
             )}
           </span>
         </div>
       )}
 
-      <div className="flex items-center justify-between rounded-lg bg-surface-sunken/70 px-3 py-2 text-[11px]">
-        <span className="text-muted">Market</span>
-        <span className="font-semibold text-foreground">
-          BTCUSDT · <span className="text-brand-400">30m</span>
-        </span>
-      </div>
+      {compact && frozen > 0 && (
+        <p className="text-[10px] text-amber-500">
+          {t(lang, "trade.frozen", { amount: frozen.toLocaleString() })}
+        </p>
+      )}
 
-      <div className="space-y-1.5">
+      <div className="space-y-1">
         <div className="flex items-center justify-between">
-          <span className="text-[10px] font-medium uppercase tracking-wider text-muted">
-            Risk / trade
+          <span className="text-[10px] text-muted">
+            {t(lang, "trade.riskPerTrade")}
           </span>
-          <span className="text-xs font-bold tabular-nums text-brand-500">
+          <span className="text-[11px] font-bold tabular-nums text-brand-500">
             {riskPercent}%
+            {sizingPreview ? (
+              <span className="ms-1 font-medium text-muted">
+                · ${sizingPreview.riskUsd.toFixed(0)}
+              </span>
+            ) : null}
           </span>
         </div>
-        <input
-          type="range"
-          min={0.25}
-          max={5}
-          step={0.25}
-          value={riskPercent}
-          onChange={(e) => setRiskPercent(Number(e.target.value))}
-          className="leverage-slider w-full accent-brand-500"
-        />
         <div className="flex gap-1">
           {RISK_PRESETS.map((p) => (
             <button
               key={p}
               type="button"
               onClick={() => setRiskPercent(p)}
-              className={`flex-1 rounded py-1 text-[9px] font-semibold tabular-nums transition ${
+              className={`flex-1 rounded-md py-1.5 text-[10px] font-semibold tabular-nums transition ${
                 riskPercent === p
                   ? "bg-brand-500 text-[#09090b]"
                   : "bg-surface-sunken text-muted hover:text-foreground"
@@ -249,34 +258,42 @@ export default function BetPanel({
             </button>
           ))}
         </div>
+        {!compact && (
+          <input
+            type="range"
+            min={0.25}
+            max={5}
+            step={0.25}
+            value={riskPercent}
+            onChange={(e) => setRiskPercent(Number(e.target.value))}
+            className="leverage-slider w-full accent-brand-500"
+          />
+        )}
       </div>
 
-      {sizingPreview && (
+      {!compact && sizingPreview && (
         <div className="space-y-1 rounded-lg bg-surface-sunken/60 px-3 py-2 text-[10px] text-muted">
-          <div className="flex justify-between">
-            <span>Risk budget</span>
-            <span className="font-semibold tabular-nums text-foreground">
-              ${sizingPreview.riskUsd.toFixed(2)}
-            </span>
-          </div>
           {sizingPreview.notional != null && sizingPreview.rDistPct != null ? (
             <>
               <div className="flex justify-between">
-                <span>SL distance</span>
+                <span>{t(lang, "trade.slDistance")}</span>
                 <span className="font-semibold tabular-nums text-foreground">
                   {sizingPreview.rDistPct.toFixed(2)}% (= 1R)
                 </span>
               </div>
               <div className="flex justify-between">
-                <span>Est. notional</span>
+                <span>{t(lang, "trade.estNotional")}</span>
                 <span className="font-semibold tabular-nums text-foreground">
-                  ${sizingPreview.notional.toLocaleString(undefined, { maximumFractionDigits: 0 })}
+                  $
+                  {sizingPreview.notional.toLocaleString(undefined, {
+                    maximumFractionDigits: 0,
+                  })}
                 </span>
               </div>
             </>
           ) : (
-            <p className="text-muted/80" dir="rtl">
-              با سیگنال فعال، حجم از فاصله SL محاسبه می‌شود.
+            <p className="text-muted/80" dir={dir}>
+              {t(lang, "trade.sizingHint")}
             </p>
           )}
         </div>
@@ -285,7 +302,7 @@ export default function BetPanel({
       <Button
         onClick={handleStartAuto}
         variant={autoOn[tf] ? "danger" : "primary"}
-        size="md"
+        size={compact ? "sm" : "md"}
         loading={autoLoading}
         disabled={
           !account ||
@@ -294,45 +311,45 @@ export default function BetPanel({
         }
         className="w-full"
       >
-        {autoOn[tf] ? "Stop Auto" : "Start Auto"}
+        {autoOn[tf] ? t(lang, "trade.stopAuto") : t(lang, "trade.startAuto")}
       </Button>
       {account?.type === "real" && !autoOn[tf] && (
-        <p className="text-[10px] text-muted" dir="rtl">
-          حساب واقعی: ترید خودکار به‌زودی.
+        <p className="text-[10px] text-muted" dir={dir}>
+          {t(lang, "trade.realSoon")}
         </p>
       )}
       {account?.type === "demo" &&
         !autoOn[tf] &&
         Number(account.balance) < 100 && (
-          <p className="text-[10px] text-amber-500" dir="rtl">
-            حداقل $100 موجودی برای Start Auto لازم است.
+          <p className="text-[10px] text-amber-500" dir={dir}>
+            {t(lang, "trade.minBalanceHint")}
           </p>
         )}
 
       {error && (
-        <p className="text-[11px] text-loss-500" dir="rtl">
+        <p className="text-[11px] text-loss-500" dir={dir}>
           {error}
         </p>
       )}
       {success && (
-        <p className="text-[11px] text-profit-500" dir="rtl">
+        <p className="text-[11px] text-profit-500" dir={dir}>
           {success}
         </p>
       )}
 
       {pendingBets.length > 0 && (
-        <div className="rounded-lg border border-amber-500/20 bg-amber-500/5 px-2.5 py-2">
-          <p className="mb-1 text-[10px] font-medium text-amber-400">
-            Pending ({pendingBets.length})
-          </p>
-          <div className="max-h-16 space-y-1 overflow-y-auto scroll-thin">
-            {pendingBets.slice(0, 4).map((bet) => (
+        <div className="rounded-lg border border-amber-500/20 bg-amber-500/5 px-2 py-1.5">
+          <div className="max-h-14 space-y-1 overflow-y-auto scroll-thin">
+            {pendingBets.slice(0, 3).map((bet) => (
               <div
                 key={bet.id}
                 className="flex items-center justify-between text-[10px]"
               >
                 <span className="tabular-nums text-muted">
-                  risk ${Number(bet.amount)} · {bet.resolution}m
+                  {t(lang, "trade.riskLine", {
+                    amount: Number(bet.amount),
+                    tf: bet.resolution,
+                  })}
                 </span>
                 <button
                   type="button"
@@ -341,12 +358,12 @@ export default function BetPanel({
                       await cancelBet(bet.id);
                       loadBets();
                     } catch {
-                      setError("لغو نشد.");
+                      setError(t(lang, "trade.errCancel"));
                     }
                   }}
                   className="font-semibold text-loss-500 hover:underline"
                 >
-                  Cancel
+                  {t(lang, "trade.cancel")}
                 </button>
               </div>
             ))}

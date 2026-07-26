@@ -18,10 +18,12 @@ import { Repository } from 'typeorm';
 import { Bet } from './bet.entity';
 import { LBankService } from '../lbank/lbank.service';
 import { AccountService } from '../account/account.service';
+import { NotificationService } from '../notification/notification.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { OptionalJwtGuard } from '../auth/guards/optional-jwt.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
+import { isAdminSlug } from '../auth/role-slugs';
 
 /**
  * Builds the internal bet userId from the authenticated user.
@@ -42,7 +44,22 @@ export class BetController {
     private readonly betRepository: Repository<Bet>,
     private readonly lbankService: LBankService,
     private readonly accountService: AccountService,
+    private readonly notifications: NotificationService,
   ) {}
+
+  private notifyClosed(bet: Bet) {
+    void this.notifications.onBetClosed({
+      betId: bet.id,
+      userId: bet.userId,
+      resolution: bet.resolution ?? '30',
+      signalType: bet.betDirection ?? 'BUY',
+      entryPrice: Number(bet.entryPrice),
+      exitPrice: Number(bet.resultPrice ?? 0),
+      status: bet.status,
+      realizedPnlUsd: bet.realizedPnlUsd,
+      pnlPercentage: bet.pnlPercentage,
+    });
+  }
 
   @Post()
   @UseGuards(JwtAuthGuard)
@@ -120,7 +137,7 @@ export class BetController {
   @Get()
   @UseGuards(OptionalJwtGuard)
   async findAll(@Request() req: any, @Query('userId') userId?: string): Promise<Bet[]> {
-    const isAdmin = req.user?.role?.slug === 'admin';
+    const isAdmin = isAdminSlug(req.user?.role?.slug);
     if (!isAdmin) {
       const scopedId = userId ?? (req.user ? `u:${req.user.id}` : undefined);
       if (!scopedId) {
@@ -138,8 +155,92 @@ export class BetController {
     return this.betRepository.find({
       where,
       order: { createdAt: 'DESC' },
-      take: 100,
+      take: 500,
     });
+  }
+
+  @Get('admin/pnl-summary')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('super_admin', 'admin')
+  async pnlSummary() {
+    const bets = await this.betRepository.find({
+      order: { createdAt: 'DESC' },
+      take: 5000,
+    });
+
+    type Agg = {
+      userId: string;
+      totalBets: number;
+      won: number;
+      lost: number;
+      cancelled: number;
+      open: number;
+      pending: number;
+      realizedPnlUsd: number;
+      openNotional: number;
+      totalWagered: number;
+    };
+    const byUser = new Map<string, Agg>();
+
+    const ensure = (uid: string): Agg => {
+      let row = byUser.get(uid);
+      if (!row) {
+        row = {
+          userId: uid,
+          totalBets: 0,
+          won: 0,
+          lost: 0,
+          cancelled: 0,
+          open: 0,
+          pending: 0,
+          realizedPnlUsd: 0,
+          openNotional: 0,
+          totalWagered: 0,
+        };
+        byUser.set(uid, row);
+      }
+      return row;
+    };
+
+    let totalRealized = 0;
+    for (const bet of bets) {
+      const row = ensure(bet.userId);
+      row.totalBets += 1;
+      row.totalWagered += Number(bet.amount) || 0;
+      const st = bet.status;
+      if (st === 'WON') row.won += 1;
+      else if (st === 'LOST') row.lost += 1;
+      else if (st === 'CANCELLED') row.cancelled += 1;
+      else if (st === 'OPEN') {
+        row.open += 1;
+        row.openNotional += Number(bet.frozenAmount ?? bet.amount) || 0;
+      } else if (st === 'PENDING') row.pending += 1;
+
+      let pnl = bet.realizedPnlUsd != null ? Number(bet.realizedPnlUsd) : null;
+      if (
+        pnl == null &&
+        (st === 'WON' || st === 'LOST') &&
+        bet.pnlPercentage != null
+      ) {
+        pnl =
+          Number(bet.frozenAmount ?? bet.amount) *
+          (Number(bet.pnlPercentage) / 100);
+      }
+      if (pnl != null && Number.isFinite(pnl)) {
+        row.realizedPnlUsd += pnl;
+        totalRealized += pnl;
+      }
+    }
+
+    const users = [...byUser.values()].sort(
+      (a, b) => Math.abs(b.realizedPnlUsd) - Math.abs(a.realizedPnlUsd),
+    );
+
+    return {
+      totalBets: bets.length,
+      totalRealizedPnlUsd: Number(totalRealized.toFixed(6)),
+      users,
+    };
   }
 
   @Get('active')
@@ -179,7 +280,7 @@ export class BetController {
     const bet = await this.betRepository.findOne({ where: { id } });
     if (!bet) throw new HttpException('Bet not found', HttpStatus.NOT_FOUND);
     const userId = userIdFor(req.user);
-    if (bet.userId !== userId && req.user?.role?.slug !== 'admin') {
+    if (bet.userId !== userId && !isAdminSlug(req.user?.role?.slug)) {
       throw new ForbiddenException('Insufficient permissions');
     }
     return bet;
@@ -195,16 +296,23 @@ export class BetController {
     }
 
     const userId = userIdFor(req.user);
-    if (bet.userId !== userId && req.user?.role?.slug !== 'admin') {
+    if (bet.userId !== userId && !isAdminSlug(req.user?.role?.slug)) {
       throw new ForbiddenException('You can only cancel your own bets');
     }
 
     // Unfreeze the balance before cancelling
     if (bet.accountId != null && bet.frozenAmount != null) {
-      await this.accountService.unfreezeBalance(bet.accountId, Number(bet.frozenAmount));
+      await this.accountService.unfreezeBalance(
+        bet.accountId,
+        Number(bet.frozenAmount),
+        { refTable: 'bet', refId: bet.id, meta: { exitReason: 'cancelled' } },
+      );
     }
 
     bet.status = 'CANCELLED';
+    bet.exitReason = 'cancelled';
+    bet.closedAt = new Date();
+    bet.realizedPnlUsd = 0;
     bet.message = `Cancelled by user. Refunded: $${Number(bet.frozenAmount).toLocaleString()}`;
     return this.betRepository.save(bet);
   }
@@ -223,7 +331,7 @@ export class BetController {
     }
 
     const callerId = userIdFor(req.user, body.targetUserId);
-    const isAdmin = req.user?.role?.slug === 'admin';
+    const isAdmin = isAdminSlug(req.user?.role?.slug);
 
     if (!isAdmin && bet.userId !== callerId) {
       throw new ForbiddenException('You can only close your own positions');
@@ -245,7 +353,7 @@ export class BetController {
       throw new HttpException('targetUserId is required', HttpStatus.BAD_REQUEST);
     }
 
-    const isAdmin = req.user?.role?.slug === 'admin';
+    const isAdmin = isAdminSlug(req.user?.role?.slug);
     const callerId = userIdFor(req.user, body.targetUserId);
     if (!isAdmin && body.targetUserId !== callerId) {
       throw new ForbiddenException('You can only close your own positions');
@@ -260,9 +368,16 @@ export class BetController {
     for (const bet of pendingBets) {
       // Unfreeze balance
       if (bet.accountId != null && bet.frozenAmount != null) {
-        await this.accountService.unfreezeBalance(bet.accountId, Number(bet.frozenAmount));
+        await this.accountService.unfreezeBalance(
+          bet.accountId,
+          Number(bet.frozenAmount),
+          { refTable: 'bet', refId: bet.id, meta: { exitReason: 'close_all' } },
+        );
       }
       bet.status = 'CANCELLED';
+      bet.exitReason = 'close_all';
+      bet.closedAt = new Date();
+      bet.realizedPnlUsd = 0;
       bet.message = `Cancelled (close-all). Refunded: $${Number(bet.frozenAmount).toLocaleString()}`;
     }
     const cancelled = await this.betRepository.save(pendingBets);
@@ -282,21 +397,41 @@ export class BetController {
       bet.status = pnlPct >= 0 ? 'WON' : 'LOST';
       bet.resultPrice = currentPrice;
       bet.pnlPercentage = parseFloat(pnlPct.toFixed(2));
+      bet.exitReason = 'manual_close';
+      bet.closedAt = new Date();
       bet.message = `CLOSED (close-all) | ${bet.betDirection} ${leverage}x | Entry: $${entryPrice} → Close: $${currentPrice} (${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(2)}%)`;
 
       // Resolve payout
       if (bet.accountId != null && bet.frozenAmount != null) {
-        await this.accountService.resolvePayout(bet.accountId, Number(bet.frozenAmount), pnlPct);
+        const { realizedPnlUsd } = await this.accountService.resolvePayout(
+          bet.accountId,
+          Number(bet.frozenAmount),
+          pnlPct,
+          {
+            refTable: 'bet',
+            refId: bet.id,
+            meta: { exitReason: 'manual_close' },
+          },
+        );
+        bet.realizedPnlUsd = Number(realizedPnlUsd.toFixed(6));
+      } else {
+        bet.realizedPnlUsd = Number(
+          (
+            Number(bet.frozenAmount ?? bet.amount) *
+            (pnlPct / 100)
+          ).toFixed(6),
+        );
       }
     }
     const closed = await this.betRepository.save(openBets);
+    for (const bet of closed) this.notifyClosed(bet);
 
     return { closed, cancelled };
   }
 
   @Post('close-all-everyone')
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles('admin')
+  @Roles('super_admin', 'admin')
   async closeAllEveryone(@Request() req: any): Promise<{ closed: Bet[]; cancelled: Bet[] }> {
     const ticker = await this.lbankService.getTicker('btc_usdt');
     const currentPrice = parseFloat(ticker.price);
@@ -306,9 +441,16 @@ export class BetController {
     });
     for (const bet of pendingBets) {
       if (bet.accountId != null && bet.frozenAmount != null) {
-        await this.accountService.unfreezeBalance(bet.accountId, Number(bet.frozenAmount));
+        await this.accountService.unfreezeBalance(
+          bet.accountId,
+          Number(bet.frozenAmount),
+          { refTable: 'bet', refId: bet.id, meta: { exitReason: 'close_all' } },
+        );
       }
       bet.status = 'CANCELLED';
+      bet.exitReason = 'close_all';
+      bet.closedAt = new Date();
+      bet.realizedPnlUsd = 0;
       bet.message = `Cancelled (admin close-all). Refunded: $${Number(bet.frozenAmount ?? bet.amount).toLocaleString()}`;
     }
     const cancelled = await this.betRepository.save(pendingBets);
@@ -328,13 +470,33 @@ export class BetController {
       bet.status = pnlPct >= 0 ? 'WON' : 'LOST';
       bet.resultPrice = currentPrice;
       bet.pnlPercentage = parseFloat(pnlPct.toFixed(2));
+      bet.exitReason = 'close_all';
+      bet.closedAt = new Date();
       bet.message = `CLOSED (admin close-all) | ${bet.betDirection} ${leverage}x | Entry: $${entryPrice} → Close: $${currentPrice} (${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(2)}%)`;
 
       if (bet.accountId != null && bet.frozenAmount != null) {
-        await this.accountService.resolvePayout(bet.accountId, Number(bet.frozenAmount), pnlPct);
+        const { realizedPnlUsd } = await this.accountService.resolvePayout(
+          bet.accountId,
+          Number(bet.frozenAmount),
+          pnlPct,
+          {
+            refTable: 'bet',
+            refId: bet.id,
+            meta: { exitReason: 'close_all' },
+          },
+        );
+        bet.realizedPnlUsd = Number(realizedPnlUsd.toFixed(6));
+      } else {
+        bet.realizedPnlUsd = Number(
+          (
+            Number(bet.frozenAmount ?? bet.amount) *
+            (pnlPct / 100)
+          ).toFixed(6),
+        );
       }
     }
     const closed = await this.betRepository.save(openBets);
+    for (const bet of closed) this.notifyClosed(bet);
 
     return { closed, cancelled };
   }
@@ -364,13 +526,31 @@ export class BetController {
     bet.status = pnlPct >= 0 ? 'WON' : 'LOST';
     bet.resultPrice = currentPrice;
     bet.pnlPercentage = parseFloat(pnlPct.toFixed(2));
+    bet.exitReason = 'manual_close';
+    bet.closedAt = new Date();
     bet.message = `CLOSED | ${bet.betDirection} ${leverage}x | Entry: $${entryPrice} → Close: $${currentPrice} (${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(2)}%)${orderResult ? ` | LBank orderId: ${orderResult.orderId}` : ' | Simulated'}`;
 
     // Resolve payout to account
     if (bet.accountId != null && bet.frozenAmount != null) {
-      await this.accountService.resolvePayout(bet.accountId, Number(bet.frozenAmount), pnlPct);
+      const { realizedPnlUsd } = await this.accountService.resolvePayout(
+        bet.accountId,
+        Number(bet.frozenAmount),
+        pnlPct,
+        {
+          refTable: 'bet',
+          refId: bet.id,
+          meta: { exitReason: 'manual_close' },
+        },
+      );
+      bet.realizedPnlUsd = Number(realizedPnlUsd.toFixed(6));
+    } else {
+      bet.realizedPnlUsd = Number(
+        (Number(bet.frozenAmount ?? bet.amount) * (pnlPct / 100)).toFixed(6),
+      );
     }
 
-    return this.betRepository.save(bet);
+    const saved = await this.betRepository.save(bet);
+    this.notifyClosed(saved);
+    return saved;
   }
 }

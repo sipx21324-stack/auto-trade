@@ -39,8 +39,9 @@ export async function adminLogin(
     user?: { role?: { slug?: string } };
   };
 
-  if (data.user?.role?.slug !== "admin") {
-    return { error: "Access denied: admin accounts only" };
+  const slug = data.user?.role?.slug;
+  if (slug !== "super_admin" && slug !== "admin" && slug !== "support") {
+    return { error: "Access denied: staff accounts only" };
   }
 
   await createAdminSession(data.access_token);

@@ -127,7 +127,6 @@ export default function TradingTerminal({
     () => (profile ? `u:${profile.id}` : getAnonymousUserId()),
     [profile],
   );
-  const isAdmin = profile?.role?.slug === "admin";
 
   const loadOpen = useCallback(async () => {
     try {
@@ -368,7 +367,7 @@ export default function TradingTerminal({
             bets={openBets}
             markPrice={markPrice}
             myUserId={myUserId}
-            isAdmin={!!isAdmin}
+            isAdmin={false}
             actionLoading={actionLoading}
             onClose={handleClose}
           />
@@ -376,7 +375,7 @@ export default function TradingTerminal({
           <PendingTable
             bets={pendingBets}
             myUserId={myUserId}
-            isAdmin={!!isAdmin}
+            isAdmin={false}
             actionLoading={actionLoading}
             onCancel={handleCancel}
           />

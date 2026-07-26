@@ -1,8 +1,9 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Oxanium, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import RouteLoader from "@/components/RouteLoader";
 import Providers from "@/components/Providers";
+import PwaRegister from "@/components/PwaRegister";
 
 /** Wide tech sans — pairs with the CELORAX wordmark tracking. */
 const oxanium = Oxanium({
@@ -22,14 +23,27 @@ const geistMono = Geist_Mono({
   subsets: ["latin"],
 });
 
+export const viewport: Viewport = {
+  themeColor: "#09090b",
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover",
+};
+
 export const metadata: Metadata = {
   metadataBase: new URL("https://celorax.com"),
   title: {
-    default: "CELORAX 4369715",
+    default: "CELORAX 38892567",
     template: "%s · CELORAX",
   },
   description: "Build beyond limits — automated Bitcoin trading.",
   applicationName: "CELORAX",
+  manifest: "/manifest.webmanifest",
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: "black-translucent",
+    title: "CELORAX",
+  },
   authors: [{ name: "CELORAX", url: "https://celorax.com" }],
   keywords: ["CELORAX", "Bitcoin", "autotrade", "BTC", "trading"],
   icons: {
@@ -66,7 +80,7 @@ export const metadata: Metadata = {
     canonical: "https://celorax.com",
   },
   other: {
-    enamad: "4369715",
+    enamad: "38892567",
   },
 };
 
@@ -83,6 +97,7 @@ export default function RootLayout({
       <body className="flex h-full flex-col">
         <Providers>
           <RouteLoader />
+          <PwaRegister />
           {children}
         </Providers>
       </body>

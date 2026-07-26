@@ -1,7 +1,7 @@
 "use server";
 
 import { createResetToken } from "@/lib/verify-token";
-import { sendPasswordResetEmail } from "@/lib/send-email";
+import { enqueuePasswordResetEmail } from "@/lib/email-queue";
 
 export type ForgotState = { error?: string; success?: string } | undefined;
 
@@ -18,9 +18,9 @@ export async function requestPasswordReset(
 
   try {
     const token = createResetToken(email);
-    await sendPasswordResetEmail(email, token);
+    await enqueuePasswordResetEmail(email, token);
   } catch (err) {
-    console.error("[forgot-password] email send failed:", err);
+    console.error("[forgot-password] queue failed:", err);
     return { error: "Could not send the reset email. Please try again." };
   }
 

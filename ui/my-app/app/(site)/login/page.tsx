@@ -7,6 +7,8 @@ import { Eye, EyeOff } from "lucide-react";
 import Link from "next/link";
 import { t, langMeta, translateError } from "@/lib/i18n/register";
 import { useLanguage } from "@/lib/i18n/context";
+import { GoogleLoginButton, TelegramLoginButton } from "@/components/OAuthButtons";
+import { passwordLoginAction, completeTotpAction } from "@/lib/auth-oauth-actions";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -16,6 +18,8 @@ export default function LoginPage() {
   const [pending, startTransition] = useTransition();
   const [emailValue, setEmailValue] = useState("");
   const [pwVisible, setPwVisible] = useState(false);
+  const [totpPending, setTotpPending] = useState<string | null>(null);
+  const [totpCode, setTotpCode] = useState("");
 
   const dir = langMeta[lang].dir;
 
@@ -30,9 +34,30 @@ export default function LoginPage() {
     setState(undefined);
     if (emailError) return;
     const fd = new FormData(e.currentTarget);
+    const email = String(fd.get("email") ?? "");
+    const password = String(fd.get("password") ?? "");
     startTransition(async () => {
-      const res = await userLogin(undefined, fd);
-      if (res?.error) setState(res);
+      if (totpPending) {
+        const res = await completeTotpAction(totpPending, totpCode);
+        if (res.ok) {
+          window.location.href = "/dashboard";
+          return;
+        }
+        if ("error" in res) setState({ error: res.error });
+        return;
+      }
+      const res = await passwordLoginAction(email, password);
+      if (res.ok) {
+        window.location.href = "/dashboard";
+        return;
+      }
+      if ("requiresTotp" in res && res.requiresTotp) {
+        setTotpPending(res.pendingToken);
+        return;
+      }
+      if ("error" in res) setState({ error: res.error });
+      // fallback to legacy action if needed
+      void userLogin;
     });
   }
 
@@ -43,6 +68,15 @@ export default function LoginPage() {
       footer={{ text: t(lang, "login.footer"), linkHref: "/register", linkLabel: t(lang, "login.footerLink") }}
       dir={dir}
     >
+      <div className="mb-4 flex flex-col gap-2" dir={dir}>
+        <GoogleLoginButton returnTo="/dashboard" />
+        <TelegramLoginButton returnTo="/dashboard" />
+        <div className="flex items-center gap-3 py-1 text-[11px] text-muted">
+          <span className="h-px flex-1 bg-border-subtle" />
+          or email
+          <span className="h-px flex-1 bg-border-subtle" />
+        </div>
+      </div>
       <form onSubmit={handleSubmit} className="flex flex-col gap-4" dir={dir}>
         {/* Email with live validation */}
         <div className="flex flex-col gap-1.5">
@@ -97,10 +131,32 @@ export default function LoginPage() {
           </div>
         </div>
 
+        {totpPending && (
+          <div className="flex flex-col gap-1.5">
+            <span className="text-sm font-medium text-foreground">
+              Authenticator code
+            </span>
+            <input
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              maxLength={6}
+              value={totpCode}
+              onChange={(e) => setTotpCode(e.target.value)}
+              placeholder="000000"
+              className="rounded-lg border border-border-strong bg-transparent px-3 py-2.5 text-center text-lg tracking-[0.3em] text-foreground outline-none focus:border-brand-500"
+              required
+            />
+          </div>
+        )}
+
         {state?.error && <ErrorState message={translateError(lang, state.error)} />}
 
         <Button type="submit" loading={pending} className="mt-2" size="lg">
-          {pending ? t(lang, "login.submitting") : t(lang, "login.submit")}
+          {pending
+            ? t(lang, "login.submitting")
+            : totpPending
+              ? "Verify"
+              : t(lang, "login.submit")}
         </Button>
       </form>
     </AuthCard>

@@ -1,17 +1,21 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Transaction } from './transaction.entity';
 import { TransactionDto } from './dto/transaction.dto';
 import { AccountService } from './account.service';
+import { LedgerService } from './ledger.service';
 import { User } from '../user/user.entity';
 
 @Injectable()
 export class TransactionService {
+  private readonly logger = new Logger(TransactionService.name);
+
   constructor(
     @InjectRepository(Transaction)
     private readonly repo: Repository<Transaction>,
     private readonly accounts: AccountService,
+    private readonly ledger: LedgerService,
   ) {}
 
   async create(
@@ -53,6 +57,24 @@ export class TransactionService {
       requester,
     );
 
+    try {
+      const refreshed = await this.accounts.findById(account.id);
+      await this.ledger.post({
+        type: dto.kind === 'deposit' ? 'deposit' : 'withdrawal',
+        direction: dto.kind === 'deposit' ? 'credit' : 'debit',
+        amount,
+        accountId: account.id,
+        userId: account.userId,
+        currency,
+        balanceAfter: Number(refreshed.balance),
+        refTable: 'transactions',
+        refId: saved.id,
+        meta: { note: dto.note ?? null, source: 'api' },
+      });
+    } catch (err) {
+      this.logger.warn(`ledger ${dto.kind} failed: ${String(err)}`);
+    }
+
     return saved;
   }
 
@@ -77,6 +99,12 @@ export class TransactionService {
     accountId: number,
     amount: number,
     note: string,
+    opts?: {
+      refTable?: string;
+      refId?: number;
+      externalTxId?: string;
+      meta?: Record<string, unknown>;
+    },
   ): Promise<Transaction> {
     const account = await this.accounts.findById(accountId);
     const tx = this.repo.create({
@@ -89,6 +117,24 @@ export class TransactionService {
     });
     const saved = await this.repo.save(tx);
     await this.accounts.addBalance(account.id, amount);
+    try {
+      const refreshed = await this.accounts.findById(account.id);
+      await this.ledger.post({
+        type: 'deposit',
+        direction: 'credit',
+        amount,
+        accountId: account.id,
+        userId: account.userId,
+        currency: account.currency ?? 'USDT',
+        balanceAfter: Number(refreshed.balance),
+        refTable: opts?.refTable ?? 'transactions',
+        refId: opts?.refId ?? saved.id,
+        externalTxId: opts?.externalTxId ?? null,
+        meta: { note, source: 'system', ...(opts?.meta ?? {}) },
+      });
+    } catch (err) {
+      this.logger.warn(`ledger systemDeposit failed: ${String(err)}`);
+    }
     return saved;
   }
 }

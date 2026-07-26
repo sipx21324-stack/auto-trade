@@ -17,12 +17,19 @@ import {
   type ProfileActionState,
 } from "./actions";
 import type { Account } from "@/lib/types";
+import ProfileSecurityPanel from "@/components/ProfileSecurityPanel";
 
 type Profile = {
   id: number;
   name: string;
   email: string;
   role?: { name: string; slug: string } | null;
+  totpEnabled?: boolean;
+  kycStatus?: string;
+  notifyTelegram?: boolean;
+  notifyEmail?: boolean;
+  telegramId?: string | null;
+  googleId?: string | null;
 };
 
 const field =
@@ -135,11 +142,15 @@ export default function ProfileClient({
             </p>
           </div>
           <Link
-            href="/"
+            href="/dashboard"
             className="rounded-lg border border-border-subtle bg-surface px-3 py-2 text-xs font-medium text-foreground transition hover:bg-surface-sunken"
           >
             بازگشت به داشبورد
           </Link>
+        </div>
+
+        <div className="mb-6">
+          <ProfileSecurityPanel profile={profile} />
         </div>
 
         {/* Meta strip */}

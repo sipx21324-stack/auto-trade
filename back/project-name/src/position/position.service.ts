@@ -100,7 +100,9 @@ export class PositionService {
   }
 
   async findAll(requester: User): Promise<Position[]> {
-    const isAdmin = requester.role?.slug === 'admin';
+    const isAdmin = ['super_admin', 'admin'].includes(
+      requester.role?.slug ?? '',
+    );
     const where = isAdmin ? {} : { userId: requester.id };
     return this.repo.find({ where, order: { createdAt: 'DESC' } });
   }
@@ -115,7 +117,9 @@ export class PositionService {
   private async findOwned(id: number, requester: User): Promise<Position> {
     const pos = await this.repo.findOne({ where: { id } });
     if (!pos) throw new NotFoundException(`Position #${id} not found`);
-    const isAdmin = requester.role?.slug === 'admin';
+    const isAdmin = ['super_admin', 'admin'].includes(
+      requester.role?.slug ?? '',
+    );
     if (!isAdmin && pos.userId !== requester.id) {
       throw new ForbiddenException('You do not own this position');
     }

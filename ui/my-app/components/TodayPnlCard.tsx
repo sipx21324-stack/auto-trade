@@ -10,6 +10,8 @@ import {
 import { computePositionPnl } from "@/components/TradingTerminal";
 import { useLivePrice } from "@/lib/useLivePrice";
 import type { Bet } from "@/lib/types";
+import { useLanguage } from "@/lib/i18n/context";
+import { langMeta, t } from "@/lib/i18n/register";
 
 function startOfLocalDay(d = new Date()): Date {
   const x = new Date(d);
@@ -41,20 +43,30 @@ function betUsd(bet: Bet, mark: number | null): number {
  */
 export default function TodayPnlCard({
   userId,
-  title = "Today P&L",
+  title,
   source = "bets",
   resolution,
+  compact = false,
 }: {
   userId?: string | null;
   title?: string;
   source?: "bets" | "signals";
   /** When set, locks signal P&L to this TF. Otherwise follows shared timeframe store. */
   resolution?: "5" | "30";
+  /** Single-row strip for trade rails */
+  compact?: boolean;
 }) {
+  const { lang } = useLanguage();
+  const resolvedTitle = title ?? t(lang, "pnl.todayTitle");
+
   if (source === "signals") {
-    return <AutotradeSignalsPnl title={title} resolution={resolution} />;
+    return (
+      <AutotradeSignalsPnl title={resolvedTitle} resolution={resolution} />
+    );
   }
-  return <UserBetsPnl userId={userId} title={title} />;
+  return (
+    <UserBetsPnl userId={userId} title={resolvedTitle} compact={compact} />
+  );
 }
 
 function AutotradeSignalsPnl({
@@ -64,6 +76,8 @@ function AutotradeSignalsPnl({
   title: string;
   resolution?: "5" | "30";
 }) {
+  const { lang } = useLanguage();
+  const dir = langMeta[lang].dir;
   const tf: "5" | "30" = resolutionProp ?? "30";
 
   const [signals, setSignals] = useState<AutotradeSignal[]>([]);
@@ -132,7 +146,7 @@ function AutotradeSignalsPnl({
         <div>
           <p className="text-[10px] font-medium uppercase tracking-wider text-muted">
             {title}
-            <span className="ml-1.5 rounded bg-brand-500/15 px-1 py-0.5 text-[9px] font-bold text-brand-500">
+            <span className="ms-1.5 rounded bg-brand-500/15 px-1 py-0.5 text-[9px] font-bold text-brand-500">
               {tf}m
             </span>
           </p>
@@ -150,26 +164,29 @@ function AutotradeSignalsPnl({
               : `${totalR >= 0 ? "+" : ""}${totalR.toFixed(2)}R`}
           </p>
           <p className="mt-0.5 text-[9px] text-muted">
-            {tf}m risk units · 1R = SL · TP = 2R
+            {t(lang, "pnl.riskUnits", { tf })}
           </p>
         </div>
-        <div className="text-right text-[10px] text-muted tabular-nums">
+        <div className="text-end text-[10px] text-muted tabular-nums">
           <p>
-            Exited{" "}
+            {t(lang, "pnl.exited")}{" "}
             <span className="font-semibold text-foreground/80">
               {realizedR >= 0 ? "+" : ""}
               {realizedR.toFixed(2)}R
             </span>
           </p>
           <p className="mt-0.5">
-            Active{" "}
+            {t(lang, "pnl.active")}{" "}
             <span className="font-semibold text-foreground/80">
               {openR >= 0 ? "+" : ""}
               {openR.toFixed(2)}R
             </span>
           </p>
           <p className="mt-0.5 text-muted/70">
-            {exitedCount} exited · {activeCount} live
+            {t(lang, "pnl.exitedLive", {
+              exited: exitedCount,
+              active: activeCount,
+            })}
           </p>
         </div>
       </div>
@@ -177,9 +194,9 @@ function AutotradeSignalsPnl({
       {negative && (
         <p
           className="mt-2.5 border-t border-loss-500/15 pt-2 text-[11px] leading-relaxed text-loss-500/90"
-          dir="rtl"
+          dir={dir}
         >
-          در سیگنال‌های بعدی اول ضرر را جبران کنید و بعد سود کنید.
+          {t(lang, "pnl.recoverHint")}
         </p>
       )}
     </div>
@@ -189,10 +206,14 @@ function AutotradeSignalsPnl({
 function UserBetsPnl({
   userId,
   title,
+  compact = false,
 }: {
   userId?: string | null;
   title: string;
+  compact?: boolean;
 }) {
+  const { lang } = useLanguage();
+  const dir = langMeta[lang].dir;
   const [bets, setBets] = useState<Bet[]>([]);
   const [open, setOpen] = useState<Bet[]>([]);
   const mark = useLivePrice();
@@ -243,6 +264,31 @@ function UserBetsPnl({
   const total = realized + unrealized;
   const negative = total < 0;
   const flat = Math.abs(total) < 0.005;
+  const totalLabel = flat
+    ? "$0.00"
+    : `${total > 0 ? "+" : "-"}$${Math.abs(total).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+  if (compact) {
+    return (
+      <div className="flex items-center justify-between gap-2 rounded-lg px-1 py-0.5 text-[11px]">
+        <span className="text-muted">{title}</span>
+        <span
+          className={`font-bold tabular-nums ${
+            flat
+              ? "text-foreground"
+              : negative
+                ? "text-loss-500"
+                : "text-profit-500"
+          }`}
+        >
+          {totalLabel}
+          <span className="ms-1.5 font-medium text-muted">
+            ({openCount} {t(lang, "pnl.open").toLowerCase()})
+          </span>
+        </span>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -268,28 +314,29 @@ function UserBetsPnl({
                   : "text-profit-500"
             }`}
           >
-            {flat
-              ? "$0.00"
-              : `${total > 0 ? "+" : "-"}$${Math.abs(total).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+            {totalLabel}
           </p>
         </div>
-        <div className="text-right text-[10px] text-muted tabular-nums">
+        <div className="text-end text-[10px] text-muted tabular-nums">
           <p>
-            Realized{" "}
+            {t(lang, "pnl.realized")}{" "}
             <span className="font-semibold text-foreground/80">
               {realized >= 0 ? "+" : ""}
               ${realized.toFixed(2)}
             </span>
           </p>
           <p className="mt-0.5">
-            Open{" "}
+            {t(lang, "pnl.open")}{" "}
             <span className="font-semibold text-foreground/80">
               {unrealized >= 0 ? "+" : ""}
               ${unrealized.toFixed(2)}
             </span>
           </p>
           <p className="mt-0.5 text-muted/70">
-            {closedCount} closed · {openCount} open
+            {t(lang, "pnl.closedOpen", {
+              closed: closedCount,
+              open: openCount,
+            })}
           </p>
         </div>
       </div>
@@ -297,9 +344,9 @@ function UserBetsPnl({
       {negative && (
         <p
           className="mt-2.5 border-t border-loss-500/15 pt-2 text-[11px] leading-relaxed text-loss-500/90"
-          dir="rtl"
+          dir={dir}
         >
-          در سیگنال‌های بعدی اول ضرر را جبران کنید و بعد سود کنید.
+          {t(lang, "pnl.recoverHint")}
         </p>
       )}
     </div>

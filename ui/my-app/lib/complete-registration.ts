@@ -12,7 +12,7 @@ export type CompleteResult =
 /**
  * Registers the user in the backend using the verified payload and opens a
  * session. Shared by the email-link path and the 6-digit code path so both
- * behave identically.  Caller is responsible for `redirect("/")` on success.
+ * behave identically.  Caller is responsible for `redirect("/dashboard")` on success.
  */
 export async function completeRegistration(
   payload: VerifyPayload,

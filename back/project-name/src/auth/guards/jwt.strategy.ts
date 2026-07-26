@@ -41,6 +41,9 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
   async validate(payload: JwtPayload) {
     const user = await this.userService.findOne(payload.sub);
     if (!user) throw new UnauthorizedException();
+    if ((user as { isActive?: boolean }).isActive === false) {
+      throw new UnauthorizedException('Account is deactivated');
+    }
     return user;
   }
 }

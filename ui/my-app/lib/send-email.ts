@@ -1,39 +1,59 @@
 import "server-only";
-import nodemailer from "nodemailer";
+import nodemailer, { type Transporter } from "nodemailer";
 
-/** Prefer Zoho/custom SMTP; fall back to legacy Gmail env vars. */
-const SMTP_HOST =
-  process.env.SMTP_HOST ??
-  (process.env.GMAIL_USER ? "smtp.gmail.com" : undefined);
-const SMTP_PORT = Number(process.env.SMTP_PORT ?? "465");
-const SMTP_SECURE = (process.env.SMTP_SECURE ?? "true") === "true";
-const SMTP_USER = process.env.SMTP_USER ?? process.env.GMAIL_USER;
-const SMTP_PASS =
-  process.env.SMTP_PASS ?? process.env.GMAIL_APP_PASSWORD;
-const MAIL_FROM =
-  process.env.MAIL_FROM ?? SMTP_USER ?? "info@celorax.com";
-const MAIL_FROM_NAME = process.env.MAIL_FROM_NAME ?? "CELORAX";
-const APP_URL = process.env.NEXT_PUBLIC_APP_URL ?? "https://celorax.com";
+/** Prefer custom/Mailcow SMTP; fall back to legacy Gmail env vars. */
+function smtpConfig() {
+  const host =
+    process.env.SMTP_HOST ??
+    (process.env.GMAIL_USER ? "smtp.gmail.com" : undefined);
+  const port = Number(process.env.SMTP_PORT ?? "465");
+  const secure = (process.env.SMTP_SECURE ?? "true") === "true";
+  const user = process.env.SMTP_USER ?? process.env.GMAIL_USER;
+  const pass = process.env.SMTP_PASS ?? process.env.GMAIL_APP_PASSWORD;
+  const from = process.env.MAIL_FROM ?? user ?? "info@celorax.com";
+  const fromName = process.env.MAIL_FROM_NAME ?? "CELORAX";
+  const appUrl = process.env.NEXT_PUBLIC_APP_URL ?? "https://celorax.com";
+  // Mailcow ships a self-signed cert until LE/ACME is enabled.
+  const rejectUnauthorized =
+    (process.env.SMTP_TLS_REJECT_UNAUTHORIZED ?? "true") === "true";
 
-function requireSmtp(): void {
-  if (!SMTP_HOST || !SMTP_USER || !SMTP_PASS) {
+  return { host, port, secure, user, pass, from, fromName, appUrl, rejectUnauthorized };
+}
+
+function requireSmtp(host?: string, user?: string, pass?: string): void {
+  if (!host || !user || !pass) {
     throw new Error(
-      "SMTP_HOST, SMTP_USER, and SMTP_PASS must be set (Zoho Mail).",
+      "SMTP_HOST, SMTP_USER, and SMTP_PASS must be set (Mailcow / SMTP).",
     );
   }
 }
 
-const transporter = nodemailer.createTransport({
-  host: SMTP_HOST,
-  port: SMTP_PORT,
-  secure: SMTP_SECURE,
-  auth: {
-    user: SMTP_USER,
-    pass: SMTP_PASS,
-  },
-});
+let transporter: Transporter | undefined;
 
-const fromHeader = () => `"${MAIL_FROM_NAME}" <${MAIL_FROM}>`;
+function getTransporter(): Transporter {
+  const { host, port, secure, user, pass, rejectUnauthorized } = smtpConfig();
+  requireSmtp(host, user, pass);
+
+  if (!transporter) {
+    const servername =
+      host === "127.0.0.1" || host === "localhost"
+        ? "mail.celorax.com"
+        : host;
+    transporter = nodemailer.createTransport({
+      host,
+      port,
+      secure,
+      auth: { user, pass },
+      tls: { rejectUnauthorized, servername },
+    });
+  }
+  return transporter;
+}
+
+const fromHeader = () => {
+  const { from, fromName } = smtpConfig();
+  return `"${fromName}" <${from}>`;
+};
 
 export async function sendVerificationEmail(
   to: string,
@@ -41,11 +61,10 @@ export async function sendVerificationEmail(
   token: string,
   code: string,
 ): Promise<void> {
-  requireSmtp();
+  const { appUrl } = smtpConfig();
+  const verifyUrl = `${appUrl}/verify?token=${encodeURIComponent(token)}`;
 
-  const verifyUrl = `${APP_URL}/verify?token=${encodeURIComponent(token)}`;
-
-  await transporter.sendMail({
+  await getTransporter().sendMail({
     from: fromHeader(),
     to,
     subject: "Verify your email — CELORAX",
@@ -111,11 +130,10 @@ export async function sendPasswordResetEmail(
   to: string,
   token: string,
 ): Promise<void> {
-  requireSmtp();
+  const { appUrl } = smtpConfig();
+  const resetUrl = `${appUrl}/reset-password?token=${encodeURIComponent(token)}`;
 
-  const resetUrl = `${APP_URL}/reset-password?token=${encodeURIComponent(token)}`;
-
-  await transporter.sendMail({
+  await getTransporter().sendMail({
     from: fromHeader(),
     to,
     subject: "Reset your password — CELORAX",

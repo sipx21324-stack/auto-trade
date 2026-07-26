@@ -3,16 +3,64 @@ import { redirect } from "next/navigation";
 import { verifyAdminSession } from "@/lib/dal";
 import { LogoutButton } from "../logout-button";
 
-const nav = [
-  { href: "/adminpanel", label: "Dashboard" },
-  { href: "/adminpanel/support", label: "Support" },
-  { href: "/adminpanel/users", label: "Users" },
-  { href: "/adminpanel/accounts", label: "Accounts" },
-  { href: "/adminpanel/wallets", label: "Wallets" },
-  { href: "/adminpanel/trades", label: "Open Trades" },
-  { href: "/adminpanel/autotrade-signals", label: "Autotrade Signals" },
-  { href: "/adminpanel/auto-trade-bet", label: "Auto Trade Bet" },
-  { href: "/adminpanel/auto-subscriptions", label: "Auto Subscriptions" },
+type NavItem = {
+  href: string;
+  label: string;
+  /** Roles that can see this nav item */
+  roles: Array<"super_admin" | "admin" | "support">;
+};
+
+const nav: NavItem[] = [
+  {
+    href: "/adminpanel",
+    label: "Dashboard",
+    roles: ["super_admin", "admin", "support"],
+  },
+  {
+    href: "/adminpanel/support",
+    label: "Support",
+    roles: ["super_admin", "admin", "support"],
+  },
+  {
+    href: "/adminpanel/users",
+    label: "Users",
+    roles: ["super_admin", "admin"],
+  },
+  {
+    href: "/adminpanel/kyc",
+    label: "KYC",
+    roles: ["super_admin", "admin"],
+  },
+  {
+    href: "/adminpanel/accounts",
+    label: "Accounts",
+    roles: ["super_admin", "admin"],
+  },
+  {
+    href: "/adminpanel/wallets",
+    label: "Wallets",
+    roles: ["super_admin", "admin"],
+  },
+  {
+    href: "/adminpanel/trades",
+    label: "Open Trades",
+    roles: ["super_admin", "admin"],
+  },
+  {
+    href: "/adminpanel/autotrade-signals",
+    label: "Autotrade Signals",
+    roles: ["super_admin", "admin"],
+  },
+  {
+    href: "/adminpanel/auto-trade-bet",
+    label: "Auto Trade Bet",
+    roles: ["super_admin", "admin"],
+  },
+  {
+    href: "/adminpanel/auto-subscriptions",
+    label: "Auto Subscriptions",
+    roles: ["super_admin", "admin"],
+  },
 ];
 
 export default async function PanelLayout({
@@ -24,6 +72,11 @@ export default async function PanelLayout({
   if (!admin) {
     redirect("/adminpanel/login");
   }
+
+  const slug = (admin.role?.slug ?? "") as NavItem["roles"][number];
+  const visibleNav = nav.filter((item) =>
+    item.roles.includes(slug as NavItem["roles"][number]),
+  );
 
   return (
     <div className="flex min-h-screen bg-[#0a0a0a]">
@@ -39,7 +92,7 @@ export default async function PanelLayout({
         </Link>
 
         <nav className="flex flex-col gap-1">
-          {nav.map((item) => (
+          {visibleNav.map((item) => (
             <Link
               key={item.href}
               href={item.href}
@@ -52,6 +105,9 @@ export default async function PanelLayout({
 
         <div className="mt-auto pt-4">
           <p className="px-3 text-xs text-zinc-500">{admin.email}</p>
+          <p className="mt-0.5 px-3 text-[11px] text-zinc-600">
+            {admin.role?.name ?? slug}
+          </p>
           <div className="mt-3 px-1">
             <LogoutButton />
           </div>

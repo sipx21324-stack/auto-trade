@@ -152,7 +152,7 @@ export default function DepositClient({ accountId, initial }: Props) {
               بروزرسانی
             </button>
             <Link
-              href="/"
+              href="/dashboard"
               className="inline-flex items-center gap-1.5 rounded-lg bg-foreground px-3 py-2 text-xs font-semibold text-background transition hover:opacity-90"
             >
               <ArrowLeft size={14} />

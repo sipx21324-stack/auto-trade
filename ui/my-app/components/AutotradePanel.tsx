@@ -14,6 +14,8 @@ import ProfitChart from "@/components/signals/ProfitChart";
 import { PRODUCT_TIMEFRAME } from "@/lib/timeframe-store";
 import { useSignalEvents, type SignalAlarm } from "@/lib/useSignalEvents";
 import { useLivePrice } from "@/lib/useLivePrice";
+import { useLanguage } from "@/lib/i18n/context";
+import { t, type Lang } from "@/lib/i18n/register";
 
 export type { AutotradeSignal };
 
@@ -28,6 +30,7 @@ export default function AutotradePanel({
     timeframe: SignalResolution,
   ) => void;
 }) {
+  const { lang } = useLanguage();
   const tf = PRODUCT_TIMEFRAME as SignalResolution;
   const [signal, setSignal] = useState<AutotradeSignal | null>(null);
   const [loading, setLoading] = useState(true);
@@ -59,11 +62,11 @@ export default function AutotradePanel({
 
       setError(null);
     } catch {
-      setError("Failed to load signals");
+      setError(t(lang, "signal.loadFailed"));
     } finally {
       setLoading(false);
     }
-  }, [tf]);
+  }, [tf, lang]);
 
   const fetchProfit = useCallback(async () => {
     try {
@@ -99,7 +102,7 @@ export default function AutotradePanel({
     onSignalsLoaded?.(signal ? [signal] : [], tf);
   }, [signal, tf, onSignalsLoaded]);
 
-  if (loading) return <LoadingState label="Loading signals…" />;
+  if (loading) return <LoadingState label={t(lang, "signal.loading")} />;
   if (error) return <ErrorState message={error} />;
 
   return (
@@ -123,7 +126,7 @@ export default function AutotradePanel({
       </div>
 
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto scroll-thin p-3">
-        {alarm && <AlarmBanner alarm={alarm} />}
+        {alarm && <AlarmBanner alarm={alarm} lang={lang} />}
 
         {signal ? (
           <ActiveSignalHero
@@ -132,18 +135,19 @@ export default function AutotradePanel({
             pnlR={pnlR}
             markPrice={markPrice}
             alarming={!!alarm}
+            lang={lang}
           />
         ) : (
-          <EmptySignal />
+          <EmptySignal lang={lang} />
         )}
 
-        {signal && <LevelsRow signal={signal} />}
+        {signal && <LevelsRow signal={signal} lang={lang} />}
 
         {signal && profitHistory.length > 1 && (
           <div className="overflow-hidden rounded-lg border border-border-subtle/60">
             <div className="flex items-center justify-between px-2.5 pt-2">
               <span className="text-[10px] font-medium uppercase tracking-wider text-muted">
-                P&amp;L path
+                {t(lang, "signal.pnlPath")}
               </span>
               {pnlPct != null && (
                 <span
@@ -166,17 +170,17 @@ export default function AutotradePanel({
   );
 }
 
-function AlarmBanner({ alarm }: { alarm: SignalAlarm }) {
+function AlarmBanner({ alarm, lang }: { alarm: SignalAlarm; lang: Lang }) {
   const isBuy = alarm.signalType === "BUY";
   return (
     <div className="animate-pulse rounded-lg border border-brand-500/40 bg-brand-500/10 px-3 py-2.5">
       <div className="flex items-center gap-2">
         <span className="h-2 w-2 animate-ping rounded-full bg-accent-500" />
         <span className="text-[11px] font-bold text-brand-300">
-          ALARM · forming HA
+          {t(lang, "signal.alarmTitle")}
         </span>
         <span
-          className={`ml-auto rounded px-1.5 py-0.5 text-[9px] font-bold ${
+          className={`ms-auto rounded px-1.5 py-0.5 text-[9px] font-bold ${
             isBuy
               ? "bg-profit-500/20 text-profit-500"
               : "bg-loss-500/20 text-loss-500"
@@ -186,7 +190,7 @@ function AlarmBanner({ alarm }: { alarm: SignalAlarm }) {
         </span>
       </div>
       <p className="mt-1 text-[10px] text-brand-200/70">
-        Color change not closed yet — trade opens after candle close
+        {t(lang, "signal.alarmHint")}
       </p>
     </div>
   );
@@ -206,12 +210,14 @@ function ActiveSignalHero({
   pnlR,
   markPrice,
   alarming,
+  lang,
 }: {
   signal: AutotradeSignal;
   pnlPct: number | null;
   pnlR: number | null;
   markPrice: number | null;
   alarming: boolean;
+  lang: Lang;
 }) {
   const buy = signal.signalType === "BUY";
   return (
@@ -235,7 +241,7 @@ function ActiveSignalHero({
             #{signal.id} · {signal.resolution}m
           </p>
         </div>
-        <div className="text-right">
+        <div className="text-end">
           <p
             className={`text-lg font-bold tabular-nums ${
               (pnlPct ?? 0) >= 0 ? "text-profit-500" : "text-loss-500"
@@ -255,13 +261,13 @@ function ActiveSignalHero({
       </div>
       <div className="mt-2 flex justify-between text-[11px] text-muted">
         <span>
-          Entry{" "}
+          {t(lang, "signal.entry")}{" "}
           <span className="tabular-nums text-foreground">
             ${formatPrice(signal.entryPrice)}
           </span>
         </span>
         <span>
-          Mark{" "}
+          {t(lang, "signal.mark")}{" "}
           <span className="tabular-nums text-foreground">
             ${formatPrice(markPrice)}
           </span>
@@ -271,18 +277,24 @@ function ActiveSignalHero({
   );
 }
 
-function LevelsRow({ signal }: { signal: AutotradeSignal }) {
+function LevelsRow({
+  signal,
+  lang,
+}: {
+  signal: AutotradeSignal;
+  lang: Lang;
+}) {
   const cells = [
-    { label: "SL", value: `$${formatPrice(signal.stopLoss)}` },
+    { label: t(lang, "signal.sl"), value: `$${formatPrice(signal.stopLoss)}` },
     {
-      label: "Max",
+      label: t(lang, "signal.max"),
       value:
         signal.maxFavorableR != null
           ? `${Number(signal.maxFavorableR).toFixed(2)}R`
           : "—",
     },
     {
-      label: "Exit",
+      label: t(lang, "signal.exit"),
       value: signal.exitPrice ? `$${formatPrice(signal.exitPrice)}` : "—",
     },
   ];
@@ -305,14 +317,14 @@ function LevelsRow({ signal }: { signal: AutotradeSignal }) {
   );
 }
 
-function EmptySignal() {
+function EmptySignal({ lang }: { lang: Lang }) {
   return (
     <div className="rounded-xl border border-dashed border-border-subtle px-4 py-8 text-center">
       <p className="text-sm font-medium text-foreground/80">
-        No active 30m signal
+        {t(lang, "signal.emptyTitle")}
       </p>
       <p className="mt-1 text-[11px] text-muted">
-        Waiting for the next confirmed HA color change
+        {t(lang, "signal.emptyHint")}
       </p>
     </div>
   );

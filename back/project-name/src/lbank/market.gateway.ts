@@ -135,4 +135,36 @@ export class MarketGateway
       `[WS] Emitted bet-opened: #${data.betId} user=${data.userId} ${data.resolution}m ${data.signalType}`,
     );
   }
+
+  emitBetClosed(data: {
+    betId: number;
+    userId: string;
+    resolution: string;
+    signalType: string;
+    entryPrice: number;
+    exitPrice: number;
+    status: string;
+    realizedPnlUsd?: number | null;
+    pnlPercentage?: number | null;
+  }) {
+    this.server?.emit('bet-closed', data);
+    this.logger.log(
+      `[WS] Emitted bet-closed: #${data.betId} user=${data.userId} ${data.status}`,
+    );
+  }
+
+  emitSignalExited(data: {
+    signalId: number;
+    resolution: string;
+    signalType: string;
+    entryPrice: number;
+    exitPrice: number;
+    exitReason: string;
+    pnlPercentage?: number | null;
+  }) {
+    this.server?.emit('signal-exited', data);
+    this.logger.log(
+      `[WS] Emitted signal-exited: #${data.signalId} ${data.exitReason}`,
+    );
+  }
 }

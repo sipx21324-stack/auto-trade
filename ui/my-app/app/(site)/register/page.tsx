@@ -1,9 +1,10 @@
 "use client";
 
-import { useState, useTransition, useMemo } from "react";
+import { useState, useTransition, useMemo, useEffect } from "react";
 import {
   requestVerification,
   verifyWithCode,
+  resendVerification,
   type RegisterState,
 } from "./actions";
 import { AuthCard, FormField, Button, ErrorState } from "@/components/ui";
@@ -21,7 +22,9 @@ export default function RegisterPage() {
   const [state, setState] = useState<RegisterState>(undefined);
   const [pending, startTransition] = useTransition();
   const [emailValue, setEmailValue] = useState("");
+  const [sentEmail, setSentEmail] = useState("");
   const [code, setCode] = useState("");
+  const [cooldown, setCooldown] = useState(0);
   const { toast } = useToast();
 
   const dir = langMeta[lang].dir;
@@ -32,8 +35,15 @@ export default function RegisterPage() {
     return "";
   }, [emailValue, lang]);
 
-  const sentEmail = state?.email ?? "";
   const codeComplete = code.length === 6;
+
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const id = window.setInterval(() => {
+      setCooldown((c) => (c <= 1 ? 0 : c - 1));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [cooldown]);
 
   function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -44,32 +54,46 @@ export default function RegisterPage() {
     const fd = new FormData(e.currentTarget);
     startTransition(async () => {
       const res = await requestVerification(undefined, fd);
-      if (res) {
-        setState(res);
-        if (res.error) toast(translateError(lang, res.error), "error");
-        else if (res.success) toast(translateSuccess(lang, res.success), "success");
+      if (!res) return;
+      setState(res);
+      if (res.cooldownSec) setCooldown(res.cooldownSec);
+      if (res.error) {
+        toast(translateError(lang, res.error), "error");
+        return;
       }
+      if (res.email) setSentEmail(res.email);
+      if (res.success) toast(translateSuccess(lang, res.success), "success");
     });
   }
 
   function handleCodeSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    setState(undefined);
 
     const fd = new FormData();
     fd.set("code", code);
     fd.set("email", sentEmail);
     startTransition(async () => {
       const res = await verifyWithCode(undefined, fd);
-      if (res) {
-        setState(res);
-        if (res.error) toast(translateError(lang, res.error), "error");
-      }
+      if (!res) return;
+      setState(res);
+      if (res.error) toast(translateError(lang, res.error), "error");
     });
   }
 
-  /* Step 2 — code entry (or just clicking the email link) */
-  if (state?.success) {
+  function handleResend() {
+    if (!sentEmail || cooldown > 0 || pending) return;
+    startTransition(async () => {
+      const res = await resendVerification(sentEmail);
+      if (!res) return;
+      setState(res);
+      if (res.cooldownSec) setCooldown(res.cooldownSec);
+      if (res.error) toast(translateError(lang, res.error), "error");
+      else if (res.success) toast(translateSuccess(lang, res.success), "success");
+    });
+  }
+
+  /* Step 2 — code entry */
+  if (sentEmail) {
     return (
       <AuthCard
         title={t(lang, "step2.title")}
@@ -98,11 +122,26 @@ export default function RegisterPage() {
             </Button>
           </form>
 
-          <p className="text-center text-xs text-muted">
-            {t(lang, "step2.preferLink")}{" "}
-            <span className="font-medium text-brand-600">{t(lang, "step2.verifyWithLink")}</span>{" "}
-            {t(lang, "step2.preferLinkSuffix")}
-          </p>
+          <div className="flex flex-col items-center gap-2">
+            <button
+              type="button"
+              onClick={handleResend}
+              disabled={pending || cooldown > 0}
+              className="text-sm font-medium text-brand-600 transition disabled:cursor-not-allowed disabled:text-muted hover:text-brand-500"
+            >
+              {cooldown > 0
+                ? t(lang, "step2.resendWait", { sec: cooldown })
+                : pending
+                  ? t(lang, "step2.resending")
+                  : t(lang, "step2.resend")}
+            </button>
+
+            <p className="text-center text-xs text-muted">
+              {t(lang, "step2.preferLink")}{" "}
+              <span className="font-medium text-brand-600">{t(lang, "step2.verifyWithLink")}</span>{" "}
+              {t(lang, "step2.preferLinkSuffix")}
+            </p>
+          </div>
         </div>
       </AuthCard>
     );
@@ -138,9 +177,7 @@ export default function RegisterPage() {
           )}
         </div>
 
-        <PasswordField label={t(lang, "step1.password")} />
-
-        {state?.error && <ErrorState message={translateError(lang, state.error)} />}
+        <PasswordField label={t(lang, "step1.password")} required />
 
         <Button type="submit" loading={pending} className="mt-2" size="lg">
           {pending ? t(lang, "step1.submitting") : t(lang, "step1.submit")}

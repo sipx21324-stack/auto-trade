@@ -6,9 +6,11 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import * as bcrypt from 'bcryptjs';
-import { User } from './user.entity';
+import { User, KycStatus } from './user.entity';
 import { CreateUserDto } from './dto/create-user.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
+
+export type SafeUser = Omit<User, 'password' | 'totpSecret'>;
 
 @Injectable()
 export class UserService {
@@ -21,8 +23,40 @@ export class UserService {
     const exists = await this.repo.findOne({ where: { email: dto.email } });
     if (exists) throw new ConflictException('Email already registered');
 
-    const hashed = await bcrypt.hash(dto.password, 10);
-    const user = this.repo.create({ ...dto, password: hashed });
+    const hashed = dto.password
+      ? await bcrypt.hash(dto.password, 10)
+      : null;
+    const user = this.repo.create({
+      ...dto,
+      password: hashed,
+      email: dto.email.trim().toLowerCase(),
+    });
+    const saved = await this.repo.save(user);
+    return this.strip(saved);
+  }
+
+  /** Create OAuth / Telegram user without password. */
+  async createOAuth(data: {
+    name: string;
+    email: string;
+    roleId?: number | null;
+    telegramId?: string | null;
+    telegramUsername?: string | null;
+    googleId?: string | null;
+  }): Promise<SafeUser> {
+    const email = data.email.trim().toLowerCase();
+    const exists = await this.repo.findOne({ where: { email } });
+    if (exists) throw new ConflictException('Email already registered');
+
+    const user = this.repo.create({
+      name: data.name,
+      email,
+      password: null,
+      roleId: data.roleId ?? null,
+      telegramId: data.telegramId ?? null,
+      telegramUsername: data.telegramUsername ?? null,
+      googleId: data.googleId ?? null,
+    });
     const saved = await this.repo.save(user);
     return this.strip(saved);
   }
@@ -37,22 +71,39 @@ export class UserService {
     return this.strip(user);
   }
 
-  private async findEntity(id: number): Promise<User> {
+  async findEntity(id: number): Promise<User> {
     const user = await this.repo.findOne({ where: { id } });
     if (!user) throw new NotFoundException(`User #${id} not found`);
     return user;
   }
 
   async findByEmail(email: string) {
-    return this.repo.findOne({ where: { email } });
+    return this.repo.findOne({ where: { email: email.trim().toLowerCase() } });
   }
 
-  private strip(user: User): Omit<User, 'password'> {
-    const { password, ...rest } = user;
+  async findByTelegramId(telegramId: string) {
+    return this.repo.findOne({ where: { telegramId } });
+  }
+
+  async findByGoogleId(googleId: string) {
+    return this.repo.findOne({ where: { googleId } });
+  }
+
+  /** Pending KYC for admin review. */
+  async findPendingKyc() {
+    const users = await this.repo.find({
+      where: { kycStatus: 'pending' as KycStatus },
+      order: { updatedAt: 'DESC' },
+    });
+    return users.map((u) => this.strip(u));
+  }
+
+  strip(user: User): SafeUser {
+    const { password: _p, totpSecret: _t, ...rest } = user;
     return rest;
   }
 
-  async update(id: number, dto: UpdateUserDto) {
+  async update(id: number, dto: UpdateUserDto & Partial<User>) {
     const user = await this.findEntity(id);
     const payload: Partial<User> = { ...dto };
     if (dto.password) {
@@ -61,6 +112,10 @@ export class UserService {
     Object.assign(user, payload);
     const saved = await this.repo.save(user);
     return this.strip(saved);
+  }
+
+  async saveEntity(user: User): Promise<User> {
+    return this.repo.save(user);
   }
 
   async remove(id: number) {

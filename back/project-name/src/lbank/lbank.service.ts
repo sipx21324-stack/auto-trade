@@ -1112,67 +1112,183 @@ export class LBankService implements OnModuleDestroy, OnModuleInit {
     }, 5_000);
   }
 
+  /** HmacSHA256 signed spot POST (official LBank v2: MD5→upper → HMAC-SHA256). */
+  private async signedSpotPost(
+    path: string,
+    params: Record<string, string | number> = {},
+  ): Promise<any> {
+    if (!LBankConfig.apiKey || !LBankConfig.secretKey) {
+      throw new Error('LBANK_API_KEY / LBANK_SECRET_KEY not configured');
+    }
+    const crypto = await import('crypto');
+    const timestamp = String(Date.now());
+    const echostr = crypto.randomBytes(16).toString('hex');
+    const signatureMethod = 'HmacSHA256';
+    const toSign: Record<string, string | number> = {
+      ...params,
+      api_key: LBankConfig.apiKey,
+      echostr,
+      signature_method: signatureMethod,
+      timestamp,
+    };
+    const paramStr = Object.keys(toSign)
+      .sort()
+      .map((k) => `${k}=${toSign[k]}`)
+      .join('&');
+    const prepared = crypto
+      .createHash('md5')
+      .update(paramStr, 'utf8')
+      .digest('hex')
+      .toUpperCase();
+    const sign = crypto
+      .createHmac('sha256', LBankConfig.secretKey)
+      .update(prepared, 'utf8')
+      .digest('hex');
+
+    const body = new URLSearchParams({
+      ...Object.fromEntries(
+        Object.entries(params).map(([k, v]) => [k, String(v)]),
+      ),
+      api_key: LBankConfig.apiKey,
+      sign,
+    }).toString();
+
+    const res = await http.post(`${LBankConfig.restBaseUrl}${path}`, body, {
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        timestamp,
+        signature_method: signatureMethod,
+        echostr,
+      },
+      timeout: 15_000,
+    });
+    return res.data;
+  }
+
+  private spotOk(body: any): boolean {
+    if (!body || typeof body !== 'object') return false;
+    if (body.error_code === 0 || body.error_code === '0') return true;
+    if (body.result === true || body.result === 'true' || body.result === 'success') {
+      return body.error_code == null || body.error_code === 0 || body.error_code === '0';
+    }
+    if (body.code === 0 || body.code === '0') return true;
+    return false;
+  }
+
+  /** Spot USDT usable balance (0 if none). */
+  async getSpotUsdt(): Promise<{ usable: number; raw: unknown }> {
+    const body = await this.signedSpotPost('/v2/supplement/user_info.do');
+    let usable = 0;
+    if (Array.isArray(body?.data)) {
+      const row = body.data.find(
+        (r: any) => String(r?.coin ?? '').toLowerCase() === 'usdt',
+      );
+      usable = Number(row?.usableAmt ?? 0) || 0;
+    }
+    return { usable, raw: body };
+  }
+
   /**
-   * Place a market order on LBank.
-   * Returns null if trading is disabled or the order fails.
+   * LBank USDT deposit address for a chain.
+   * Tries common networkName variants for BEP20/ERC20.
+   */
+  async getDepositAddress(
+    coin = 'usdt',
+    network: 'bep20' | 'erc20' | 'trc20' = 'bep20',
+  ): Promise<{ address: string; memo: string | null; coin: string; networkName: string }> {
+    const variants =
+      network === 'bep20'
+        ? ['bep20', 'bep20(bsc)', 'bsc', 'BEP20']
+        : network === 'erc20'
+          ? ['erc20', 'eth', 'ERC20']
+          : ['trc20', 'tron', 'TRC20'];
+
+    let lastErr: unknown = null;
+    for (const networkName of variants) {
+      try {
+        const body = await this.signedSpotPost(
+          '/v2/supplement/get_deposit_address.do',
+          { coin, networkName },
+        );
+        const addr =
+          body?.data?.address ?? body?.address ?? body?.data?.depositAddress;
+        if (this.spotOk(body) && addr) {
+          return {
+            address: String(addr),
+            memo: body?.data?.memo ?? body?.memo ?? null,
+            coin: String(body?.data?.coin ?? body?.coin ?? coin),
+            networkName: String(
+              body?.data?.networkName ?? networkName,
+            ),
+          };
+        }
+        lastErr = body;
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    throw new Error(
+      `LBank deposit address failed for ${coin}/${network}: ${JSON.stringify(lastErr)}`,
+    );
+  }
+
+  /**
+   * Place a market order on LBank spot.
+   * Returns null if trading is disabled (unless force) or the order fails.
    */
   async placeMarketOrder(
     symbol: string,
     side: 'buy' | 'sell',
     amount: number,
-  ): Promise<{ orderId: string; price: string; amount: string } | null> {
-    if (!LBankConfig.tradingEnabled) {
+    opts?: { force?: boolean },
+  ): Promise<{ orderId: string; price: string; amount: string; raw?: unknown } | null> {
+    if (!LBankConfig.tradingEnabled && !opts?.force) {
       this.logger.warn(`LBank trading is DISABLED — skipping ${side} order for ${symbol}`);
       return null;
     }
 
     try {
-      const timestamp = Date.now();
-      const params: Record<string, string | number> = {
+      // Prefer supplement market types; fall back to generic market.
+      const type = side === 'buy' ? 'buy_market' : 'sell_market';
+      const body = await this.signedSpotPost('/v2/supplement/create_order.do', {
+        symbol,
+        type,
+        // buy_market: amount = quote (USDT); sell_market: amount = base (BTC)
+        amount: String(amount),
+        price: side === 'buy' ? String(amount) : '0',
+      });
+
+      if (this.spotOk(body) && (body.data || body.order_id)) {
+        const data = body.data ?? body;
+        this.logger.log(
+          `LBank order placed: ${type} ${amount} ${symbol} → ${JSON.stringify(data)}`,
+        );
+        return {
+          orderId: String(data.order_id ?? data.orderId ?? ''),
+          price: String(data.price ?? '0'),
+          amount: String(data.amount ?? amount),
+          raw: body,
+        };
+      }
+
+      // Fallback: legacy type=market + side
+      const body2 = await this.signedSpotPost('/v2/supplement/create_order.do', {
         symbol,
         side,
         type: 'market',
         amount: String(amount),
-      };
-
-      // LBank v2 signed request
-      const paramStr = Object.keys(params)
-        .sort()
-        .map((k) => `${k}=${params[k]}`)
-        .join('&');
-
-      const crypto = await import('crypto');
-      const sign = crypto
-        .createHmac('md5', LBankConfig.secretKey)
-        .update(paramStr)
-        .digest('hex');
-
-      const url = `${LBankConfig.restBaseUrl}/v2/supplement/create_order.do`;
-      const formData = new URLSearchParams();
-      formData.append('symbol', symbol);
-      formData.append('side', side);
-      formData.append('type', 'market');
-      formData.append('amount', String(amount));
-      formData.append('api_key', LBankConfig.apiKey);
-      formData.append('timestamp', String(timestamp));
-      formData.append('sign', sign);
-
-      const res = await http.post(url, formData.toString(), {
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        timeout: 10000,
       });
-
-      const data = res.data as { result?: string; data?: { order_id?: string; price?: string; amount?: string }; error_code?: string };
-      if (data.result === 'success' && data.data) {
-        this.logger.log(`LBank order placed: ${side} ${amount} ${symbol} → orderId=${data.data.order_id}`);
+      if (this.spotOk(body2) && (body2.data || body2.order_id)) {
+        const data = body2.data ?? body2;
         return {
-          orderId: data.data.order_id ?? '',
-          price: data.data.price ?? '0',
-          amount: data.data.amount ?? String(amount),
+          orderId: String(data.order_id ?? data.orderId ?? ''),
+          price: String(data.price ?? '0'),
+          amount: String(data.amount ?? amount),
+          raw: body2,
         };
       }
 
-      this.logger.error(`LBank order failed: ${JSON.stringify(data)}`);
+      this.logger.error(`LBank order failed: ${JSON.stringify({ body, body2 })}`);
       return null;
     } catch (err) {
       this.logger.error(`LBank order error: ${err instanceof Error ? err.message : err}`);

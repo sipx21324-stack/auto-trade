@@ -1,9 +1,10 @@
-import { Module } from '@nestjs/common';
+import { Module, forwardRef } from '@nestjs/common';
 import { JwtModule } from '@nestjs/jwt';
 import { PassportModule } from '@nestjs/passport';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { UserModule } from '../user/user.module';
 import { RoleModule } from '../role/role.module';
+import { TelegramModule } from '../telegram/telegram.module';
 import { User } from '../user/user.entity';
 import { Role } from '../role/role.entity';
 import { AuthService } from './auth.service';
@@ -15,6 +16,7 @@ import { SeedService } from './seed.service';
   imports: [
     UserModule,
     RoleModule,
+    forwardRef(() => TelegramModule),
     TypeOrmModule.forFeature([User, Role]),
     PassportModule,
     JwtModule.register({

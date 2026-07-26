@@ -81,7 +81,7 @@ export class SupportController {
 
   @Get('admin/tickets')
   @UseGuards(RolesGuard)
-  @Roles('admin')
+  @Roles('super_admin', 'admin', 'support')
   @ApiOperation({ summary: 'Admin: list all support tickets' })
   adminList(@Query('status') status?: string) {
     return this.support.listAdmin(status);
@@ -89,7 +89,7 @@ export class SupportController {
 
   @Patch('admin/tickets/:id/status')
   @UseGuards(RolesGuard)
-  @Roles('admin')
+  @Roles('super_admin', 'admin', 'support')
   @ApiOperation({ summary: 'Admin: update ticket status' })
   setStatus(
     @Request() req: { user: User },

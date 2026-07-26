@@ -17,12 +17,12 @@ type ProfileUser = {
 interface DashboardSidebarProps {
   user: ProfileUser | null;
   accounts: Account[];
-  /** Inside dashboard rail / mobile sheet — no duplicate chrome */
+  /** Inside dashboard rail / mobile — compact chrome */
   embedded?: boolean;
 }
 
 /**
- * Trade ticket rail — account, session P&L, place order.
+ * Trade ticket rail — compact account strip + PnL + order ticket.
  */
 export default function DashboardSidebar({
   user,
@@ -44,50 +44,44 @@ export default function DashboardSidebar({
       <div
         className={
           embedded
-            ? "flex flex-col gap-3"
-            : "flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto scroll-thin p-3 sm:p-4"
+            ? "flex flex-col gap-2"
+            : "flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto scroll-thin p-3 sm:p-4"
         }
       >
-        {user ? (
-          <div className="flex items-center gap-2.5">
-            <div className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-brand-500/15 text-xs font-bold text-brand-500">
-              {user.name.charAt(0).toUpperCase()}
-            </div>
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-[13px] font-semibold text-foreground">
-                {user.name}
-              </p>
-              <p className="truncate text-[10px] text-muted">{user.email}</p>
-            </div>
-          </div>
-        ) : (
-          <div className="space-y-2 rounded-xl border border-border-subtle bg-surface-sunken/40 p-3">
-            <p className="text-sm text-foreground/80" dir={dir}>
+        {!user ? (
+          <div className="flex items-center gap-2 rounded-lg border border-border-subtle bg-surface-sunken/40 px-2.5 py-2">
+            <p className="min-w-0 flex-1 text-[11px] text-muted" dir={dir}>
               {t(lang, "dash.notSignedIn")}
             </p>
-            <div className="flex gap-2">
-              <Link
-                href="/login"
-                className="flex-1 rounded-lg bg-brand-500 py-2 text-center text-xs font-semibold text-[#09090b]"
-              >
-                {t(lang, "dash.signin")}
-              </Link>
-              <Link
-                href="/register"
-                className="flex-1 rounded-lg bg-surface py-2 text-center text-xs font-medium text-foreground"
-              >
-                {t(lang, "dash.createAccount")}
-              </Link>
-            </div>
+            <Link
+              href="/login"
+              className="shrink-0 rounded-md bg-brand-500 px-2.5 py-1 text-[11px] font-semibold text-[#09090b]"
+            >
+              {t(lang, "dash.signin")}
+            </Link>
           </div>
-        )}
-
-        {user && (
+        ) : (
           <>
-            <TodayPnlCard userId={userId} />
-            <div className="rounded-xl border border-border-subtle bg-surface-sunken/30 p-3">
-              <TradingSidebar accounts={accounts} userId={userId} />
-            </div>
+            {/* Identity only on full rail — embedded already has page chrome */}
+            {!embedded && (
+              <div className="flex items-center gap-2 px-0.5">
+                <div className="grid h-7 w-7 shrink-0 place-items-center rounded-md bg-brand-500/15 text-[11px] font-bold text-brand-500">
+                  {user.name.charAt(0).toUpperCase()}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-[12px] font-semibold text-foreground">
+                    {user.name}
+                  </p>
+                  <p className="truncate text-[10px] text-muted">{user.email}</p>
+                </div>
+              </div>
+            )}
+
+            <TodayPnlCard userId={userId} compact />
+            <TradingSidebar
+              accounts={accounts.filter((a) => a.userId === user.id)}
+              userId={userId}
+            />
           </>
         )}
       </div>

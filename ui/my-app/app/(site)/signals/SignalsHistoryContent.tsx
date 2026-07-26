@@ -13,15 +13,17 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import {
   fetchSignalAnalytics,
-  fetchProfitHistoryBulk,
+  fetchSignalProfitHistory,
   computeSignalPnlPercentage,
   computeSignalPnlR,
   type AutotradeSignal,
-  type ProfitHistoryBulkItem,
   type SignalAnalytics,
 } from "@/lib/signals";
 import { useLivePrice } from "@/lib/useLivePrice";
 import { setTimeframe } from "@/lib/timeframe-store";
+
+/** Trades table page size — keeps year-range views from locking the UI. */
+const PAGE_SIZE = 25;
 
 const RANGES = [
   { id: "day", label: "Today", short: "1D" },
@@ -289,27 +291,40 @@ function inferReason(message?: string | null): string {
   return "FLIP";
 }
 
-export default function SignalsHistoryContent() {
+function parseRangeId(value: string | null | undefined): RangeId | null {
+  if (
+    value === "day" ||
+    value === "week" ||
+    value === "month" ||
+    value === "year" ||
+    value === "all"
+  ) {
+    return value;
+  }
+  return null;
+}
+
+export default function SignalsHistoryContent({
+  defaultRange = "day",
+}: {
+  /** Used when URL has no `?range=` (history page uses `"year"`). */
+  defaultRange?: RangeId;
+}) {
   const searchParams = useSearchParams();
   const queryRange = searchParams.get("range");
 
   const initialTf: "5" | "30" = "30";
-  const initialRange: RangeId =
-    queryRange === "day" ||
-    queryRange === "week" ||
-    queryRange === "month" ||
-    queryRange === "year" ||
-    queryRange === "all"
-      ? queryRange
-      : "day";
+  const initialRange: RangeId = parseRangeId(queryRange) ?? defaultRange;
 
   const [tf, setTf] = useState<"5" | "30">(initialTf);
   const [range, setRange] = useState<RangeId>(initialRange);
   const [analytics, setAnalytics] = useState<SignalAnalytics | null>(null);
-  const [bulk, setBulk] = useState<ProfitHistoryBulkItem[]>([]);
+  /** Profit paths loaded on demand (expand / page) — not bulk for whole year. */
+  const [seqById, setSeqById] = useState<Map<number, number[]>>(() => new Map());
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<number | null>(null);
+  const [listPage, setListPage] = useState(1);
   /** Week=day / Month=week / Year=month key; null = entire range */
   const [selectedBandKey, setSelectedBandKey] = useState<string | null>(null);
   const mark = useLivePrice();
@@ -342,16 +357,18 @@ export default function SignalsHistoryContent() {
   }, []);
 
   useEffect(() => {
-    if (
-      queryRange === "day" ||
-      queryRange === "week" ||
-      queryRange === "month" ||
-      queryRange === "year" ||
-      queryRange === "all"
-    ) {
-      setRange(queryRange);
+    const parsed = parseRangeId(queryRange);
+    if (parsed) {
+      setRange(parsed);
+      return;
     }
-  }, [queryRange]);
+    // No ?range= in URL → apply page default and reflect it in the address bar
+    setRange(defaultRange);
+    if (typeof window === "undefined") return;
+    const url = new URL(window.location.href);
+    url.searchParams.set("range", defaultRange);
+    window.history.replaceState({}, "", url.toString());
+  }, [queryRange, defaultRange]);
 
   const patchUrl = (next: { tf?: string; range?: string }) => {
     if (typeof window === "undefined") return;
@@ -365,20 +382,17 @@ export default function SignalsHistoryContent() {
     setRange(r);
     setExpandedId(null);
     setSelectedBandKey(null);
+    setListPage(1);
     patchUrl({ range: r });
   };
 
   const load = useCallback(async () => {
     try {
-      const [a, hist] = await Promise.all([
-        fetchSignalAnalytics({
-          resolution: tf,
-          ...(fromIso ? { from: fromIso } : {}),
-        }),
-        fetchProfitHistoryBulk(tf, fromIso),
-      ]);
+      const a = await fetchSignalAnalytics({
+        resolution: tf,
+        ...(fromIso ? { from: fromIso } : {}),
+      });
       setAnalytics(a);
-      setBulk(hist);
       setError(null);
     } catch {
       setError("Failed to load signal analytics from backend.");
@@ -397,11 +411,24 @@ export default function SignalsHistoryContent() {
   const signals = analytics?.signals ?? [];
   const equityCurve = analytics?.equityCurve ?? [0];
 
-  const bulkById = useMemo(() => {
-    const m = new Map<number, ProfitHistoryBulkItem>();
-    for (const b of bulk) m.set(b.signalId, b);
-    return m;
-  }, [bulk]);
+  const seqLoading = useRef(new Set<number>());
+  const loadSeq = useCallback(async (signalId: number) => {
+    if (seqLoading.current.has(signalId)) return;
+    seqLoading.current.add(signalId);
+    try {
+      const seq = await fetchSignalProfitHistory(signalId);
+      setSeqById((prev) => {
+        if (prev.has(signalId)) return prev;
+        const next = new Map(prev);
+        next.set(signalId, seq);
+        return next;
+      });
+    } catch {
+      /* sparkline stays empty */
+    } finally {
+      seqLoading.current.delete(signalId);
+    }
+  }, []);
 
   const openR = useMemo(() => {
     return signals
@@ -442,6 +469,21 @@ export default function SignalsHistoryContent() {
     });
   }, [selectedBandKey, signals, chartBands]);
 
+  const totalPages = Math.max(1, Math.ceil(filteredSignals.length / PAGE_SIZE));
+  const safePage = Math.min(listPage, totalPages);
+  const pageSignals = useMemo(() => {
+    const start = (safePage - 1) * PAGE_SIZE;
+    return filteredSignals.slice(start, start + PAGE_SIZE);
+  }, [filteredSignals, safePage]);
+
+  useEffect(() => {
+    setListPage(1);
+  }, [selectedBandKey, range, tf]);
+
+  useEffect(() => {
+    if (listPage > totalPages) setListPage(totalPages);
+  }, [listPage, totalPages]);
+
   const m = analytics?.metrics;
   const c = analytics?.counts;
   const br = analytics?.exitBreakdown;
@@ -452,7 +494,7 @@ export default function SignalsHistoryContent() {
         <header className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <Link
-              href="/"
+              href="/dashboard"
               className="text-[11px] font-medium text-brand-500 hover:underline"
             >
               ← Back to desk
@@ -724,7 +766,7 @@ export default function SignalsHistoryContent() {
                 </tr>
               </thead>
               <tbody>
-                {filteredSignals.map((s) => {
+                {pageSignals.map((s) => {
                   const livePct =
                     s.status === "ACTIVE"
                       ? computeSignalPnlPercentage(s, mark)
@@ -735,7 +777,7 @@ export default function SignalsHistoryContent() {
                   const pnlR = computeSignalPnlR(s, mark);
                   const profit = (pnlR ?? pnlPct ?? 0) >= 0;
                   const buy = s.signalType === "BUY";
-                  const seq = bulkById.get(s.id)?.sequencePnlValues ?? [];
+                  const seq = seqById.get(s.id) ?? [];
                   const open = expandedId === s.id;
                   const via = exitLabel(s);
                   const storedMfe =
@@ -749,7 +791,11 @@ export default function SignalsHistoryContent() {
                   return (
                     <Fragment key={s.id}>
                       <tr
-                        onClick={() => setExpandedId(open ? null : s.id)}
+                        onClick={() => {
+                          const next = open ? null : s.id;
+                          setExpandedId(next);
+                          if (next != null) void loadSeq(next);
+                        }}
                         className="cursor-pointer border-b border-border-subtle/60 hover:bg-white/[.02]"
                       >
                         <td className="px-3 py-2.5 font-semibold tabular-nums">
@@ -831,7 +877,11 @@ export default function SignalsHistoryContent() {
                           </div>
                         </td>
                         <td className="px-3 py-2.5">
-                          <MiniSparkline data={seq} />
+                          {seq.length >= 2 ? (
+                            <MiniSparkline data={seq} />
+                          ) : (
+                            <span className="text-[10px] text-muted">—</span>
+                          )}
                         </td>
                         <td className="px-3 py-2.5 text-muted whitespace-nowrap">
                           {fmtTime(s.timestamp)}
@@ -879,6 +929,43 @@ export default function SignalsHistoryContent() {
                 })}
               </tbody>
             </table>
+
+            {filteredSignals.length > PAGE_SIZE && (
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border-subtle px-3 py-2.5">
+                <p className="text-[11px] text-muted">
+                  {(safePage - 1) * PAGE_SIZE + 1}–
+                  {Math.min(safePage * PAGE_SIZE, filteredSignals.length)} of{" "}
+                  {filteredSignals.length}
+                </p>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={safePage <= 1}
+                    onClick={() => {
+                      setListPage((p) => Math.max(1, p - 1));
+                      setExpandedId(null);
+                    }}
+                    className="rounded-lg border border-border-subtle px-3 py-1 text-[11px] font-medium text-foreground transition disabled:cursor-not-allowed disabled:opacity-40 hover:bg-white/[.04]"
+                  >
+                    Prev
+                  </button>
+                  <span className="text-[11px] tabular-nums text-muted">
+                    {safePage} / {totalPages}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={safePage >= totalPages}
+                    onClick={() => {
+                      setListPage((p) => Math.min(totalPages, p + 1));
+                      setExpandedId(null);
+                    }}
+                    className="rounded-lg border border-border-subtle px-3 py-1 text-[11px] font-medium text-foreground transition disabled:cursor-not-allowed disabled:opacity-40 hover:bg-white/[.04]"
+                  >
+                    Next
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>

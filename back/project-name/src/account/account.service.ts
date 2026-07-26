@@ -12,6 +12,14 @@ import { CreateAccountDto } from './dto/create-account.dto';
 import { UpdateAccountDto } from './dto/update-account.dto';
 import { User } from '../user/user.entity';
 import { UserService } from '../user/user.service';
+import { LedgerService } from './ledger.service';
+
+export type BalanceLedgerOpts = {
+  refTable?: string | null;
+  refId?: number | null;
+  externalTxId?: string | null;
+  meta?: Record<string, unknown> | null;
+};
 
 @Injectable()
 export class AccountService {
@@ -21,6 +29,7 @@ export class AccountService {
     @InjectRepository(Account)
     private readonly repo: Repository<Account>,
     private readonly users: UserService,
+    private readonly ledger: LedgerService,
   ) {}
 
   /**
@@ -31,7 +40,9 @@ export class AccountService {
     requester: User,
     requestedUserId?: number,
   ): number {
-    const isAdmin = requester.role?.slug === 'admin';
+    const isAdmin = ['super_admin', 'admin'].includes(
+      requester.role?.slug ?? '',
+    );
     if (requestedUserId != null && isAdmin) {
       if (requestedUserId === requester.id) return requester.id;
       return requestedUserId;
@@ -62,6 +73,10 @@ export class AccountService {
       );
     }
 
+    if (type === 'real') {
+      await this.assertRealTradingAllowed(ownerId, requester);
+    }
+
     const account = this.repo.create({
       label: dto.label,
       type,
@@ -78,13 +93,20 @@ export class AccountService {
     return this.repo.save(account);
   }
 
+  /**
+   * Dashboard / site: always the caller's own accounts.
+   * Admins manage everyone via GET /accounts/admin/all — not here.
+   */
   async findAll(requester: User): Promise<Account[]> {
-    const isAdmin = requester.role?.slug === 'admin';
-    if (isAdmin) return this.repo.find({ order: { createdAt: 'DESC' } });
     return this.repo.find({
       where: { userId: requester.id },
       order: { createdAt: 'DESC' },
     });
+  }
+
+  /** Admin panel: every account across all users. */
+  async findAllAdmin(): Promise<Account[]> {
+    return this.repo.find({ order: { createdAt: 'DESC' } });
   }
 
   async findAllByUser(userId: number): Promise<Account[]> {
@@ -118,7 +140,9 @@ export class AccountService {
     const account = await this.repo.findOne({ where: { id } });
     if (!account) throw new NotFoundException(`Account #${id} not found`);
 
-    const isAdmin = requester.role?.slug === 'admin';
+    const isAdmin = ['super_admin', 'admin'].includes(
+      requester.role?.slug ?? '',
+    );
     const match = account.userId === requester.id;
     this.logger.log(`[FIND-OWNED] accountId=${id} | account.userId=${account.userId} (${typeof account.userId}) | requester.id=${requester.id} (${typeof requester.id}) | match=${match} | isAdmin=${isAdmin} | account.type=${account.type} | account.label=${account.label}`);
 
@@ -131,6 +155,33 @@ export class AccountService {
 
   async findOne(id: number, requester: User): Promise<Account> {
     return this.findOwned(id, requester);
+  }
+
+  /**
+   * Real accounts require KYC approved + Google Authenticator enabled.
+   * Admins bypass when managing other users.
+   */
+  async assertRealTradingAllowed(
+    ownerId: number,
+    requester?: User,
+  ): Promise<void> {
+    const isAdmin = ['super_admin', 'admin'].includes(
+      requester?.role?.slug ?? '',
+    );
+    if (isAdmin && requester && requester.id !== ownerId) return;
+
+    const owner = await this.users.findOne(ownerId);
+    if (!owner) throw new NotFoundException(`User #${ownerId} not found`);
+    if (owner.kycStatus !== 'approved') {
+      throw new ForbiddenException(
+        'Real accounts require KYC approval. Complete KYC in your profile.',
+      );
+    }
+    if (!owner.totpEnabled) {
+      throw new ForbiddenException(
+        'Real accounts require Google Authenticator. Enable 2FA in your profile.',
+      );
+    }
   }
 
   /** Loads an account without any ownership check (system context). */
@@ -152,41 +203,124 @@ export class AccountService {
    * Freezes `amount` from the available balance for an active bet.
    * Returns false if insufficient balance.
    */
-  async freezeBalance(id: number, amount: number): Promise<boolean> {
+  async freezeBalance(
+    id: number,
+    amount: number,
+    opts?: BalanceLedgerOpts,
+  ): Promise<boolean> {
     if (!(amount > 0)) return false;
     const account = await this.findById(id);
+    if (account.type === 'real') {
+      await this.assertRealTradingAllowed(account.userId);
+    }
     const available = Number(account.balance);
     if (available < amount) return false;
     account.balance = available - amount;
     account.frozenBalance = Number(account.frozenBalance) + amount;
     await this.repo.save(account);
+    try {
+      await this.ledger.post({
+        type: 'bet_freeze',
+        direction: 'debit',
+        amount,
+        accountId: account.id,
+        userId: account.userId,
+        currency: account.currency ?? 'USDT',
+        balanceAfter: Number(account.balance),
+        refTable: opts?.refTable ?? null,
+        refId: opts?.refId ?? null,
+        externalTxId: opts?.externalTxId ?? null,
+        meta: opts?.meta ?? null,
+      });
+    } catch (err) {
+      this.logger.warn(`ledger bet_freeze failed: ${String(err)}`);
+    }
     return true;
   }
 
   /** Unfreezes the given amount (e.g. on bet cancellation). */
-  async unfreezeBalance(id: number, amount: number): Promise<void> {
+  async unfreezeBalance(
+    id: number,
+    amount: number,
+    opts?: BalanceLedgerOpts,
+  ): Promise<void> {
     const account = await this.findById(id);
     const frozen = Number(account.frozenBalance);
     const unfreeze = Math.min(amount, frozen);
     account.frozenBalance = frozen - unfreeze;
     account.balance = Number(account.balance) + unfreeze;
     await this.repo.save(account);
+    if (unfreeze > 0) {
+      try {
+        await this.ledger.post({
+          type: 'bet_unfreeze',
+          direction: 'credit',
+          amount: unfreeze,
+          accountId: account.id,
+          userId: account.userId,
+          currency: account.currency ?? 'USDT',
+          balanceAfter: Number(account.balance),
+          refTable: opts?.refTable ?? null,
+          refId: opts?.refId ?? null,
+          externalTxId: opts?.externalTxId ?? null,
+          meta: opts?.meta ?? null,
+        });
+      } catch (err) {
+        this.logger.warn(`ledger bet_unfreeze failed: ${String(err)}`);
+      }
+    }
   }
 
   /**
    * Payout after bet resolves. The frozen amount is unfrozen, and the
    * win/loss delta is applied to the available balance.
+   * Returns realizedPnlUsd (= frozen * pnlPct/100) for callers to store on Bet.
    */
-  async resolvePayout(id: number, frozenAmount: number, pnlPct: number): Promise<void> {
+  async resolvePayout(
+    id: number,
+    frozenAmount: number,
+    pnlPct: number,
+    opts?: BalanceLedgerOpts,
+  ): Promise<{ payout: number; realizedPnlUsd: number }> {
     const account = await this.findById(id);
     const frozen = Number(account.frozenBalance);
     const unfreeze = Math.min(frozenAmount, frozen);
     account.frozenBalance = frozen - unfreeze;
 
     // Return the frozen amount + P&L% of the frozen amount as payout
+    const realizedPnlUsd = unfreeze * (pnlPct / 100);
     const payout = unfreeze * (1 + pnlPct / 100);
-    account.balance = Number(account.balance) + Math.max(0, payout);
+    const credited = Math.max(0, payout);
+    account.balance = Number(account.balance) + credited;
     await this.repo.save(account);
+
+    if (credited > 0 || realizedPnlUsd !== 0) {
+      try {
+        await this.ledger.post({
+          type: 'bet_payout',
+          direction: 'credit',
+          amount: credited > 0 ? credited : Math.abs(realizedPnlUsd) || 0.000001,
+          accountId: account.id,
+          userId: account.userId,
+          currency: account.currency ?? 'USDT',
+          balanceAfter: Number(account.balance),
+          refTable: opts?.refTable ?? null,
+          refId: opts?.refId ?? null,
+          externalTxId: opts?.externalTxId ?? null,
+          meta: {
+            ...(opts?.meta ?? {}),
+            pnlPct,
+            realizedPnlUsd,
+            frozenAmount: unfreeze,
+            payout: credited,
+          },
+        });
+      } catch (err) {
+        this.logger.warn(`ledger bet_payout failed: ${String(err)}`);
+      }
+    }
+
+    return { payout: credited, realizedPnlUsd };
   }
 
   async update(

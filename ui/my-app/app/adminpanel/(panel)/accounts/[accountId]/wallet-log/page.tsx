@@ -1,7 +1,12 @@
 import { redirect } from "next/navigation";
 import Link from "next/link";
 import { verifyAdminSession } from "@/lib/dal";
-import { getAccountDeposits, type WalletDepositView } from "@/lib/dal";
+import {
+  getAccountDeposits,
+  getAccountLedger,
+  getExchangeOps,
+  type WalletDepositView,
+} from "@/lib/dal";
 import {
   DEPOSIT_NETWORKS,
   EXPLORER_ADDRESS_URL,
@@ -13,6 +18,8 @@ import {
   truncateAddress,
   type DepositNetwork,
 } from "@/lib/networks";
+import { ToobitOpsPanel } from "./toobit-ops-panel";
+import { AccountingPanel } from "./accounting-panel";
 
 function NetworkBadge({ network }: { network: DepositNetwork }) {
   const styles = NETWORK_STYLES[network];
@@ -56,7 +63,11 @@ export default async function WalletLogPage({
 
   const { accountId: rawId } = await params;
   const accountId = Number(rawId);
-  const deposits = await getAccountDeposits(accountId);
+  const [deposits, ledger, exchangeOps] = await Promise.all([
+    getAccountDeposits(accountId),
+    getAccountLedger(accountId),
+    getExchangeOps(accountId),
+  ]);
 
   const byNetwork = DEPOSIT_NETWORKS.map((network) => ({
     network,
@@ -113,6 +124,13 @@ export default async function WalletLogPage({
         </div>
       </header>
 
+      <ToobitOpsPanel accountId={accountId} />
+
+      <AccountingPanel ledger={ledger} exchangeOps={exchangeOps} />
+
+      <h2 className="mb-3 text-sm font-semibold text-zinc-300">
+        On-chain deposits
+      </h2>
       <div className="overflow-hidden rounded-xl border border-white/[.1]">
         <table className="w-full text-left text-sm">
           <thead className="bg-white/[.04] text-zinc-400">

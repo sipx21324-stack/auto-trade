@@ -22,6 +22,12 @@ async function getProfile() {
       name: string;
       email: string;
       role?: { name: string; slug: string } | null;
+      totpEnabled?: boolean;
+      kycStatus?: string;
+      notifyTelegram?: boolean;
+      notifyEmail?: boolean;
+      telegramId?: string | null;
+      googleId?: string | null;
     };
   } catch {
     return null;

@@ -1,5 +1,12 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsEmail, IsOptional, IsString, MinLength } from 'class-validator';
+import {
+  IsBoolean,
+  IsEmail,
+  IsInt,
+  IsOptional,
+  IsString,
+  MinLength,
+} from 'class-validator';
 
 export class UpdateUserDto {
   @ApiProperty({ required: false, example: 'John Doe' })
@@ -19,5 +26,11 @@ export class UpdateUserDto {
 
   @ApiProperty({ required: false, example: 1 })
   @IsOptional()
+  @IsInt()
   roleId?: number;
+
+  @ApiProperty({ required: false, example: true })
+  @IsOptional()
+  @IsBoolean()
+  isActive?: boolean;
 }

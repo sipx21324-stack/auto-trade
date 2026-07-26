@@ -21,6 +21,7 @@ import TradingTerminal, {
 import AIChatSidebar from "./AIChatSidebar";
 import DashboardSidebar from "./DashboardSidebar";
 import SupportChatWidget from "./SupportChatWidget";
+import ConnectTelegramButton from "./ConnectTelegramButton";
 import HealthStatus from "@/app/(site)/health-status";
 import type { AutotradeSignal } from "@/lib/signals";
 import type { Account } from "@/lib/types";
@@ -33,11 +34,9 @@ import { closeAllBets, getAnonymousUserId } from "@/lib/bets";
 import { useLanguage } from "@/lib/i18n/context";
 import { langMeta, t } from "@/lib/i18n/register";
 
-type MobileSheet = "desk" | "ai" | null;
-
 /**
- * Chart-first trading desk.
- * One job: show the market large; signal + trade open together on demand.
+ * Desktop chart-first trading desk.
+ * Mobile uses /dashboard routes + MobileDeskHome (no chart).
  */
 export default function ChartWithSignals({
   profile,
@@ -48,7 +47,6 @@ export default function ChartWithSignals({
 }) {
   const [signals, setSignals] = useState<AutotradeSignal[]>([]);
   const [currentPrice, setCurrentPrice] = useState<number | null>(null);
-  /** Product lock: Bitcoin only */
   const chartSymbolId = DEFAULT_MARKET_SYMBOL_ID;
   const chartSymbol = resolveMarketSymbol(chartSymbolId);
   const [railOpen, setRailOpen] = useState(true);
@@ -62,8 +60,6 @@ export default function ChartWithSignals({
   });
   const [closingAll, startCloseAll] = useTransition();
   const [aiOpen, setAiOpen] = useState(true);
-  const [mobileSheet, setMobileSheet] = useState<MobileSheet>(null);
-  const [isLg, setIsLg] = useState(false);
   const { lang } = useLanguage();
   const dir = langMeta[lang].dir;
 
@@ -92,14 +88,6 @@ export default function ChartWithSignals({
   };
 
   useEffect(() => {
-    const mq = window.matchMedia("(min-width: 1024px)");
-    const sync = () => setIsLg(mq.matches);
-    sync();
-    mq.addEventListener("change", sync);
-    return () => mq.removeEventListener("change", sync);
-  }, []);
-
-  useEffect(() => {
     const fetchPrice = async () => {
       try {
         const res = await api.get(`/market/ticker/${chartSymbolId}`);
@@ -118,11 +106,6 @@ export default function ChartWithSignals({
   const activeSignal = signals[0] ?? null;
   const chartTf = "5" as const;
   const signalDirection = activeSignal?.signalType;
-  const desktopRailLive = isLg && railOpen;
-  const needHiddenSignalLoader =
-    !desktopRailLive && mobileSheet !== "desk";
-
-  const closeMobile = () => setMobileSheet(null);
 
   const renderSignalColumn = () => (
     <section className="flex h-full min-h-0 w-full flex-col gap-2 overflow-y-auto scroll-thin p-2 sm:p-3">
@@ -138,7 +121,6 @@ export default function ChartWithSignals({
       <Link
         href={`/signals?tf=${chartTf}`}
         className="group flex shrink-0 items-center justify-between gap-2 rounded-xl border border-brand-500/25 bg-brand-500 px-3 py-2.5 text-[#09090b] shadow-[0_0_24px_-8px_rgb(4_172_121_/_0.4)] transition hover:bg-brand-400 hover:shadow-[0_0_28px_-6px_rgb(29_191_142_/_0.35)]"
-        onClick={closeMobile}
       >
         <span className="flex items-center gap-2">
           <History size={15} className="shrink-0" />
@@ -182,7 +164,6 @@ export default function ChartWithSignals({
 
   return (
     <div className="relative flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden">
-      {/* ── Compact toolbar ─────────────────────────────────────── */}
       <header className="flex shrink-0 items-center gap-2 border-b border-border-subtle px-3 py-2 sm:gap-3 sm:px-4">
         <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
           <div className="flex min-w-0 items-center gap-2">
@@ -192,7 +173,10 @@ export default function ChartWithSignals({
             <span className="rounded-md border border-brand-500/20 bg-brand-500/10 px-1.5 py-0.5 text-[10px] font-bold text-brand-400">
               5m
             </span>
-            <span className="hidden h-1 w-1 rounded-full bg-accent-500 sm:inline-block" aria-hidden />
+            <span
+              className="hidden h-1 w-1 rounded-full bg-accent-500 sm:inline-block"
+              aria-hidden
+            />
           </div>
           {currentPrice != null && (
             <span className="tabular-nums text-sm font-medium text-foreground/90">
@@ -226,6 +210,12 @@ export default function ChartWithSignals({
 
           <SupportChatWidget loggedIn={Boolean(profile)} variant="toolbar" />
 
+          {profile && (
+            <ConnectTelegramButton
+              telegramLinked={Boolean(profile.telegramId)}
+            />
+          )}
+
           <button
             type="button"
             onClick={() => setAiOpen((v) => !v)}
@@ -252,13 +242,14 @@ export default function ChartWithSignals({
           >
             <Wallet size={14} />
             <span>
-              {railOpen ? t(lang, "chart.hidePanel") : t(lang, "chart.tradePanel")}
+              {railOpen
+                ? t(lang, "chart.hidePanel")
+                : t(lang, "chart.tradePanel")}
             </span>
           </button>
         </div>
       </header>
-    
-      {/* ── Body: chart + optional rail ─────────────────────────── */}
+
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           <div className="relative min-h-0 flex-1 overflow-hidden">
@@ -279,7 +270,6 @@ export default function ChartWithSignals({
             </a>
           </div>
 
-          {/* Collapsible positions strip — summary always visible */}
           <div
             className={`shrink-0 border-t border-border-subtle bg-surface transition-[height] duration-200 ease-out ${
               terminalOpen ? "h-[min(42vh,320px)]" : "h-11"
@@ -292,7 +282,10 @@ export default function ChartWithSignals({
                 className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-1.5 py-1.5 text-left transition hover:bg-surface-sunken/60"
                 aria-expanded={terminalOpen}
               >
-                <ChartCandlestick size={14} className="shrink-0 text-brand-400" />
+                <ChartCandlestick
+                  size={14}
+                  className="shrink-0 text-brand-400"
+                />
                 <span className="text-[12px] font-semibold text-foreground">
                   {t(lang, "chart.positions")}
                 </span>
@@ -339,7 +332,9 @@ export default function ChartWithSignals({
                 className="shrink-0 rounded-md border border-loss-500/30 bg-loss-500/10 px-2.5 py-1.5 text-[10px] font-semibold text-loss-500 transition hover:bg-loss-500/20 disabled:cursor-not-allowed disabled:opacity-40"
                 title={t(lang, "chart.closeAllTitle")}
               >
-                {closingAll ? t(lang, "chart.closing") : t(lang, "chart.closeAll")}
+                {closingAll
+                  ? t(lang, "chart.closing")
+                  : t(lang, "chart.closeAll")}
               </button>
             </div>
 
@@ -363,8 +358,7 @@ export default function ChartWithSignals({
           </div>
         </div>
 
-        {/* Desktop right rail — Signal | Trade side by side */}
-        {desktopRailLive && (
+        {railOpen && (
           <aside className="flex w-[min(640px,46vw)] min-w-[520px] shrink-0 flex-col overflow-hidden border-l border-border-subtle bg-surface">
             <div className="flex shrink-0 items-center gap-2 border-b border-border-subtle px-3 py-2.5">
               <Signal size={14} className="text-brand-400" />
@@ -385,18 +379,16 @@ export default function ChartWithSignals({
             </div>
           </aside>
         )}
+
+        {!railOpen && (
+          <div className="sr-only" aria-hidden>
+            <AutotradePanel onSignalsLoaded={handleSignalsLoaded} />
+          </div>
+        )}
       </div>
 
-      {/* Keep one signal feed mounted when the visible panel is elsewhere */}
-      {needHiddenSignalLoader && (
-        <div className="sr-only" aria-hidden>
-          <AutotradePanel onSignalsLoaded={handleSignalsLoaded} />
-        </div>
-      )}
-
-      {/* Desktop AI drawer */}
       {aiOpen && (
-        <div className="absolute inset-y-0 left-0 z-30 hidden w-[320px] flex-col border-r border-border-subtle bg-surface shadow-xl md:flex">
+        <div className="absolute inset-y-0 left-0 z-30 flex w-[320px] flex-col border-r border-border-subtle bg-surface shadow-xl">
           <div className="flex items-center justify-between border-b border-border-subtle px-3 py-2">
             <span className="text-xs font-semibold text-foreground">
               {t(lang, "chart.aiAnalysis")}
@@ -412,90 +404,6 @@ export default function ChartWithSignals({
           </div>
           <div className="min-h-0 flex-1 overflow-hidden">
             <AIChatSidebar embedded />
-          </div>
-        </div>
-      )}
-
-      {/* Mobile bottom bar */}
-      <nav className="flex shrink-0 items-center justify-around border-t border-border-subtle bg-surface px-1 py-1.5 lg:hidden">
-        <button
-          type="button"
-          onClick={() =>
-            setMobileSheet((cur) => (cur === "desk" ? null : "desk"))
-          }
-          className={`flex flex-1 flex-col items-center gap-0.5 rounded-lg py-1.5 text-[10px] font-semibold transition ${
-            mobileSheet === "desk"
-              ? "text-brand-500"
-              : "text-muted hover:text-foreground"
-          }`}
-        >
-          <Wallet size={18} />
-          {t(lang, "chart.desk")}
-        </button>
-        <button
-          type="button"
-          onClick={() =>
-            setMobileSheet((cur) => (cur === "ai" ? null : "ai"))
-          }
-          className={`flex flex-1 flex-col items-center gap-0.5 rounded-lg py-1.5 text-[10px] font-semibold transition ${
-            mobileSheet === "ai"
-              ? "text-brand-500"
-              : "text-muted hover:text-foreground"
-          }`}
-        >
-          <Bot size={18} />
-          {t(lang, "chart.ai")}
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setMobileSheet(null);
-            setTerminalOpen((v) => !v);
-          }}
-          className={`flex flex-1 flex-col items-center gap-0.5 rounded-lg py-1.5 text-[10px] font-semibold transition ${
-            terminalOpen ? "text-brand-500" : "text-muted hover:text-foreground"
-          }`}
-        >
-          <ChartCandlestick size={18} />
-          {t(lang, "chart.positions")}
-        </button>
-      </nav>
-
-      {/* Mobile sheet */}
-      {mobileSheet && (
-        <div className="absolute inset-0 z-40 flex flex-col justify-end lg:hidden">
-          <button
-            type="button"
-            className="absolute inset-0 bg-black/40"
-            aria-label={t(lang, "chart.closePanel")}
-            onClick={closeMobile}
-          />
-          <div className="relative flex max-h-[78vh] flex-col overflow-hidden rounded-t-2xl border-t border-border-subtle bg-surface shadow-2xl">
-            <div className="flex items-center justify-between border-b border-border-subtle px-4 py-3">
-              <span className="text-sm font-semibold text-foreground">
-                {mobileSheet === "desk"
-                  ? t(lang, "chart.signalTrade")
-                  : t(lang, "chart.aiAnalysis")}
-              </span>
-              <button
-                type="button"
-                onClick={closeMobile}
-                className="rounded-md p-1.5 text-muted hover:bg-surface-sunken hover:text-foreground"
-                aria-label={t(lang, "chart.close")}
-              >
-                <X size={18} />
-              </button>
-            </div>
-            <div className="min-h-0 flex-1 overflow-hidden">
-              {mobileSheet === "desk" && (
-                <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto scroll-thin p-2">
-                  {renderSignalColumn()}
-                  <div className="gold-rule shrink-0" aria-hidden />
-                  {renderTradeColumn()}
-                </div>
-              )}
-              {mobileSheet === "ai" && <AIChatSidebar embedded />}
-            </div>
           </div>
         </div>
       )}

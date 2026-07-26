@@ -11,10 +11,10 @@ export class CreateUserDto {
   @IsEmail()
   email: string;
 
-  @ApiProperty({ example: 'secret123', minLength: 6 })
-  @IsNotEmpty()
+  @ApiProperty({ example: 'secret123', minLength: 6, required: false })
+  @IsOptional()
   @MinLength(6)
-  password: string;
+  password?: string;
 
   @ApiProperty({ required: false, example: 1 })
   @IsOptional()

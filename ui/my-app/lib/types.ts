@@ -49,6 +49,8 @@ export type ProfileUser = {
   name: string;
   email: string;
   role?: { name: string; slug: string } | null;
+  telegramId?: string | null;
+  telegramUsername?: string | null;
 };
 
 /** A community "bet" placed against an upcoming/active autotrade signal. */

@@ -10,12 +10,19 @@ import { DepositAddress, WalletDeposit, WalletState } from './wallet.entity';
 import { HdWalletService } from './hd-wallet.service';
 import { TronGridService } from './trongrid.service';
 import { EvmRpcService, type EvmNetwork } from './evm-rpc.service';
+import { EvmSendService } from './evm-send.service';
+import { GasWalletService } from './gas-wallet.service';
 import { AccountService } from '../account/account.service';
 import { TransactionService } from '../account/transaction.service';
+import { LedgerService } from '../account/ledger.service';
+import { LBankService } from '../lbank/lbank.service';
+import { ToobitService } from '../toobit/toobit.service';
+import { ExchangeOpsService } from './exchange-ops.service';
 import {
   DEPOSIT_NETWORKS,
   DepositNetwork,
   EXPLORER_ADDRESS_URL,
+  EXPLORER_TX_URL,
   NETWORK_LABELS,
   creditNote,
   isDepositNetwork,
@@ -55,6 +62,12 @@ export class WalletService {
     private readonly transactions: TransactionService,
     private readonly tron: TronGridService,
     private readonly evm: EvmRpcService,
+    private readonly evmSend: EvmSendService,
+    private readonly gasWallet: GasWalletService,
+    private readonly lbank: LBankService,
+    private readonly toobit: ToobitService,
+    private readonly ledger: LedgerService,
+    private readonly exchangeOps: ExchangeOpsService,
     private readonly config: ConfigService,
   ) {
     const raw = (this.config.get<string>('WALLET_NETWORKS') ??
@@ -320,6 +333,12 @@ export class WalletService {
       account.id,
       Number(deposit.amount),
       creditNote(network, deposit.txId),
+      {
+        refTable: 'wallet_deposits',
+        refId: deposit.id,
+        externalTxId: deposit.txId,
+        meta: { network },
+      },
     );
 
     deposit.status = 'credited';
@@ -392,6 +411,290 @@ export class WalletService {
       );
     }
     return credited;
+  }
+
+  /**
+   * Admin: on-chain USDT transfer from an account deposit address → LBank deposit address.
+   * Default network BEP20. Does not debit the ledger (funds leave the HD address).
+   */
+  async transferToLbank(params: {
+    accountId: number;
+    network?: EvmNetwork;
+    amount: number;
+  }) {
+    const network: EvmNetwork =
+      params.network === 'erc20' ? 'erc20' : 'bep20';
+    const amount = Number(params.amount);
+    if (!(amount > 0)) {
+      throw new BadRequestException('amount must be > 0');
+    }
+
+    const account = await this.accounts.findById(params.accountId);
+    if (account.type !== 'real') {
+      throw new BadRequestException('Only real accounts have deposit wallets');
+    }
+
+    const addrRow = await this.getOrAssignAddress(account.id, network);
+    const derived = this.hd.deriveForNetwork(
+      this.masterSeed,
+      network,
+      addrRow.index,
+    );
+    if (derived.address.toLowerCase() !== addrRow.address.toLowerCase()) {
+      throw new BadRequestException(
+        'Derived address mismatch — refuse to sign (check WALLET_MASTER_SEED)',
+      );
+    }
+
+    const onChain = await this.evm.getUsdtBalance(network, addrRow.address);
+    if (onChain + 1e-8 < amount) {
+      throw new BadRequestException(
+        `On-chain ${network} USDT is ${onChain}, need ${amount}`,
+      );
+    }
+
+    const deposit = await this.lbank.getDepositAddress('usdt', network);
+    if (!/^0x[a-fA-F0-9]{40}$/.test(deposit.address)) {
+      throw new BadRequestException(
+        `LBank returned non-EVM deposit address: ${deposit.address}`,
+      );
+    }
+
+    const sent = await this.evmSend.sendUsdt({
+      network,
+      privateKeyHex: derived.privateKey,
+      to: deposit.address,
+      amount,
+    });
+
+    this.logger.warn(
+      `Admin transferred ${amount} USDT ${network} account#${account.id} → LBank ${deposit.address} tx=${sent.txId}`,
+    );
+
+    return {
+      ...sent,
+      accountId: account.id,
+      lbank: {
+        address: deposit.address,
+        memo: deposit.memo,
+        networkName: deposit.networkName,
+        coin: deposit.coin,
+      },
+      remainingOnChainApprox: Math.max(0, onChain - amount),
+      explorerFrom: EXPLORER_ADDRESS_URL[network](addrRow.address),
+      explorerTx: EXPLORER_TX_URL[network](sent.txId),
+    };
+  }
+
+  /** Admin preview: balances + LBank deposit address (no send). */
+  async transferToLbankPreview(params: {
+    accountId: number;
+    network?: EvmNetwork;
+  }) {
+    const network: EvmNetwork =
+      params.network === 'erc20' ? 'erc20' : 'bep20';
+    const addrRow = await this.getOrAssignAddress(params.accountId, network);
+    const onChainUsdt = await this.evm.getUsdtBalance(network, addrRow.address);
+    const native = await this.evmSend.getNativeBalance(network, addrRow.address);
+    const lbank = await this.lbank.getDepositAddress('usdt', network);
+    const spot = await this.lbank.getSpotUsdt();
+    return {
+      accountId: params.accountId,
+      network,
+      fromAddress: addrRow.address,
+      onChainUsdt,
+      nativeBalance: native,
+      nativeSymbol: network === 'bep20' ? 'BNB' : 'ETH',
+      lbankDeposit: lbank,
+      lbankSpotUsdt: spot.usable,
+    };
+  }
+
+  /**
+   * Admin: on-chain USDT from account HD wallet → Toobit deposit address.
+   * BEP20 maps to Toobit chainType BSC.
+   */
+  async transferToToobit(params: {
+    accountId: number;
+    network?: EvmNetwork;
+    amount: number;
+  }) {
+    const network: EvmNetwork =
+      params.network === 'erc20' ? 'erc20' : 'bep20';
+    const amount = Number(params.amount);
+    if (!(amount > 0)) {
+      throw new BadRequestException('amount must be > 0');
+    }
+
+    const account = await this.accounts.findById(params.accountId);
+    if (account.type !== 'real') {
+      throw new BadRequestException('Only real accounts have deposit wallets');
+    }
+
+    const addrRow = await this.getOrAssignAddress(account.id, network);
+    const derived = this.hd.deriveForNetwork(
+      this.masterSeed,
+      network,
+      addrRow.index,
+    );
+    if (derived.address.toLowerCase() !== addrRow.address.toLowerCase()) {
+      throw new BadRequestException(
+        'Derived address mismatch — refuse to sign (check WALLET_MASTER_SEED)',
+      );
+    }
+
+    const onChain = await this.evm.getUsdtBalance(network, addrRow.address);
+    if (onChain + 1e-8 < amount) {
+      throw new BadRequestException(
+        `On-chain ${network} USDT is ${onChain}, need ${amount}`,
+      );
+    }
+
+    const deposit = await this.toobit.getDepositAddress('USDT', network);
+    if (!/^0x[a-fA-F0-9]{40}$/.test(deposit.address)) {
+      throw new BadRequestException(
+        `Toobit returned non-EVM deposit address: ${deposit.address}`,
+      );
+    }
+    if (deposit.minQuantity != null && amount < Number(deposit.minQuantity)) {
+      throw new BadRequestException(
+        `Amount ${amount} below Toobit min deposit ${deposit.minQuantity}`,
+      );
+    }
+
+    // BSC only: top up BNB from master gas wallet if deposit address is dry
+    let gasTopup: Awaited<
+      ReturnType<GasWalletService['ensureBnbGas']>
+    > | null = null;
+    if (network === 'bep20') {
+      gasTopup = await this.gasWallet.ensureBnbGas(addrRow.address);
+    }
+
+    const sent = await this.evmSend.sendUsdt({
+      network,
+      privateKeyHex: derived.privateKey,
+      to: deposit.address,
+      amount,
+    });
+
+    this.logger.warn(
+      `Admin transferred ${amount} USDT ${network} account#${account.id} → Toobit ${deposit.address} (${deposit.chainType}) tx=${sent.txId}`,
+    );
+
+    try {
+      await this.exchangeOps.record({
+        venue: 'toobit',
+        op: 'transfer_to_exchange',
+        accountId: account.id,
+        userId: account.userId,
+        amount,
+        externalId: sent.txId,
+        status: 'submitted',
+        meta: {
+          network,
+          toAddress: deposit.address,
+          chainType: deposit.chainType,
+          explorerTx: EXPLORER_TX_URL[network](sent.txId),
+          gasTopup: gasTopup ?? null,
+        },
+      });
+      await this.ledger.post({
+        type: 'transfer_to_exchange',
+        direction: 'debit',
+        amount,
+        accountId: account.id,
+        userId: account.userId,
+        currency: 'USDT',
+        balanceAfter: Number(account.balance),
+        externalTxId: sent.txId,
+        refTable: 'exchange_ops',
+        meta: {
+          venue: 'toobit',
+          network,
+          custody: 'hd_to_exchange',
+          note: 'On-chain HD → Toobit; platform ledger balance unchanged',
+        },
+      });
+    } catch (err) {
+      this.logger.warn(`accounting transferToToobit failed: ${String(err)}`);
+    }
+
+    return {
+      ...sent,
+      accountId: account.id,
+      exchange: 'toobit',
+      gasTopup,
+      toobit: {
+        address: deposit.address,
+        memo: deposit.memo,
+        chainType: deposit.chainType,
+        coin: deposit.coin,
+        minQuantity: deposit.minQuantity,
+      },
+      remainingOnChainApprox: Math.max(0, onChain - amount),
+      explorerFrom: EXPLORER_ADDRESS_URL[network](addrRow.address),
+      explorerTx: EXPLORER_TX_URL[network](sent.txId),
+    };
+  }
+
+  async transferToToobitPreview(params: {
+    accountId: number;
+    network?: EvmNetwork;
+  }) {
+    const network: EvmNetwork =
+      params.network === 'erc20' ? 'erc20' : 'bep20';
+    const addrRow = await this.getOrAssignAddress(params.accountId, network);
+    const onChainUsdt = await this.evm.getUsdtBalance(network, addrRow.address);
+    const native = await this.evmSend.getNativeBalance(network, addrRow.address);
+    const toobitDeposit = await this.toobit.getDepositAddress('USDT', network);
+    const spot = await this.toobit.getSpotUsdt();
+    let gasWallet: Awaited<
+      ReturnType<GasWalletService['getStatus']>
+    > | null = null;
+    if (network === 'bep20') {
+      try {
+        gasWallet = await this.gasWallet.getStatus();
+      } catch (err) {
+        this.logger.warn(
+          `Gas wallet status unavailable: ${(err as Error).message}`,
+        );
+      }
+    }
+    return {
+      accountId: params.accountId,
+      network,
+      exchange: 'toobit',
+      fromAddress: addrRow.address,
+      onChainUsdt,
+      nativeBalance: native,
+      nativeSymbol: network === 'bep20' ? 'BNB' : 'ETH',
+      needsGasTopup: network === 'bep20' && native < (gasWallet?.minBnb ?? 0.0004),
+      gasWallet,
+      toobitDeposit,
+      toobitSpotUsdt: spot.usable,
+    };
+  }
+
+  /** Admin: BSC master gas wallet status. */
+  getBscGasWalletStatus() {
+    return this.gasWallet.getStatus();
+  }
+
+  /** Admin: manually top up BNB onto an account deposit address. */
+  async topupAccountBnb(accountId: number, amount?: number) {
+    const addrRow = await this.getOrAssignAddress(accountId, 'bep20');
+    const amt = amount != null && amount > 0 ? amount : this.gasWallet.topupBnb;
+    const topup = await this.gasWallet.sendBnb(addrRow.address, amt);
+    const balanceAfter = await this.evmSend.getNativeBalance(
+      'bep20',
+      addrRow.address,
+    );
+    return {
+      accountId,
+      address: addrRow.address,
+      balanceAfter,
+      topup,
+    };
   }
 
   private async ensureState(network: DepositNetwork): Promise<WalletState> {

@@ -42,6 +42,23 @@ export class Bet {
   @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true })
   pnlPercentage: number;
 
+  /**
+   * Realized USD PnL vs frozen notional: frozenAmount * pnlPercentage / 100.
+   * Set when the bet is settled (WON/LOST).
+   */
+  @Column({ type: 'decimal', precision: 18, scale: 6, nullable: true })
+  realizedPnlUsd: number | null;
+
+  /**
+   * How the bet was settled:
+   * signal | manual_close | close_all | cancelled
+   */
+  @Column({ type: 'varchar', length: 32, nullable: true })
+  exitReason: string | null;
+
+  @Column({ type: 'timestamptz', nullable: true })
+  closedAt: Date | null;
+
   @Column({ type: 'int', nullable: true })
   signalId: number | null;
 

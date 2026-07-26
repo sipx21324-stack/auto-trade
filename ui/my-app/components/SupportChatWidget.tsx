@@ -15,8 +15,8 @@ import {
 
 type Props = {
   loggedIn: boolean;
-  /** Compact toolbar button (chart header) vs floating FAB */
-  variant?: "toolbar" | "fab";
+  /** toolbar = desktop header · fab = floating · page = full-page in bottom-nav route */
+  variant?: "toolbar" | "fab" | "page";
 };
 
 function SupportPanel({
@@ -28,15 +28,18 @@ function SupportPanel({
   setMessages,
   subject,
   setSubject,
+  embedded = false,
 }: {
   loggedIn: boolean;
-  onClose: () => void;
+  onClose?: () => void;
   ticket: SupportTicket | null;
   setTicket: (t: SupportTicket | null) => void;
   messages: SupportMessage[];
   setMessages: React.Dispatch<React.SetStateAction<SupportMessage[]>>;
   subject: string;
   setSubject: (s: string) => void;
+  /** Inline page (no overlay) for /dashboard/support */
+  embedded?: boolean;
 }) {
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
@@ -48,6 +51,7 @@ function SupportPanel({
   }, [messages.length]);
 
   useEffect(() => {
+    if (!onClose) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
@@ -86,21 +90,15 @@ function SupportPanel({
     }
   }
 
-  return (
-    <div
-      className="fixed inset-0 z-[200] flex items-end justify-center sm:items-center sm:justify-end sm:p-6"
-      role="presentation"
-    >
-      <button
-        type="button"
-        className="absolute inset-0 bg-[#09090b]/55 backdrop-blur-[2px]"
-        aria-label="بستن"
-        onClick={onClose}
-      />
+  const shell = (
       <div
-        className="relative z-10 flex h-[min(78vh,560px)] w-full max-w-md flex-col overflow-hidden rounded-t-2xl border border-border-subtle bg-surface shadow-2xl sm:rounded-2xl"
-        role="dialog"
-        aria-modal="true"
+        className={
+          embedded
+            ? "flex h-full min-h-0 w-full flex-col overflow-hidden bg-surface"
+            : "relative z-10 flex h-[min(78vh,560px)] w-full max-w-md flex-col overflow-hidden rounded-t-2xl border border-border-subtle bg-surface shadow-2xl sm:rounded-2xl"
+        }
+        role={embedded ? undefined : "dialog"}
+        aria-modal={embedded ? undefined : true}
         aria-label="پشتیبانی زنده"
       >
         <div className="flex items-center justify-between border-b border-border-subtle px-3 py-2.5">
@@ -117,14 +115,16 @@ function SupportPanel({
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-md p-1.5 text-muted hover:bg-surface-sunken hover:text-foreground"
-            aria-label="بستن"
-          >
-            <X size={16} />
-          </button>
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-md p-1.5 text-muted hover:bg-surface-sunken hover:text-foreground"
+              aria-label="بستن"
+            >
+              <X size={16} />
+            </button>
+          )}
         </div>
 
         {!loggedIn ? (
@@ -219,6 +219,22 @@ function SupportPanel({
           </>
         )}
       </div>
+  );
+
+  if (embedded) return shell;
+
+  return (
+    <div
+      className="fixed inset-0 z-[200] flex items-end justify-center sm:items-center sm:justify-end sm:p-6"
+      role="presentation"
+    >
+      <button
+        type="button"
+        className="absolute inset-0 bg-[#09090b]/55 backdrop-blur-[2px]"
+        aria-label="بستن"
+        onClick={onClose}
+      />
+      {shell}
     </div>
   );
 }
@@ -228,13 +244,10 @@ export default function SupportChatWidget({
   variant = "toolbar",
 }: Props) {
   const [open, setOpen] = useState(false);
-  const [mounted, setMounted] = useState(false);
   const [unread, setUnread] = useState(0);
   const [ticket, setTicket] = useState<SupportTicket | null>(null);
   const [messages, setMessages] = useState<SupportMessage[]>([]);
   const [subject, setSubject] = useState("پشتیبانی");
-
-  useEffect(() => setMounted(true), []);
 
   const refreshUnread = useCallback(async () => {
     if (!loggedIn) {
@@ -273,16 +286,36 @@ export default function SupportChatWidget({
   }, [refreshUnread]);
 
   useEffect(() => {
+    if (variant === "page") {
+      void loadThread();
+      const id = window.setInterval(() => void loadThread(), 4000);
+      return () => window.clearInterval(id);
+    }
     if (!open || !loggedIn) return;
     void loadThread();
     const id = window.setInterval(() => void loadThread(), 4000);
     return () => window.clearInterval(id);
-  }, [open, loggedIn, loadThread]);
+  }, [open, loggedIn, loadThread, variant]);
+
+  if (variant === "page") {
+    return (
+      <SupportPanel
+        loggedIn={loggedIn}
+        embedded
+        ticket={ticket}
+        setTicket={setTicket}
+        messages={messages}
+        setMessages={setMessages}
+        subject={subject}
+        setSubject={setSubject}
+      />
+    );
+  }
 
   const triggerClass =
     variant === "fab"
       ? "fixed bottom-20 end-4 z-40 flex h-12 w-12 items-center justify-center rounded-full border border-brand-500/40 bg-brand-500 text-[#09090b] shadow-lg transition hover:bg-brand-400 md:bottom-6"
-      : `relative hidden items-center gap-1.5 rounded-md px-2 py-1.5 text-[11px] font-medium transition md:inline-flex ${
+      : `relative hidden items-center gap-1.5 rounded-md px-2 py-1.5 text-[11px] font-medium transition lg:inline-flex ${
           open
             ? "bg-accent-500/15 text-accent-400"
             : "text-muted hover:bg-surface-sunken hover:text-foreground"
@@ -308,37 +341,22 @@ export default function SupportChatWidget({
         )}
       </button>
 
-      {variant === "toolbar" && (
-        <button
-          type="button"
-          onClick={() => setOpen(true)}
-          className="fixed bottom-20 end-3 z-40 flex h-11 w-11 items-center justify-center rounded-full border border-brand-500/40 bg-brand-500 text-[#09090b] shadow-lg lg:hidden"
-          aria-label="پشتیبانی زنده"
-        >
-          <Headphones size={18} />
-          {unread > 0 && (
-            <span className="absolute -end-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-loss-500 px-1 text-[9px] font-bold text-white">
-              {unread > 9 ? "9+" : unread}
-            </span>
-          )}
-        </button>
-      )}
-
-      {mounted &&
-        open &&
-        createPortal(
-          <SupportPanel
-            loggedIn={loggedIn}
-            onClose={() => setOpen(false)}
-            ticket={ticket}
-            setTicket={setTicket}
-            messages={messages}
-            setMessages={setMessages}
-            subject={subject}
-            setSubject={setSubject}
-          />,
-          document.body,
-        )}
+      {/* Portal only after user opens — never on SSR / first paint */}
+      {open
+        ? createPortal(
+            <SupportPanel
+              loggedIn={loggedIn}
+              onClose={() => setOpen(false)}
+              ticket={ticket}
+              setTicket={setTicket}
+              messages={messages}
+              setMessages={setMessages}
+              subject={subject}
+              setSubject={setSubject}
+            />,
+            document.body,
+          )
+        : null}
     </>
   );
 }

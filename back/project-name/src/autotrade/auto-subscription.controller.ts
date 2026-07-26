@@ -108,7 +108,7 @@ export class AutoSubscriptionController {
 
   @Get()
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles('admin')
+  @Roles('super_admin', 'admin')
   async listAll() {
     return this.subService.findAll();
   }

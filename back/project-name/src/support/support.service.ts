@@ -8,6 +8,7 @@ import { Repository } from 'typeorm';
 import { User } from '../user/user.entity';
 import { SupportTicket } from './support-ticket.entity';
 import { SupportMessage } from './support-message.entity';
+import { isSupportSlug } from '../auth/role-slugs';
 
 @Injectable()
 export class SupportService {
@@ -20,8 +21,9 @@ export class SupportService {
     private readonly users: Repository<User>,
   ) {}
 
+  /** Staff who can see/reply as support (super_admin, admin, support) */
   private isAdmin(user: User) {
-    return user?.role?.slug === 'admin';
+    return isSupportSlug(user?.role?.slug);
   }
 
   async createTicket(user: User, subject: string, body: string) {

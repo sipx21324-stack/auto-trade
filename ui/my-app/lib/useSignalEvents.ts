@@ -29,10 +29,34 @@ export interface BetOpened {
   entryPrice: number;
 }
 
+export interface BetClosed {
+  betId: number;
+  userId: string;
+  resolution: string;
+  signalType: string;
+  entryPrice: number;
+  exitPrice: number;
+  status: string;
+  realizedPnlUsd?: number | null;
+  pnlPercentage?: number | null;
+}
+
+export interface SignalExited {
+  signalId: number;
+  resolution: string;
+  signalType: string;
+  entryPrice: number;
+  exitPrice: number;
+  exitReason: string;
+  pnlPercentage?: number | null;
+}
+
 type Store = {
   alarms: SignalAlarm[];
   confirmedSignals: SignalConfirmed[];
   betOpeneds: BetOpened[];
+  betCloseds: BetClosed[];
+  signalExiteds: SignalExited[];
 };
 
 const listeners = new Set<() => void>();
@@ -40,6 +64,8 @@ let store: Store = {
   alarms: [],
   confirmedSignals: [],
   betOpeneds: [],
+  betCloseds: [],
+  signalExiteds: [],
 };
 let socket: Socket | null = null;
 let started = false;
@@ -84,8 +110,6 @@ async function hydrateAlarms() {
   try {
     const res = await api.get<SignalAlarm[]>("/autotrade-signals/alarms");
     const fromServer = Array.isArray(res.data) ? res.data : [];
-    // Trust backend Redis presence — do not client-expire by candle clock
-    // (clock skew / tip lag otherwise hides a still-active alarm).
     setStore((prev) => ({ ...prev, alarms: fromServer }));
   } catch (err) {
     console.warn("[SignalEvents] hydrate alarms failed:", err);
@@ -140,7 +164,22 @@ function ensureSocket() {
     }));
   });
 
-  // Re-sync with Redis every 10s so late join / missed WS still shows alarms
+  socket.on("bet-closed", (data: BetClosed) => {
+    console.log("[SignalEvents] BET CLOSED:", data);
+    setStore((prev) => ({
+      ...prev,
+      betCloseds: [...prev.betCloseds, data],
+    }));
+  });
+
+  socket.on("signal-exited", (data: SignalExited) => {
+    console.log("[SignalEvents] SIGNAL EXITED:", data);
+    setStore((prev) => ({
+      ...prev,
+      signalExiteds: [...prev.signalExiteds, data],
+    }));
+  });
+
   setInterval(() => {
     hydrateAlarms();
   }, 10_000);
@@ -162,8 +201,6 @@ function getSnapshot(): Store {
 
 /**
  * Shared real-time trade events (single Socket.IO connection).
- * Active alarms hydrate from REST (`/autotrade-signals/alarms`) so the
- * sidebar shows the same Redis-backed alarm as the autotrade cards.
  */
 export function useSignalEvents() {
   const state = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
@@ -188,12 +225,22 @@ export function useSignalEvents() {
     }));
   }, []);
 
+  const clearBetClosed = useCallback((betId: number) => {
+    setStore((prev) => ({
+      ...prev,
+      betCloseds: prev.betCloseds.filter((b) => b.betId !== betId),
+    }));
+  }, []);
+
   return {
     alarms: state.alarms,
     confirmedSignals: state.confirmedSignals,
     betOpeneds: state.betOpeneds,
+    betCloseds: state.betCloseds,
+    signalExiteds: state.signalExiteds,
     clearAlarm,
     clearConfirmed,
     clearBetOpened,
+    clearBetClosed,
   };
 }

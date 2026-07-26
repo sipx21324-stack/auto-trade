@@ -24,5 +24,5 @@ export async function verifyEmail(token: string): Promise<VerifyResult> {
   const result = await completeRegistration(payload);
   if (!result.ok) return result;
 
-  redirect("/");
+  redirect("/dashboard");
 }

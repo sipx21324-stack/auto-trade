@@ -5,6 +5,7 @@ import { MarketGateway } from '../lbank/market.gateway';
 import { RedisService } from '../redis/redis.service';
 import { AccountService } from '../account/account.service';
 import { AutoSubscriptionService } from './auto-subscription.service';
+import { NotificationService } from '../notification/notification.service';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { AutotradeSignal } from './autotrade-signal.entity';
@@ -29,15 +30,31 @@ const RESOLUTIONS = [
  * Strategy knobs — change these to iterate / backtest without hunting through code.
  * HTF_BIAS: lower TF → higher TF. Entries on the lower TF are only taken when
  * the signal direction matches the last-closed Heikin Ashi color of the HTF.
- * NO_TRADE_WEEKDAYS: JS weekday numbers (0=Sun … 6=Sat). Sat+Sun = market closed.
+ * NO_TRADE_WEEKDAYS: JS weekday numbers (0=Sun … 6=Sat). Empty when weekend
+ * trading is allowed (dev / AUTOTRADE_ALLOW_WEEKEND=true).
  * TIMEZONE: calendar day for the weekend rule (Asia/Tehran by default).
  * MIN_RISK_FRAC: floor used only when scoring maxFavorableR (MFE), so
  * microscopic HA ranges do not explode into thousands of R. Entries are NOT skipped.
  */
+function parseNoTradeWeekdays(): ReadonlyArray<number> {
+  // Dev / alarm testing: allow Sat+Sun entries and alarms.
+  const allow =
+    (process.env.AUTOTRADE_ALLOW_WEEKEND ?? '').trim().toLowerCase() ===
+      'true' ||
+    process.env.AUTOTRADE_ALLOW_WEEKEND === '1';
+  if (allow) return [];
+
+  const raw = (process.env.AUTOTRADE_NO_TRADE_WEEKDAYS ?? '0,6').trim();
+  if (!raw || raw === 'none' || raw === '-') return [];
+
+  return raw
+    .split(',')
+    .map((s) => Number(s.trim()))
+    .filter((n) => Number.isInteger(n) && n >= 0 && n <= 6);
+}
+
 const STRATEGY = {
   HTF_BIAS: { '5': '30' } as Readonly<Record<string, string>>,
-  /** Saturday + Sunday — no new autotrade entries. */
-  NO_TRADE_WEEKDAYS: [0, 6] as ReadonlyArray<number>,
   TIMEZONE: process.env.AUTOTRADE_TZ ?? 'Asia/Tehran',
   MIN_RISK_FRAC: Number(process.env.AUTOTRADE_MIN_RISK_FRAC ?? '0.0002'),
 } as const;
@@ -76,6 +93,7 @@ export class AutotradeService implements OnApplicationBootstrap {
     private readonly redisService: RedisService,
     private readonly accountService: AccountService,
     private readonly autoSubService: AutoSubscriptionService,
+    private readonly notifications: NotificationService,
     @InjectRepository(AutotradeSignal)
     private readonly autotradeSignalRepository: Repository<AutotradeSignal>,
     @InjectRepository(Bet)
@@ -86,6 +104,12 @@ export class AutotradeService implements OnApplicationBootstrap {
 
   // ─── Bootstrap ────────────────────────────────────────────────────────
   async onApplicationBootstrap() {
+    const noTrade = parseNoTradeWeekdays();
+    this.logger.log(
+      noTrade.length === 0
+        ? `Autotrade weekend entries ENABLED (AUTOTRADE_ALLOW_WEEKEND / empty NO_TRADE_WEEKDAYS), tz=${STRATEGY.TIMEZONE}`
+        : `Autotrade no-trade weekdays=${JSON.stringify(noTrade)} tz=${STRATEGY.TIMEZONE}`,
+    );
     this.logger.log('Bootstrap: ensuring baseline signals…');
     const symbol = 'btc_usdt';
 
@@ -400,6 +424,12 @@ export class AutotradeService implements OnApplicationBootstrap {
           candleTime,
         });
 
+        void this.notifications.onSignalAlarm({
+          resolution: res.value,
+          signalType: alarmDirection,
+          price: currentPrice,
+        });
+
         await this.sendWebhook('alarm', {
           resolution: res.value,
           signalType: alarmDirection,
@@ -633,10 +663,12 @@ export class AutotradeService implements OnApplicationBootstrap {
     return WEEKDAY_SHORT_TO_NUM[wd] ?? new Date(atTimeMs).getUTCDay();
   }
 
-  /** True on Sat/Sun (no new autotrade entries). */
+  /** True on configured no-trade weekdays (default Sat/Sun). Read env at call time. */
   private isNoTradeDay(atTimeMs: number): boolean {
+    const noTrade = parseNoTradeWeekdays();
+    if (noTrade.length === 0) return false;
     const wd = this.weekdayInStrategyTz(atTimeMs);
-    return STRATEGY.NO_TRADE_WEEKDAYS.includes(wd);
+    return noTrade.includes(wd);
   }
 
   /**
@@ -879,6 +911,13 @@ export class AutotradeService implements OnApplicationBootstrap {
       entryPrice: tradeParams.entryPrice,
     });
 
+    void this.notifications.onSignalConfirmed({
+      signalId: signal.id,
+      resolution,
+      signalType: newDirection,
+      entryPrice: tradeParams.entryPrice,
+    });
+
     await this.redisService.del(`alarm:active:${resolution}`);
     this.marketGateway.emitAlarmClear({
       resolution,
@@ -1111,6 +1150,16 @@ export class AutotradeService implements OnApplicationBootstrap {
       `[${label}] CLOSED signal #${signal.id} (${signal.signalType}) → ${signal.message}`,
     );
 
+    void this.notifications.onSignalExited({
+      signalId: signal.id,
+      resolution: signal.resolution,
+      signalType: signal.signalType,
+      entryPrice: entry,
+      exitPrice: exit,
+      exitReason: reason,
+      pnlPercentage: signal.pnlPercentage,
+    });
+
     await this.closeAssociatedBets(signal.id, exit);
   }
 
@@ -1172,21 +1221,45 @@ export class AutotradeService implements OnApplicationBootstrap {
     bet.status = pnlPct >= 0 ? 'WON' : 'LOST';
     bet.resultPrice = currentPrice;
     bet.pnlPercentage = parseFloat(pnlPct.toFixed(2));
+    bet.exitReason = 'signal';
+    bet.closedAt = new Date();
     bet.message = `CLOSED by signal exit | Entry: $${entryPrice} → Close: $${currentPrice} (${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(2)}%)`;
+
+    if (bet.accountId != null && bet.frozenAmount != null) {
+      const { realizedPnlUsd } = await this.accountService.resolvePayout(
+        bet.accountId,
+        Number(bet.frozenAmount),
+        pnlPct,
+        {
+          refTable: 'bet',
+          refId: bet.id,
+          meta: { exitReason: 'signal' },
+        },
+      );
+      bet.realizedPnlUsd = Number(realizedPnlUsd.toFixed(6));
+      this.logger.log(
+        `Payout resolved for bet #${bet.id}: frozen $${Number(bet.frozenAmount).toLocaleString()}, PnL ${pnlPct.toFixed(2)}% → $${realizedPnlUsd.toFixed(4)}`,
+      );
+    } else {
+      bet.realizedPnlUsd = Number(
+        (Number(bet.frozenAmount ?? bet.amount) * (pnlPct / 100)).toFixed(6),
+      );
+    }
 
     await this.betRepository.save(bet);
     this.logger.log(`Bet #${bet.id} → ${bet.status}: ${bet.message}`);
 
-    if (bet.accountId != null && bet.frozenAmount != null) {
-      await this.accountService.resolvePayout(
-        bet.accountId,
-        Number(bet.frozenAmount),
-        pnlPct,
-      );
-      this.logger.log(
-        `Payout resolved for bet #${bet.id}: frozen $${Number(bet.frozenAmount).toLocaleString()}, PnL ${pnlPct.toFixed(2)}%`,
-      );
-    }
+    void this.notifications.onBetClosed({
+      betId: bet.id,
+      userId: bet.userId,
+      resolution: bet.resolution ?? '30',
+      signalType: bet.betDirection ?? 'BUY',
+      entryPrice: entryPrice,
+      exitPrice: currentPrice,
+      status: bet.status,
+      realizedPnlUsd: bet.realizedPnlUsd,
+      pnlPercentage: bet.pnlPercentage,
+    });
   }
 
   /**
@@ -1393,7 +1466,7 @@ export class AutotradeService implements OnApplicationBootstrap {
         exits: ['SL', 'FLIP'] as const,
         productResolutions: ['5', '30'],
         htfBias: { ...STRATEGY.HTF_BIAS },
-        noTradeWeekdays: [...STRATEGY.NO_TRADE_WEEKDAYS],
+        noTradeWeekdays: [...parseNoTradeWeekdays()],
         timezone: STRATEGY.TIMEZONE,
       },
       resolution: params.resolution ?? null,
@@ -2681,6 +2754,15 @@ export class AutotradeService implements OnApplicationBootstrap {
           entryPrice: currentPrice,
         });
 
+        void this.notifications.onBetOpened({
+          betId: saved.id,
+          userId: sub.userId,
+          resolution: signal.resolution,
+          signalType: signal.signalType,
+          entryPrice: currentPrice,
+          amount: riskUsd,
+        });
+
         await this.sendWebhook('bet-opened', {
           betId: saved.id,
           userId: sub.userId,
@@ -2750,6 +2832,15 @@ export class AutotradeService implements OnApplicationBootstrap {
         resolution: signal.resolution,
         signalType: signal.signalType,
         entryPrice: currentPrice,
+      });
+
+      void this.notifications.onBetOpened({
+        betId: bet.id,
+        userId: bet.userId,
+        resolution: signal.resolution,
+        signalType: signal.signalType,
+        entryPrice: currentPrice,
+        amount: Number(bet.amount),
       });
 
       // Send webhook

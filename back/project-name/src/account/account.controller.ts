@@ -12,6 +12,8 @@ import {
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { RolesGuard } from '../auth/guards/roles.guard';
+import { Roles } from '../auth/decorators/roles.decorator';
 import { Account } from './account.entity';
 import { AccountService } from './account.service';
 import { TransactionService } from './transaction.service';
@@ -39,12 +41,20 @@ export class AccountController {
 
   @Get()
   @ApiOperation({
-    summary:
-      'List accounts. Own accounts for users, all accounts for admins.',
+    summary: 'List the authenticated user’s own trading accounts',
   })
   @ApiResponse({ status: 200, type: [Account] })
   findAll(@Request() req: any) {
     return this.service.findAll(req.user);
+  }
+
+  @Get('admin/all')
+  @UseGuards(RolesGuard)
+  @Roles('super_admin', 'admin')
+  @ApiOperation({ summary: 'Admin: list all trading accounts' })
+  @ApiResponse({ status: 200, type: [Account] })
+  findAllAdmin() {
+    return this.service.findAllAdmin();
   }
 
   @Get(':id')

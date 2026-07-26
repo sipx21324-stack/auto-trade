@@ -5,18 +5,22 @@ import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { createAccount } from "@/app/(site)/account-actions";
 import { deposit } from "@/app/(site)/account-transactions-actions";
-import { Button, Badge } from "@/components/ui";
-import { Plus, Wallet, X } from "lucide-react";
+import { Button } from "@/components/ui";
+import { ChevronDown, Plus, Wallet, X } from "lucide-react";
 import type { Account } from "@/lib/types";
+import { useLanguage } from "@/lib/i18n/context";
+import { t, type Lang } from "@/lib/i18n/register";
 
 type PanelMode = "home" | "create" | "fund";
 
 function ModalShell({
   children,
   onClose,
+  closeLabel,
 }: {
   children: React.ReactNode;
   onClose: () => void;
+  closeLabel: string;
 }) {
   return (
     <div
@@ -34,7 +38,7 @@ function ModalShell({
           type="button"
           onClick={onClose}
           className="absolute end-3 top-3 rounded-md p-1 text-muted transition hover:bg-surface-sunken hover:text-foreground"
-          aria-label="Close"
+          aria-label={closeLabel}
         >
           <X size={18} />
         </button>
@@ -50,12 +54,14 @@ function FundForm({
   onCancel,
   title,
   subtitle,
+  lang,
 }: {
   account: Account;
   onDone: () => void;
   onCancel: () => void;
   title: string;
   subtitle: string;
+  lang: Lang;
 }) {
   const router = useRouter();
   const [amount, setAmount] = useState("");
@@ -89,7 +95,7 @@ function FundForm({
       </div>
 
       <div className="flex items-center justify-between rounded-lg bg-surface-sunken px-3 py-2.5">
-        <span className="text-xs text-muted">موجودی فعلی</span>
+        <span className="text-xs text-muted">{t(lang, "account.currentBalance")}</span>
         <span className="text-sm font-semibold tabular-nums text-foreground">
           {Number(account.balance).toLocaleString()} {account.currency}
         </span>
@@ -115,12 +121,14 @@ function FundForm({
       )}
 
       <label className="flex flex-col gap-1.5">
-        <span className="text-sm font-medium text-foreground">مبلغ شارژ</span>
+        <span className="text-sm font-medium text-foreground">
+          {t(lang, "account.fundAmount")}
+        </span>
         <input
           type="number"
           min="0"
           step="0.01"
-          placeholder="مثلاً 10000"
+          placeholder={t(lang, "account.fundPlaceholder")}
           value={amount}
           onChange={(e) => setAmount(e.target.value)}
           className="w-full rounded-lg border border-border-strong bg-transparent px-3 py-2.5 text-sm text-foreground outline-none transition focus:border-brand-500 focus:ring-2 focus:ring-brand-500/30"
@@ -132,7 +140,7 @@ function FundForm({
 
       <div className="flex gap-2">
         <Button variant="ghost" size="md" onClick={onCancel} className="flex-1">
-          بعداً
+          {t(lang, "account.later")}
         </Button>
         <Button
           variant="primary"
@@ -142,13 +150,18 @@ function FundForm({
           onClick={handleDeposit}
           className="flex-1"
         >
-          شارژ حساب
+          {t(lang, "account.fund")}
         </Button>
       </div>
     </div>
   );
 }
 
+/**
+ * Compact terminal-style account strip:
+ * [Demo ▾]  $12,450.00  [Deposit]
+ * Switch / create live in a small popover — not stacked cards.
+ */
 export default function AccountSelector({
   accounts,
   onAccountChange,
@@ -156,10 +169,13 @@ export default function AccountSelector({
   accounts: Account[];
   onAccountChange?: (account: Account | null) => void;
 }) {
+  const { lang } = useLanguage();
   const router = useRouter();
+  const menuRef = useRef<HTMLDivElement>(null);
   const [selectedId, setSelectedId] = useState<number | null>(
     accounts.find((a) => a.isActive)?.id ?? accounts[0]?.id ?? null,
   );
+  const [menuOpen, setMenuOpen] = useState(false);
   const [mode, setMode] = useState<PanelMode>("home");
   const [creatingType, setCreatingType] = useState<"demo" | "real" | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -174,7 +190,6 @@ export default function AccountSelector({
     [accounts, selectedId],
   );
 
-  // After create + refresh, select newest account and open fund step if needed
   useEffect(() => {
     if (!accounts.length) {
       setSelectedId(null);
@@ -187,6 +202,7 @@ export default function AccountSelector({
       setCreatingType(null);
       setPendingFundAccountId(newest.id);
       setMode("fund");
+      setMenuOpen(false);
       return;
     }
     if (selectedId == null || !accounts.some((a) => a.id === selectedId)) {
@@ -198,28 +214,39 @@ export default function AccountSelector({
     onAccountChange?.(active ?? null);
   }, [active?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDoc = (e: MouseEvent) => {
+      if (!menuRef.current?.contains(e.target as Node)) setMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onDoc);
+    return () => document.removeEventListener("mousedown", onDoc);
+  }, [menuOpen]);
+
   const hasDemo = accounts.some((a) => a.type === "demo");
   const hasReal = accounts.some((a) => a.type === "real");
   const canCreateMore = !hasDemo || !hasReal;
-
   const needsFunds =
     !!active && Number(active.balance) <= 0 && active.type === "demo";
 
   function handleCreate(type: "demo" | "real") {
     if (type === "demo" && hasDemo) {
-      setError("شما قبلاً یک حساب دمو دارید. از همان حساب استفاده کنید.");
+      setError(t(lang, "account.errDemoExists"));
       return;
     }
     if (type === "real" && hasReal) {
-      setError("شما قبلاً یک حساب واقعی دارید. از همان حساب استفاده کنید.");
+      setError(t(lang, "account.errRealExists"));
       return;
     }
     setError(null);
     setCreatingType(type);
     expectNewId.current = true;
-    setPendingFundAccountId(-1); // sentinel: open next-step modal after refresh
+    setPendingFundAccountId(-1);
     const fd = new FormData();
-    fd.set("label", type === "demo" ? "Demo Account" : "Real Account");
+    fd.set(
+      "label",
+      type === "demo" ? t(lang, "account.demoLabel") : t(lang, "account.realLabel"),
+    );
     fd.set("type", type);
     fd.set("balance", "0");
     startTransition(async () => {
@@ -239,184 +266,166 @@ export default function AccountSelector({
     accounts.find((a) => a.id === pendingFundAccountId) ??
     (mode === "fund" ? active : undefined);
 
+  const typeLabel = (type: string) =>
+    type === "real" ? t(lang, "account.typeReal") : t(lang, "account.typeDemo");
+
+  function openFund(accountId: number) {
+    setPendingFundAccountId(accountId);
+    setMode("fund");
+    setMenuOpen(false);
+  }
+
+  if (accounts.length === 0) {
+    return (
+      <div className="flex items-center gap-2 rounded-lg border border-dashed border-brand-500/35 bg-brand-500/5 px-2.5 py-2">
+        <Wallet size={14} className="shrink-0 text-brand-400" />
+        <p className="min-w-0 flex-1 text-[11px] leading-snug text-muted">
+          {t(lang, "account.emptyTitle")}
+        </p>
+        <button
+          type="button"
+          disabled={creatingType !== null}
+          onClick={() => handleCreate("demo")}
+          className="shrink-0 rounded-md bg-brand-500 px-2.5 py-1 text-[11px] font-semibold text-[#09090b] disabled:opacity-50"
+        >
+          {creatingType === "demo" ? "…" : t(lang, "account.demo")}
+        </button>
+        {error && <p className="basis-full text-[10px] text-loss-500">{error}</p>}
+      </div>
+    );
+  }
+
   return (
-    <div className="space-y-3">
-      {/* ── Empty: must create first ───────────────────────────── */}
-      {accounts.length === 0 ? (
-        <div className="space-y-3 rounded-xl border border-dashed border-brand-500/40 bg-brand-500/5 p-3">
-          <div className="flex items-start gap-2">
-            <Wallet size={16} className="mt-0.5 shrink-0 text-brand-400" />
-            <div>
-              <p className="text-sm font-semibold text-foreground">
-                هنوز حسابی ندارید
-              </p>
-              <p className="mt-0.5 text-[11px] leading-relaxed text-muted">
-                برای شروع ترید، یک حساب بسازید. دمو با پول مجازی؛ واقعی با واریز
-                USDT.
-              </p>
-            </div>
-          </div>
-          <div className="grid grid-cols-2 gap-2">
-            <Button
-              variant="success"
-              size="md"
-              disabled={creatingType !== null || hasDemo}
-              loading={creatingType === "demo"}
-              onClick={() => handleCreate("demo")}
+    <div className="relative" ref={menuRef}>
+      {/* One compact strip — exchange-standard */}
+      <div className="flex items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => setMenuOpen((v) => !v)}
+          className="flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-border-subtle bg-surface-sunken/50 px-2.5 py-1.5 text-start transition hover:border-brand-500/30 hover:bg-surface-sunken"
+          aria-expanded={menuOpen}
+          aria-haspopup="listbox"
+        >
+          <span
+            className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold ${
+              active?.type === "real"
+                ? "bg-loss-500/15 text-loss-500"
+                : "bg-profit-500/15 text-profit-500"
+            }`}
+          >
+            {active ? typeLabel(active.type) : "—"}
+          </span>
+          <span className="min-w-0 flex-1 truncate text-[12px] font-semibold tabular-nums text-foreground">
+            {active
+              ? `$${Number(active.balance).toLocaleString(undefined, {
+                  minimumFractionDigits: 2,
+                  maximumFractionDigits: 2,
+                })}`
+              : "—"}
+          </span>
+          <ChevronDown
+            size={14}
+            className={`shrink-0 text-muted transition ${menuOpen ? "rotate-180" : ""}`}
+          />
+        </button>
+
+        {active && (
+          active.type === "demo" ? (
+            <button
+              type="button"
+              onClick={() => openFund(active.id)}
+              className={`shrink-0 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition ${
+                needsFunds
+                  ? "bg-brand-500 text-[#09090b]"
+                  : "border border-border-subtle text-muted hover:border-brand-500/40 hover:text-foreground"
+              }`}
+              title={t(lang, "account.topUpDemo")}
             >
-              ساخت دمو
-            </Button>
-            <Button
-              variant="primary"
-              size="md"
-              disabled={creatingType !== null || hasReal}
-              loading={creatingType === "real"}
-              onClick={() => handleCreate("real")}
+              {needsFunds ? t(lang, "account.fund") : "+"}
+            </button>
+          ) : (
+            <Link
+              href={`/wallet/${active.id}`}
+              className="shrink-0 rounded-lg border border-border-subtle px-2.5 py-1.5 text-[11px] font-semibold text-muted transition hover:border-profit-500/40 hover:text-profit-500"
+              title={t(lang, "account.depositUsdt")}
             >
-              ساخت واقعی
-            </Button>
-          </div>
-          {error && <p className="text-xs text-loss-500">{error}</p>}
-        </div>
-      ) : (
-        <>
-          {/* ── Active account summary ─────────────────────────── */}
-          <div className="rounded-xl border border-border-subtle bg-surface-sunken/50 p-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <div className="flex items-center gap-2">
-                  <Badge tone={active?.type === "real" ? "loss" : "profit"}>
-                    {active?.type === "real" ? "Real" : "Demo"}
-                  </Badge>
-                  <span className="truncate text-sm font-semibold text-foreground">
-                    {active?.label}
+              +
+            </Link>
+          )
+        )}
+      </div>
+
+      {needsFunds && (
+        <p className="mt-1 px-0.5 text-[10px] text-amber-500">
+          {t(lang, "account.zeroBalance")}
+        </p>
+      )}
+
+      {/* Popover: switch + create */}
+      {menuOpen && (
+        <div
+          className="absolute inset-x-0 top-[calc(100%+4px)] z-30 overflow-hidden rounded-xl border border-border-subtle bg-surface shadow-floating"
+          role="listbox"
+        >
+          {accounts.map((a) => {
+            const selected = a.id === active?.id;
+            return (
+              <button
+                key={a.id}
+                type="button"
+                role="option"
+                aria-selected={selected}
+                onClick={() => {
+                  setSelectedId(a.id);
+                  setMenuOpen(false);
+                }}
+                className={`flex w-full items-center justify-between gap-2 px-3 py-2.5 text-start transition ${
+                  selected
+                    ? "bg-brand-500/10"
+                    : "hover:bg-surface-sunken"
+                }`}
+              >
+                <span className="flex items-center gap-2">
+                  <span
+                    className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                      a.type === "real"
+                        ? "bg-loss-500/15 text-loss-500"
+                        : "bg-profit-500/15 text-profit-500"
+                    }`}
+                  >
+                    {typeLabel(a.type)}
                   </span>
-                </div>
-                <p className="mt-1 text-[10px] text-muted">حساب فعال برای ترید</p>
-              </div>
-              <div className="text-end">
-                <p className="text-sm font-bold tabular-nums text-foreground">
-                  {active
-                    ? Number(active.balance).toLocaleString()
-                    : "—"}
-                </p>
-                <p className="text-[10px] text-muted">{active?.currency}</p>
-              </div>
-            </div>
+                  <span className="text-xs text-foreground">{a.label}</span>
+                </span>
+                <span className="text-[11px] font-semibold tabular-nums text-muted">
+                  ${Number(a.balance).toLocaleString()}
+                </span>
+              </button>
+            );
+          })}
 
-            {/* Zero-balance nudge — primary next step */}
-            {needsFunds && (
-              <div className="mt-3 space-y-2 rounded-lg border border-brand-500/35 bg-brand-500/10 p-2.5">
-                <p className="text-[11px] font-medium leading-relaxed text-brand-200">
-                  موجودی صفر است. برای شروع ترید، حساب دمو را شارژ کنید.
-                </p>
-                <Button
-                  variant="primary"
-                  size="sm"
-                  fullWidth
-                  onClick={() => {
-                    if (active) setPendingFundAccountId(active.id);
-                    setMode("fund");
-                  }}
-                >
-                  شارژ حساب دمو
-                </Button>
-              </div>
-            )}
-
-            {/* Funded demo / real — secondary deposit actions */}
-            {active && !needsFunds && (
-              <div className="mt-3">
-                {active.type === "demo" ? (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    fullWidth
-                    onClick={() => {
-                      setPendingFundAccountId(active.id);
-                      setMode("fund");
-                    }}
-                  >
-                    افزایش موجودی دمو
-                  </Button>
-                ) : (
-                  <Link
-                    href={`/wallet/${active.id}`}
-                    className="inline-flex w-full items-center justify-center rounded-lg bg-profit-500 px-3 py-2 text-xs font-semibold text-white transition hover:opacity-90"
-                  >
-                    واریز USDT
-                  </Link>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* ── Switch account (if more than one) ──────────────── */}
-          {accounts.length > 1 && (
-            <div className="space-y-1.5">
-              <p className="px-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted">
-                تعویض حساب
-              </p>
-              <div className="flex flex-col gap-1">
-                {accounts.map((a) => {
-                  const selected = a.id === active?.id;
-                  return (
-                    <button
-                      key={a.id}
-                      type="button"
-                      onClick={() => setSelectedId(a.id)}
-                      className={`flex items-center justify-between rounded-lg px-2.5 py-2 text-start transition ${
-                        selected
-                          ? "bg-brand-500/15 ring-1 ring-brand-500/35"
-                          : "bg-surface-sunken/60 hover:bg-surface-sunken"
-                      }`}
-                    >
-                      <span className="flex items-center gap-2">
-                        <Badge tone={a.type === "real" ? "loss" : "profit"}>
-                          {a.type === "real" ? "Real" : "Demo"}
-                        </Badge>
-                        <span className="text-xs font-medium text-foreground">
-                          {a.label}
-                        </span>
-                      </span>
-                      <span className="text-[11px] font-semibold tabular-nums text-muted">
-                        {Number(a.balance).toLocaleString()}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {/* ── Create another — only if missing demo or real ──── */}
-          {canCreateMore ? (
+          {canCreateMore && (
             <button
               type="button"
               onClick={() => {
                 setError(null);
                 setMode("create");
+                setMenuOpen(false);
               }}
-              className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-border-strong px-3 py-2 text-xs font-medium text-muted transition hover:border-brand-500/40 hover:bg-brand-500/5 hover:text-brand-300"
+              className="flex w-full items-center gap-1.5 border-t border-border-subtle px-3 py-2.5 text-[11px] font-medium text-muted transition hover:bg-surface-sunken hover:text-foreground"
             >
-              <Plus size={14} />
+              <Plus size={13} />
               {!hasDemo
-                ? "ساخت حساب دمو"
-                : !hasReal
-                  ? "ساخت حساب واقعی"
-                  : "ساخت حساب جدید"}
+                ? t(lang, "account.createDemoAccount")
+                : t(lang, "account.createRealAccount")}
             </button>
-          ) : (
-            <p className="px-1 text-center text-[10px] leading-relaxed text-muted">
-              حداکثر یک حساب دمو و یک حساب واقعی دارید. از همان‌ها استفاده کنید.
-            </p>
           )}
-        </>
+        </div>
       )}
 
-      {/* Create modal */}
       {mode === "create" && (
         <ModalShell
+          closeLabel={t(lang, "account.close")}
           onClose={() => {
             setMode("home");
             setError(null);
@@ -425,10 +434,10 @@ export default function AccountSelector({
           <div className="flex flex-col gap-4 pe-6">
             <div>
               <h3 className="text-base font-semibold text-foreground">
-                ساخت حساب جدید
+                {t(lang, "account.createTitle")}
               </h3>
               <p className="mt-1 text-xs leading-relaxed text-muted">
-                حداکثر یک دمو و یک واقعی. دمو: پول مجازی؛ واقعی: واریز USDT.
+                {t(lang, "account.createBody")}
               </p>
             </div>
             <div className="grid grid-cols-2 gap-2">
@@ -439,7 +448,7 @@ export default function AccountSelector({
                 loading={creatingType === "demo"}
                 onClick={() => handleCreate("demo")}
               >
-                دمو
+                {t(lang, "account.demo")}
               </Button>
               <Button
                 variant="primary"
@@ -448,19 +457,9 @@ export default function AccountSelector({
                 loading={creatingType === "real"}
                 onClick={() => handleCreate("real")}
               >
-                واقعی
+                {t(lang, "account.real")}
               </Button>
             </div>
-            {(hasDemo || hasReal) && (
-              <p className="text-[11px] text-muted">
-                {hasDemo && hasReal
-                  ? "هر دو نوع حساب را دارید."
-                  : hasDemo
-                    ? "حساب دمو دارید — فقط می‌توانید واقعی بسازید."
-                    : "حساب واقعی دارید — فقط می‌توانید دمو بسازید."}
-              </p>
-            )}
-            {error && <p className="text-xs text-loss-500">{error}</p>}
             {error && <p className="text-xs text-loss-500">{error}</p>}
             <Button
               variant="ghost"
@@ -471,15 +470,15 @@ export default function AccountSelector({
                 setError(null);
               }}
             >
-              انصراف
+              {t(lang, "account.cancel")}
             </Button>
           </div>
         </ModalShell>
       )}
 
-      {/* Fund modal — after create or when user taps شارژ */}
       {mode === "fund" && fundAccount?.type === "demo" && (
         <ModalShell
+          closeLabel={t(lang, "account.close")}
           onClose={() => {
             setMode("home");
             setPendingFundAccountId(null);
@@ -487,15 +486,16 @@ export default function AccountSelector({
         >
           <FundForm
             account={fundAccount}
+            lang={lang}
             title={
               Number(fundAccount.balance) <= 0
-                ? "گام بعدی: شارژ حساب دمو"
-                : "افزایش موجودی دمو"
+                ? t(lang, "account.fundNextTitle")
+                : t(lang, "account.fundNextTopUp")
             }
             subtitle={
               Number(fundAccount.balance) <= 0
-                ? "حساب ساخته شد. الان مبلغ مجازی اضافه کنید تا بتوانید ترید کنید."
-                : "مبلغ مجازی به موجودی حساب دمو اضافه می‌شود."
+                ? t(lang, "account.fundNextSubtitleZero")
+                : t(lang, "account.fundNextSubtitle")
             }
             onCancel={() => {
               setMode("home");
@@ -509,9 +509,9 @@ export default function AccountSelector({
         </ModalShell>
       )}
 
-      {/* Real account just created — point to wallet */}
       {mode === "fund" && fundAccount?.type === "real" && (
         <ModalShell
+          closeLabel={t(lang, "account.close")}
           onClose={() => {
             setMode("home");
             setPendingFundAccountId(null);
@@ -520,10 +520,10 @@ export default function AccountSelector({
           <div className="flex flex-col gap-4 pe-6">
             <div>
               <h3 className="text-base font-semibold text-foreground">
-                گام بعدی: واریز USDT
+                {t(lang, "account.realNextTitle")}
               </h3>
               <p className="mt-1 text-xs leading-relaxed text-muted">
-                حساب واقعی ساخته شد. برای ترید باید از کیف‌پول TRC20 واریز کنید.
+                {t(lang, "account.realNextBody")}
               </p>
             </div>
             <Link
@@ -534,7 +534,7 @@ export default function AccountSelector({
                 setPendingFundAccountId(null);
               }}
             >
-              رفتن به صفحه واریز
+              {t(lang, "account.goDeposit")}
             </Link>
             <Button
               variant="ghost"
@@ -545,7 +545,7 @@ export default function AccountSelector({
                 setPendingFundAccountId(null);
               }}
             >
-              بعداً
+              {t(lang, "account.later")}
             </Button>
           </div>
         </ModalShell>

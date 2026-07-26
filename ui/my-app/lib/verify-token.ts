@@ -1,5 +1,6 @@
 import "server-only";
 import jwt from "jsonwebtoken";
+import { randomInt } from "crypto";
 
 const SECRET = process.env.VERIFY_SECRET ?? process.env.NEXTAUTH_SECRET ?? "auto-trade-verify-secret-change-me";
 
@@ -31,9 +32,9 @@ export function createResetToken(email: string): string {
   });
 }
 
-/** Generates a 6-digit numeric code as a zero-padded string. */
+/** Generates a cryptographically strong 6-digit numeric code. */
 export function generateSixDigitCode(): string {
-  return String(Math.floor(100000 + Math.random() * 900000));
+  return String(randomInt(100000, 1000000));
 }
 
 /** Generic verify — returns the full payload or null if invalid/expired. */

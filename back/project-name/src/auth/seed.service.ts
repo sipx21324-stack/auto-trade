@@ -9,6 +9,12 @@ import { User } from '../user/user.entity';
 /**
  * Ensures baseline roles + a super-admin user exist after DB wipe / first boot.
  * Credentials come from ADMIN_EMAIL / ADMIN_PASSWORD (with local defaults).
+ *
+ * Roles:
+ *  - super_admin — Super Admin (full)
+ *  - admin       — Admin (staff / “kids” access)
+ *  - support     — Support (chat replies)
+ *  - user        — regular end users
  */
 @Injectable()
 export class SeedService implements OnApplicationBootstrap {
@@ -28,11 +34,39 @@ export class SeedService implements OnApplicationBootstrap {
   }
 
   private async ensureRoles() {
+    // Legacy: single "Administrator" slug=admin with * → Super Admin
+    const legacyAdmin = await this.roles.findOne({ where: { slug: 'admin' } });
+    const superExists = await this.roles.findOne({
+      where: { slug: 'super_admin' },
+    });
+    if (
+      legacyAdmin &&
+      !superExists &&
+      (legacyAdmin.name === 'Administrator' ||
+        (legacyAdmin.permissions ?? []).includes('*'))
+    ) {
+      legacyAdmin.slug = 'super_admin';
+      legacyAdmin.name = 'Super Admin';
+      legacyAdmin.permissions = ['*'];
+      await this.roles.save(legacyAdmin);
+      this.logger.log('Migrated role admin → super_admin (Super Admin)');
+    }
+
     const defaults: Array<Pick<Role, 'name' | 'slug' | 'permissions'>> = [
       {
-        name: 'Administrator',
-        slug: 'admin',
+        name: 'Super Admin',
+        slug: 'super_admin',
         permissions: ['*'],
+      },
+      {
+        name: 'Admin',
+        slug: 'admin',
+        permissions: ['panel', 'accounts', 'trades'],
+      },
+      {
+        name: 'Support',
+        slug: 'support',
+        permissions: ['support'],
       },
       {
         name: 'User',
@@ -56,9 +90,11 @@ export class SeedService implements OnApplicationBootstrap {
     const password =
       this.config.get<string>('ADMIN_PASSWORD')?.trim() || 'Admin123!';
 
-    const adminRole = await this.roles.findOne({ where: { slug: 'admin' } });
-    if (!adminRole) {
-      this.logger.error('Admin role missing; cannot seed admin user');
+    const superRole = await this.roles.findOne({
+      where: { slug: 'super_admin' },
+    });
+    if (!superRole) {
+      this.logger.error('Super Admin role missing; cannot seed admin user');
       return;
     }
 
@@ -69,28 +105,28 @@ export class SeedService implements OnApplicationBootstrap {
         name: 'Super Admin',
         email,
         password: passwordHash,
-        roleId: adminRole.id,
+        roleId: superRole.id,
       });
       await this.users.save(admin);
-      this.logger.log(`Seeded admin user ${email}`);
+      this.logger.log(`Seeded super admin user ${email}`);
       return;
     }
 
     let changed = false;
 
-    // Keep bootstrap password in sync with ADMIN_PASSWORD after DB rebuilds.
-    const passwordMatches = await bcrypt.compare(password, admin.password);
+    const passwordMatches = admin.password
+      ? await bcrypt.compare(password, admin.password)
+      : false;
     if (!passwordMatches) {
       admin.password = passwordHash;
       changed = true;
       this.logger.log(`Synced admin password for ${email}`);
     }
 
-    // Existing account without admin role (e.g. after roles wipe) — restore it.
-    if (admin.roleId !== adminRole.id) {
-      admin.roleId = adminRole.id;
+    if (admin.roleId !== superRole.id) {
+      admin.roleId = superRole.id;
       changed = true;
-      this.logger.log(`Restored admin role on ${email}`);
+      this.logger.log(`Restored super_admin role on ${email}`);
     }
 
     if (changed) {

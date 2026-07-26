@@ -4,10 +4,10 @@ import { useLanguage } from "@/lib/i18n/context";
 import { t } from "@/lib/i18n/register";
 
 const ENAMAD_HREF =
-  "https://trustseal.enamad.ir/?id=763218&Code=41QQetJZIH3ER4dftKNgalLqknYNCaTk";
+  "https://trustseal.enamad.ir/?id=764092&Code=K9XsmqK4081YAaDuNefPJ3RgsDHpKQJx";
 const ENAMAD_SRC =
-  "https://trustseal.enamad.ir/logo.aspx?id=763218&Code=41QQetJZIH3ER4dftKNgalLqknYNCaTk";
-const ENAMAD_CODE = "41QQetJZIH3ER4dftKNgalLqknYNCaTk";
+  "https://trustseal.enamad.ir/logo.aspx?id=764092&Code=K9XsmqK4081YAaDuNefPJ3RgsDHpKQJx";
+const ENAMAD_CODE = "K9XsmqK4081YAaDuNefPJ3RgsDHpKQJx";
 
 export default function EnamadBadge() {
   const { lang } = useLanguage();

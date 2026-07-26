@@ -21,7 +21,7 @@ export default function Navbar({ user }: { user?: NavbarUser }) {
     href === "/" ? pathname === "/" : pathname.startsWith(href);
 
   const links = [
-    { href: "/", label: t(lang, "nav.dashboard") },
+    { href: "/dashboard", label: t(lang, "nav.dashboard") },
     { href: "/history", label: t(lang, "nav.history") },
     { href: "/faq", label: t(lang, "nav.faq") },
   ];
@@ -32,7 +32,10 @@ export default function Navbar({ user }: { user?: NavbarUser }) {
   ];
 
   return (
-    <header className="relative z-40 shrink-0 border-b border-border-subtle bg-background/70 backdrop-blur-2xl">
+    <header
+      data-site-navbar="1"
+      className="relative z-40 shrink-0 border-b border-border-subtle bg-background/70 backdrop-blur-2xl"
+    >
       <nav className="flex h-14 w-full items-center justify-between px-4 sm:px-6">
         <Link href="/" className="flex shrink-0 items-center gap-2.5">
           <Logo size={40} showWordmark />

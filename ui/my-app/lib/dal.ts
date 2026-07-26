@@ -14,23 +14,34 @@ export type AdminUser = {
 };
 
 /**
- * Verifies the admin session by calling the backend's /auth/me endpoint
- * with the JWT stored in the HttpOnly cookie. Returns null if unauthorized.
- * This is the single source of truth for "is this request an admin?".
+ * Verifies the admin session by calling the backend's /auth/profile endpoint
+ * with the JWT stored in the HttpOnly cookie, then checking the role slug.
+ * Uses /auth/profile (any authenticated user) rather than /auth/me so a
+ * misconfigured Roles list on /me cannot lock staff out of the panel.
  */
+const STAFF_SLUGS = new Set(["super_admin", "admin", "support"]);
+
+export function isStaffRole(slug?: string | null): boolean {
+  return !!slug && STAFF_SLUGS.has(slug);
+}
+
+export function canManageUsers(slug?: string | null): boolean {
+  return slug === "super_admin" || slug === "admin";
+}
+
 export async function verifyAdminSession(): Promise<AdminUser | null> {
   const token = await getAdminToken();
   if (!token) return null;
 
   try {
-    const res = await fetch(`${BACKEND_URL}/auth/me`, {
+    const res = await fetch(`${BACKEND_URL}/auth/profile`, {
       headers: { Authorization: `Bearer ${token}` },
       cache: "no-store",
       signal: AbortSignal.timeout(5000),
     });
     if (!res.ok) return null;
     const user = (await res.json()) as AdminUser;
-    if (user?.role?.slug !== "admin") return null;
+    if (!isStaffRole(user?.role?.slug)) return null;
     return user;
   } catch {
     return null;
@@ -43,6 +54,7 @@ export type AdminUserListItem = {
   email: string;
   roleId: number | null;
   role: { id: number; name: string; slug: string } | null;
+  isActive?: boolean;
   createdAt: string;
   updatedAt: string;
 };
@@ -68,12 +80,94 @@ export async function getAdminUsers(): Promise<AdminUserListItem[]> {
   }
 }
 
+export type AdminRole = {
+  id: number;
+  name: string;
+  slug: string;
+  permissions: string[];
+};
+
+export async function getAdminRoles(): Promise<AdminRole[]> {
+  const token = await getAdminToken();
+  if (!token) return [];
+
+  try {
+    const res = await fetch(`${BACKEND_URL}/roles`, {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: "no-store",
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) return [];
+    return (await res.json()) as AdminRole[];
+  } catch {
+    return [];
+  }
+}
+
+export async function createAdminUser(body: {
+  name: string;
+  email: string;
+  password: string;
+  roleId: number;
+}): Promise<void> {
+  const token = await getAdminToken();
+  if (!token) throw new Error("unauthenticated");
+
+  const res = await fetch(`${BACKEND_URL}/users`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(body),
+    cache: "no-store",
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as {
+      message?: string | string[];
+    };
+    const msg = Array.isArray(data.message)
+      ? data.message.join(", ")
+      : data.message;
+    throw new Error(msg ?? "Failed to create user");
+  }
+}
+
+export async function updateAdminUser(
+  id: number,
+  body: { roleId?: number; isActive?: boolean },
+): Promise<void> {
+  const token = await getAdminToken();
+  if (!token) throw new Error("unauthenticated");
+
+  const res = await fetch(`${BACKEND_URL}/users/${id}`, {
+    method: "PATCH",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(body),
+    cache: "no-store",
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as {
+      message?: string | string[];
+    };
+    const msg = Array.isArray(data.message)
+      ? data.message.join(", ")
+      : data.message;
+    throw new Error(msg ?? "Failed to update user");
+  }
+}
+
 export async function getAdminAccounts(): Promise<Account[]> {
   const token = await getAdminToken();
   if (!token) return [];
 
   try {
-    const res = await fetch(`${BACKEND_URL}/accounts`, {
+    const res = await fetch(`${BACKEND_URL}/accounts/admin/all`, {
       headers: { Authorization: `Bearer ${token}` },
       cache: "no-store",
       signal: AbortSignal.timeout(5000),
@@ -202,6 +296,82 @@ export async function getAccountDeposits(accountId: number): Promise<WalletDepos
     });
     if (!res.ok) return [];
     return (await res.json()) as WalletDepositView[];
+  } catch {
+    return [];
+  }
+}
+
+export type LedgerEntryView = {
+  id: number;
+  type: string;
+  direction: "credit" | "debit";
+  amount: number;
+  balanceAfter: number | null;
+  currency: string;
+  status: string;
+  accountId: number;
+  userId: number;
+  refTable: string | null;
+  refId: number | null;
+  externalTxId: string | null;
+  meta: Record<string, unknown> | null;
+  createdAt: string;
+};
+
+export type ExchangeOpView = {
+  id: number;
+  venue: string;
+  op: string;
+  accountId: number | null;
+  userId: number | null;
+  betId: number | null;
+  amount: number | null;
+  leverage: number | null;
+  side: string | null;
+  notional: number | null;
+  externalId: string | null;
+  status: string;
+  realizedPnl: number | null;
+  meta: Record<string, unknown> | null;
+  createdAt: string;
+};
+
+export async function getAccountLedger(
+  accountId: number,
+): Promise<LedgerEntryView[]> {
+  const token = await getAdminToken();
+  if (!token) return [];
+  try {
+    const res = await fetch(
+      `${BACKEND_URL}/wallet/admin/ledger/${accountId}`,
+      {
+        headers: { Authorization: `Bearer ${token}` },
+        cache: "no-store",
+        signal: AbortSignal.timeout(5000),
+      },
+    );
+    if (!res.ok) return [];
+    return (await res.json()) as LedgerEntryView[];
+  } catch {
+    return [];
+  }
+}
+
+export async function getExchangeOps(
+  accountId?: number,
+): Promise<ExchangeOpView[]> {
+  const token = await getAdminToken();
+  if (!token) return [];
+  try {
+    const q =
+      accountId != null ? `?accountId=${accountId}` : "";
+    const res = await fetch(`${BACKEND_URL}/wallet/admin/exchange-ops${q}`, {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: "no-store",
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) return [];
+    return (await res.json()) as ExchangeOpView[];
   } catch {
     return [];
   }

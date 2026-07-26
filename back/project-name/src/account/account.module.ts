@@ -5,15 +5,17 @@ import { AccountService } from './account.service';
 import { AccountController } from './account.controller';
 import { Transaction } from './transaction.entity';
 import { TransactionService } from './transaction.service';
+import { LedgerEntry } from './ledger-entry.entity';
+import { LedgerService } from './ledger.service';
 import { UserModule } from '../user/user.module';
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([Account, Transaction]),
+    TypeOrmModule.forFeature([Account, Transaction, LedgerEntry]),
     UserModule,
   ],
   controllers: [AccountController],
-  providers: [AccountService, TransactionService],
-  exports: [AccountService, TransactionService],
+  providers: [AccountService, TransactionService, LedgerService],
+  exports: [AccountService, TransactionService, LedgerService],
 })
 export class AccountModule {}
