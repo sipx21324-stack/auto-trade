@@ -14,6 +14,7 @@ import {
 import { AutoSubscriptionService } from './auto-subscription.service';
 import { RealAutoPrepareService } from './real-auto-prepare.service';
 import { AccountService } from '../account/account.service';
+import { WalletService } from '../wallet/wallet.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
@@ -29,6 +30,7 @@ export class AutoSubscriptionController {
     private readonly subService: AutoSubscriptionService,
     private readonly accountService: AccountService,
     private readonly prepareService: RealAutoPrepareService,
+    private readonly walletService: WalletService,
   ) {}
 
   /**
@@ -154,34 +156,11 @@ export class AutoSubscriptionController {
     );
   }
 
-  @Delete(':resolution')
-  @UseGuards(JwtAuthGuard)
-  async stop(@Request() req: any, @Param('resolution') resolution: string) {
-    await this.subService.stopAuto(`u:${req.user.id}`, resolution);
-    return { ok: true };
-  }
-
-  @Get('mine')
-  @UseGuards(JwtAuthGuard)
-  async mine(@Request() req: any) {
-    return this.subService.findByUser(`u:${req.user.id}`);
-  }
-
-  @Get()
-  @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles('super_admin', 'admin')
-  async listAll(@Query('accountType') accountType?: string) {
-    const type =
-      accountType === 'real' || accountType === 'demo' || accountType === 'all'
-        ? accountType
-        : 'all';
-    return this.subService.findAdminReport(type);
-  }
-
   /**
    * Admin: Start Auto (or re-arm / update risk%) for any account as the owner.
    * Real → prepare pipeline (or re-arm if already credited).
    * Demo → paper arm with balance check.
+   * Declared before :resolution so Nest does not treat "admin" as a param.
    */
   @Post('admin/start')
   @UseGuards(JwtAuthGuard, RolesGuard)
@@ -210,10 +189,17 @@ export class AutoSubscriptionController {
       Number(body.accountId),
       admin,
     );
-    const owner = account.user;
-    if (!owner?.id) {
+    // Always derive owner from account.userId — never the admin JWT subject.
+    const ownerId = Number(account.userId);
+    if (!(ownerId > 0)) {
       throw new BadRequestException(
         `Account #${account.id} has no owner user`,
+      );
+    }
+    const owner = account.user;
+    if (!owner || Number(owner.id) !== ownerId) {
+      throw new BadRequestException(
+        `Account #${account.id} owner user #${ownerId} not loaded`,
       );
     }
 
@@ -282,9 +268,9 @@ export class AutoSubscriptionController {
     const admin = req.user;
     if (!admin) throw new BadRequestException('Authentication required');
 
-    let userId: string | null = null;
-    let resolution: string | null = null;
-    let accountId: number | null = null;
+    let userId: string;
+    let resolution: string;
+    let accountId: number;
 
     if (body?.subscriptionId != null && Number(body.subscriptionId) > 0) {
       const sub = await this.subService.findById(Number(body.subscriptionId));
@@ -317,5 +303,50 @@ export class AutoSubscriptionController {
 
     await this.subService.stopAuto(userId, resolution);
     return { ok: true, accountId, resolution, userId };
+  }
+
+  @Delete(':resolution')
+  @UseGuards(JwtAuthGuard)
+  async stop(@Request() req: any, @Param('resolution') resolution: string) {
+    await this.subService.stopAuto(`u:${req.user.id}`, resolution);
+    return { ok: true };
+  }
+
+  @Get('mine')
+  @UseGuards(JwtAuthGuard)
+  async mine(@Request() req: any) {
+    return this.subService.findByUser(`u:${req.user.id}`);
+  }
+
+  @Get()
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('super_admin', 'admin')
+  async listAll(@Query('accountType') accountType?: string) {
+    const type =
+      accountType === 'real' || accountType === 'demo' || accountType === 'all'
+        ? accountType
+        : 'all';
+    const rows = await this.subService.findAdminReport(type);
+    const accountIds = [
+      ...new Set(
+        rows
+          .map((r) => Number(r.accountId))
+          .filter((id) => Number.isFinite(id) && id > 0),
+      ),
+    ];
+    let onChain = new Map<number, number>();
+    try {
+      onChain = await this.walletService.getOnChainUsdtSumByAccountIds(
+        accountIds,
+      );
+    } catch (err) {
+      this.logger.warn(
+        `[AUTO-SUB] on-chain wallet enrich failed: ${(err as Error).message}`,
+      );
+    }
+    return rows.map((r) => ({
+      ...r,
+      walletOnChainUsdt: onChain.get(Number(r.accountId)) ?? null,
+    }));
   }
 }

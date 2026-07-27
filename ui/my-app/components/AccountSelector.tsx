@@ -225,7 +225,12 @@ export default function AccountSelector({
 
   useEffect(() => {
     onAccountChange?.(active ?? null);
-  }, [active?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [
+    active?.id,
+    active?.balance,
+    active?.frozenBalance,
+    active?.isActive,
+  ]); // eslint-disable-line react-hooks/exhaustive-deps
 
   function selectAccount(id: number) {
     setSelectedId(id);

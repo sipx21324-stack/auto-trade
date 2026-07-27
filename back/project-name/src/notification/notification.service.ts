@@ -16,6 +16,9 @@ import { renderSignalBanner } from './signal-banner';
 export class NotificationService {
   private readonly logger = new Logger(NotificationService.name);
 
+  /** Product desk + Telegram signal broadcasts are 30m only. */
+  private static readonly TELEGRAM_SIGNAL_TF = '30';
+
   constructor(
     @InjectRepository(User)
     private readonly users: Repository<User>,
@@ -23,6 +26,10 @@ export class NotificationService {
     private readonly mail: MailService,
     private readonly marketGateway: MarketGateway,
   ) {}
+
+  private isTelegramSignalTf(resolution: string | number | null | undefined): boolean {
+    return String(resolution ?? '') === NotificationService.TELEGRAM_SIGNAL_TF;
+  }
 
   private parseNumericUserId(userId: string | number): number | null {
     if (typeof userId === 'number') return userId;
@@ -92,6 +99,7 @@ export class NotificationService {
     signalType: string;
     price: number;
   }): Promise<void> {
+    if (!this.isTelegramSignalTf(data.resolution)) return;
     const text =
       `⚠ <b>Signal alarm</b>\n` +
       `${data.signalType} forming · ${data.resolution}m\n` +
@@ -111,6 +119,7 @@ export class NotificationService {
     symbol?: string;
     stopLoss?: number | null;
   }): Promise<void> {
+    if (!this.isTelegramSignalTf(data.resolution)) return;
     const text =
       `✅ <b>Signal confirmed</b>\n` +
       `${data.signalType} · ${data.resolution}m\n` +
@@ -157,6 +166,7 @@ export class NotificationService {
     pnlR?: number | null;
   }): Promise<void> {
     this.marketGateway.emitSignalExited(data);
+    if (!this.isTelegramSignalTf(data.resolution)) return;
     const pct =
       data.pnlPercentage != null
         ? ` (${data.pnlPercentage >= 0 ? '+' : ''}${data.pnlPercentage.toFixed(2)}%)`

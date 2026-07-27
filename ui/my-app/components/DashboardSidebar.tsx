@@ -81,7 +81,9 @@ export default function DashboardSidebar({
 
             <TodayPnlCard userId={userId} compact />
             <TradingSidebar
-              accounts={accounts.filter((a) => a.userId === user.id)}
+              accounts={accounts.filter(
+                (a) => Number(a.userId) === Number(user.id),
+              )}
               userId={userId}
               onAccountChange={onAccountChange}
             />

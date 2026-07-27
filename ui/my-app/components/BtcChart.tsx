@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useCallback } from "react";
+import { useEffect, useRef, useCallback, useState } from "react";
 import { createToobitDatafeed } from "@/lib/toobit-datafeed";
 import type { AutotradeSignal } from "@/lib/signals";
 
@@ -208,6 +208,9 @@ export default function BtcChart({
   const shapesRef = useRef<unknown[]>([]);
   const zoomAppliedRef = useRef(false);
   const lastSignalIdRef = useRef<number | null>(null);
+  const signalRef = useRef<AutotradeSignal | null | undefined>(signal);
+  const [chartReady, setChartReady] = useState(false);
+  signalRef.current = signal ?? null;
   void _symbolId;
   // Always 5m candlesticks for the desk (user request); 30 kept for API compat.
   const interval = timeframe === "30" ? "30" : "5";
@@ -239,13 +242,19 @@ export default function BtcChart({
     [clearDrawings],
   );
 
-  // Redraw overlays only when signal id changes — never reset zoom.
+  // Redraw overlays when signal changes OR chart becomes ready (fixes race
+  // where signal HTTP returned before TradingView onChartReady).
   useEffect(() => {
-    if (!chartReadyRef.current || !signal) return;
+    if (!chartReadyRef.current) return;
+    if (!signal) {
+      clearDrawings();
+      lastSignalIdRef.current = null;
+      return;
+    }
     if (lastSignalIdRef.current === signal.id) return;
     lastSignalIdRef.current = signal.id;
     drawSignal(signal);
-  }, [signal, drawSignal]);
+  }, [signal, drawSignal, clearDrawings, chartReady]);
 
   // Resolution change only — signal polls must NOT call setResolution/zoom.
   useEffect(() => {
@@ -336,6 +345,7 @@ export default function BtcChart({
 
           chartApiRef.current = api;
           chartReadyRef.current = true;
+          setChartReady(true);
 
           try {
             widget?.applyOverrides?.(CANDLE_OVERRIDES);
@@ -352,9 +362,10 @@ export default function BtcChart({
             zoomAppliedRef.current = true;
           }, 500);
 
-          if (signal) {
-            lastSignalIdRef.current = signal.id;
-            setTimeout(() => drawSignal(signal), 700);
+          const live = signalRef.current;
+          if (live) {
+            lastSignalIdRef.current = live.id;
+            setTimeout(() => drawSignal(live), 700);
           }
         });
       })
@@ -367,6 +378,7 @@ export default function BtcChart({
 
     return () => {
       chartReadyRef.current = false;
+      setChartReady(false);
       chartApiRef.current = null;
       clearDrawings();
       try {

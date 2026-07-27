@@ -4,8 +4,6 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { api } from "@/lib/api-client";
 import type { Bet } from "@/lib/types";
-import { useLivePrice } from "@/lib/useLivePrice";
-import { computePositionPnl } from "@/components/TradingTerminal";
 import {
   getToobitFuturesBalance,
   getToobitFuturesPositions,
@@ -70,8 +68,51 @@ function timeAgo(iso: string): string {
   return `${Math.floor(h / 24)}d ago`;
 }
 
+function betSideKey(bet: AdminOpenBet): "LONG" | "SHORT" {
+  return bet.betDirection === "SELL" ? "SHORT" : "LONG";
+}
+
+/**
+ * Exact Toobit uPnL per bet: allocate the exchange position's unrealizedPnL
+ * by contract share so the table sums to Toobit's figure.
+ * Fallback: (mark − entry) × contracts × multiplier (no fee haircut).
+ */
+function toobitBetPnl(
+  bet: AdminOpenBet,
+  posBySide: Map<string, ToobitPos>,
+  contractsBySide: Map<string, number>,
+): { usd: number | null; roePct: number | null; mark: number | null } {
+  const side = betSideKey(bet);
+  const contracts = Number(bet.exchangeContracts ?? 0);
+  const mult = Number(bet.exchangeContractMult ?? 0.001) || 0.001;
+  const entry = bet.entryPrice != null ? Number(bet.entryPrice) : NaN;
+  const riskBudget = Number(bet.amount) || 0;
+  const pos = posBySide.get(side);
+  const sideTotal = contractsBySide.get(side) ?? 0;
+
+  let usd: number | null = null;
+  const mark: number | null =
+    pos && pos.markPrice > 0 ? pos.markPrice : null;
+
+  if (pos && contracts > 0 && sideTotal > 0) {
+    usd = pos.unrealizedPnL * (contracts / sideTotal);
+  } else if (
+    Number.isFinite(entry) &&
+    entry > 0 &&
+    contracts > 0 &&
+    mark != null &&
+    mark > 0
+  ) {
+    const dir = side === "SHORT" ? -1 : 1;
+    usd = (mark - entry) * contracts * mult * dir;
+  }
+
+  const roePct =
+    usd != null && riskBudget > 0 ? (usd / riskBudget) * 100 : null;
+  return { usd, roePct, mark };
+}
+
 export default function TradesPanel() {
-  const mark = useLivePrice();
   const [bets, setBets] = useState<AdminOpenBet[]>([]);
   const [toobitPos, setToobitPos] = useState<ToobitPos[]>([]);
   const [toobitBal, setToobitBal] = useState<ToobitBal | null>(null);
@@ -133,28 +174,65 @@ export default function TradesPanel() {
     void loadBets();
     void loadToobit();
     const a = setInterval(() => void loadBets(), 5_000);
-    const b = setInterval(() => void loadToobit(), 10_000);
+    const b = setInterval(() => void loadToobit(), 5_000);
     return () => {
       clearInterval(a);
       clearInterval(b);
     };
   }, [loadBets, loadToobit]);
 
-  const stats = useMemo(() => {
-    let openU = 0;
-    for (const b of bets) {
-      const { usd } = computePositionPnl(b, mark);
-      if (usd != null) openU += usd;
+  const posBySide = useMemo(() => {
+    const m = new Map<string, ToobitPos>();
+    for (const p of toobitPos) {
+      if (Math.abs(p.position) > 0) m.set(p.side.toUpperCase(), p);
     }
+    return m;
+  }, [toobitPos]);
+
+  const contractsBySide = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const b of bets) {
+      const side = betSideKey(b);
+      const c = Number(b.exchangeContracts ?? 0);
+      if (c > 0) m.set(side, (m.get(side) ?? 0) + c);
+    }
+    return m;
+  }, [bets]);
+
+  const betPnlMap = useMemo(() => {
+    const m = new Map<
+      number,
+      { usd: number | null; roePct: number | null; mark: number | null }
+    >();
+    for (const b of bets) {
+      m.set(b.id, toobitBetPnl(b, posBySide, contractsBySide));
+    }
+    return m;
+  }, [bets, posBySide, contractsBySide]);
+
+  const stats = useMemo(() => {
+    // Prefer exchange-reported totals (exact Toobit).
+    const fromPos = toobitPos.reduce(
+      (s, p) => s + Number(p.unrealizedPnL || 0),
+      0,
+    );
+    const fromBal =
+      toobitBal != null && Number.isFinite(toobitBal.unrealizedPnl)
+        ? toobitBal.unrealizedPnl
+        : null;
+    const openU = fromBal ?? fromPos;
+    const toobitMark =
+      toobitPos.find((p) => p.markPrice > 0)?.markPrice ?? null;
     return {
       total: bets.length,
       openU,
+      toobitMark,
       notional: bets.reduce(
         (s, b) => s + Number(b.frozenAmount ?? b.amount ?? 0),
         0,
       ),
     };
-  }, [bets, mark]);
+  }, [bets, toobitPos, toobitBal]);
 
   return (
     <div className="mx-auto w-full max-w-6xl flex-1 space-y-6 px-6 py-10">
@@ -164,7 +242,7 @@ export default function TradesPanel() {
             Open Trades
           </h1>
           <p className="mt-1 text-sm text-zinc-400">
-            Real Toobit positions only — demo / paper bets are hidden.
+            Real Toobit positions — uPnL from exchange (not LBank mark).
             {updatedAt && (
               <span className="ms-2 text-zinc-600">
                 · refreshed {updatedAt.toLocaleTimeString()}
@@ -198,7 +276,6 @@ export default function TradesPanel() {
         </div>
       </header>
 
-      {/* KPI strip */}
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <Kpi
           label="Open Toobit bets"
@@ -206,24 +283,23 @@ export default function TradesPanel() {
           hint="exchangeVenue = toobit"
         />
         <Kpi
-          label="Mark (LBank)"
-          value={mark != null ? fmtPrice(mark) : "—"}
-          hint="Contract PnL mark"
+          label="Mark (Toobit)"
+          value={stats.toobitMark != null ? fmtPrice(stats.toobitMark) : "—"}
+          hint="Futures mark from exchange"
         />
         <Kpi
-          label="Unrealized (book)"
-          value={fmtUsd(stats.openU)}
-          hint="Sum of open bet PnL"
+          label="Unrealized (Toobit)"
+          value={fmtUsd(stats.openU, 4)}
+          hint="Exact exchange uPnL"
           tone={stats.openU >= 0 ? "up" : "down"}
         />
         <Kpi
-          label="Open notional"
+          label="Open margin (book)"
           value={fmtUsd(stats.notional).replace("+", "")}
-          hint="Frozen / position value"
+          hint="Frozen risk / margin on bets"
         />
       </div>
 
-      {/* Toobit master */}
       <section className="overflow-hidden rounded-xl border border-sky-500/20 bg-sky-500/[.04]">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-sky-500/15 px-4 py-3">
           <div>
@@ -231,7 +307,7 @@ export default function TradesPanel() {
               Toobit master futures
             </h2>
             <p className="text-[11px] text-sky-200/60">
-              Shared exchange wallet — bookkeeping is per accountId on bets
+              Shared exchange wallet — per-bet uPnL allocated by contract share
             </p>
           </div>
           {toobitBal && (
@@ -337,7 +413,6 @@ export default function TradesPanel() {
         </p>
       )}
 
-      {/* Bets table */}
       <div className="overflow-hidden rounded-xl border border-white/[.1]">
         <table className="w-full text-left text-sm">
           <thead className="bg-white/[.04] text-[11px] uppercase tracking-wide text-zinc-500">
@@ -348,7 +423,7 @@ export default function TradesPanel() {
               <th className="px-3 py-3 font-medium">Side</th>
               <th className="px-3 py-3 font-medium">Entry</th>
               <th className="px-3 py-3 font-medium">Size</th>
-              <th className="px-3 py-3 font-medium">uPnL</th>
+              <th className="px-3 py-3 font-medium">Toobit uPnL</th>
               <th className="px-3 py-3 font-medium">Signal</th>
               <th className="px-3 py-3 font-medium">Opened</th>
             </tr>
@@ -375,7 +450,9 @@ export default function TradesPanel() {
               </tr>
             )}
             {bets.map((b) => {
-              const { usd, roePct } = computePositionPnl(b, mark);
+              const pnl = betPnlMap.get(b.id);
+              const usd = pnl?.usd ?? null;
+              const roePct = pnl?.roePct ?? null;
               const uid = userNumericId(b.userId);
               const contracts = Number(b.exchangeContracts ?? 0);
               return (
@@ -451,7 +528,7 @@ export default function TradesPanel() {
                         {contracts} cts
                         <div className="text-zinc-500">
                           {fmtUsd(Number(b.frozenAmount), 2).replace("+", "")}{" "}
-                          notional
+                          margin
                         </div>
                       </>
                     ) : (
@@ -478,6 +555,11 @@ export default function TradesPanel() {
                       <div className="text-[10px] tabular-nums text-zinc-500">
                         {roePct >= 0 ? "+" : ""}
                         {roePct.toFixed(1)}% on risk
+                      </div>
+                    )}
+                    {pnl?.mark != null && (
+                      <div className="text-[10px] tabular-nums text-zinc-600">
+                        mark {fmtPrice(pnl.mark)}
                       </div>
                     )}
                   </td>

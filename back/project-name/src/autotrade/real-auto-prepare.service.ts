@@ -104,7 +104,11 @@ export class RealAutoPrepareService {
     accountId: number,
     resolution: string,
   ): Promise<PrepareStatusDto> {
-    const sub = await this.subs.findByUserResolution(userId, resolution);
+    const sub = await this.subs.findByAccountResolution(
+      accountId,
+      resolution,
+      userId,
+    );
     if (!sub || sub.accountId !== accountId) {
       return this.toDto(null);
     }
@@ -115,6 +119,9 @@ export class RealAutoPrepareService {
    * Starts HD→Toobit→Futures prepare for a real account.
    * Work is enqueued on a process-local serial chain + Redis global lock
    * so concurrent users cannot race the shared Toobit master balances.
+   *
+   * IMPORTANT: once prepareStatus=ready, never wipe / re-prepare / pause.
+   * Start Auto must stay armed across signal exits until the user stops it.
    */
   async startPrepare(
     user: User,
@@ -131,35 +138,23 @@ export class RealAutoPrepareService {
       throw new BadRequestException('prepare-real is only for real accounts');
     }
 
-    const balance = Number(account.balance ?? 0);
-    const allocateUsd = this.computeAllocateUsd(balance, riskPercent);
-    if (!(allocateUsd > 0)) {
-      throw new BadRequestException(
-        'Insufficient balance to allocate (need balance × risk% × 10 > 0)',
-      );
-    }
-    if (balance + 1e-8 < allocateUsd) {
-      throw new BadRequestException(
-        `Balance $${balance.toFixed(2)} is below allocate $${allocateUsd.toFixed(2)}`,
-      );
-    }
-
     const userId = `u:${user.id}`;
-    const existing = await this.subs.findByUserResolution(userId, resolution);
+    const existing = await this.subs.findByAccountResolution(
+      accountId,
+      resolution,
+      userId,
+    );
 
     // Already prepared for this account — just arm Active (no second transfer).
-    if (
-      existing &&
-      existing.accountId === accountId &&
-      existing.prepareStatus === 'ready' &&
-      Number(existing.creditedUsd ?? 0) > 0
-    ) {
+    // Do this BEFORE balance checks: during an open trade ledger available may
+    // be ~0 while margin is frozen, and re-arm must still keep Start Auto ON.
+    if (existing && existing.accountId === accountId && existing.prepareStatus === 'ready') {
       existing.riskPercent = riskPercent;
       existing.status = 'ACTIVE';
       existing.prepareError = null;
       await this.subs.saveSub(existing);
       this.logger.log(
-        `[PREPARE] Re-armed ready sub #${existing.id} account=#${accountId}`,
+        `[PREPARE] Re-armed ready sub #${existing.id} account=#${accountId} (Start Auto stays ON)`,
       );
       return this.toDto(existing);
     }
@@ -172,6 +167,19 @@ export class RealAutoPrepareService {
     ) {
       this.enqueue(existing.id);
       return this.toDto(existing);
+    }
+
+    const balance = Number(account.balance ?? 0);
+    const allocateUsd = this.computeAllocateUsd(balance, riskPercent);
+    if (!(allocateUsd > 0)) {
+      throw new BadRequestException(
+        'Insufficient balance to allocate (need balance × risk% × 10 > 0)',
+      );
+    }
+    if (balance + 1e-8 < allocateUsd) {
+      throw new BadRequestException(
+        `Balance $${balance.toFixed(2)} is below allocate $${allocateUsd.toFixed(2)}`,
+      );
     }
 
     const sub = await this.subs.upsertPreparing(

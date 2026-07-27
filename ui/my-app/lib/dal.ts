@@ -513,6 +513,10 @@ export type AutoSubscriptionView = {
   accountLabel?: string;
   accountBalance?: number;
   accountFrozen?: number;
+  /** On-chain USDT still on our HD deposit wallets (sum of networks). */
+  walletOnChainUsdt?: number | null;
+  /** Amount sent / credited toward Toobit for this prepare. */
+  toobitSentUsd?: number | null;
   userEmail?: string | null;
   userName?: string | null;
   openBets?: number;

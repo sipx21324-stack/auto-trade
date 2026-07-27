@@ -5,8 +5,9 @@ import { ArrowLeft } from "lucide-react";
 import BtcChart from "@/components/BtcChart";
 import AutotradePanel from "@/components/AutotradePanel";
 import BetPanel from "@/components/BetPanel";
+import { api } from "@/lib/api-client";
 import type { Account } from "@/lib/types";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 export default function MiniAssetClient({
   profile,
@@ -16,9 +17,33 @@ export default function MiniAssetClient({
   accounts: Account[];
 }) {
   const [tab, setTab] = useState<"signal" | "trade">("trade");
+  const [liveAccounts, setLiveAccounts] = useState<Account[]>(accounts);
+
+  useEffect(() => {
+    setLiveAccounts(accounts);
+  }, [accounts]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const refresh = async () => {
+      try {
+        const res = await api.get<Account[]>("/accounts");
+        if (!cancelled && Array.isArray(res.data)) setLiveAccounts(res.data);
+      } catch {
+        /* keep last */
+      }
+    };
+    void refresh();
+    const id = setInterval(refresh, 4_000);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, []);
+
   const account = useMemo(
-    () => accounts.find((a) => a.isActive) ?? accounts[0] ?? null,
-    [accounts],
+    () => liveAccounts.find((a) => a.isActive) ?? liveAccounts[0] ?? null,
+    [liveAccounts],
   );
   const userId = `u:${profile.id}`;
 

@@ -37,7 +37,7 @@ export default function AutotradePanel({
   const [error, setError] = useState<string | null>(null);
   const [profitHistory, setProfitHistory] = useState<number[]>([0]);
   const lastId = useRef<number | null>(null);
-  const { confirmedSignals, alarms } = useSignalEvents();
+  const { confirmedSignals, signalExiteds, alarms } = useSignalEvents();
   const livePrice = useLivePrice();
 
   const alarm = alarms.find((a) => a.resolution === tf) ?? null;
@@ -47,6 +47,15 @@ export default function AutotradePanel({
     : null;
   const pnlR = signal ? computeSignalPnlR(signal, markPrice) : null;
 
+  const loadProfitFor = useCallback(async (signalId: number) => {
+    try {
+      const h = await fetchSignalProfitHistory(signalId);
+      if (h.length) setProfitHistory(h);
+    } catch {
+      /* best-effort */
+    }
+  }, []);
+
   const fetchSignals = useCallback(async () => {
     try {
       const res = await fetchActiveSignalByResolution(tf);
@@ -55,6 +64,9 @@ export default function AutotradePanel({
       if (res && res.id !== lastId.current) {
         lastId.current = res.id;
         setProfitHistory([0]);
+        void loadProfitFor(res.id);
+      } else if (res && res.id === lastId.current) {
+        void loadProfitFor(res.id);
       } else if (!res) {
         lastId.current = null;
         setProfitHistory([0]);
@@ -66,37 +78,33 @@ export default function AutotradePanel({
     } finally {
       setLoading(false);
     }
-  }, [tf, lang]);
-
-  const fetchProfit = useCallback(async () => {
-    try {
-      if (lastId.current) {
-        const h = await fetchSignalProfitHistory(lastId.current);
-        if (h.length) setProfitHistory(h);
-      }
-    } catch {
-      /* best-effort */
-    }
-  }, []);
+  }, [tf, lang, loadProfitFor]);
 
   useEffect(() => {
-    fetchSignals();
-    fetchProfit();
-    const a = setInterval(fetchSignals, 15_000);
-    const b = setInterval(fetchProfit, 10_000);
-    return () => {
-      clearInterval(a);
-      clearInterval(b);
-    };
-  }, [fetchSignals, fetchProfit]);
+    void fetchSignals();
+    // Faster poll so chart overlays + P&L path refresh quickly
+    const a = setInterval(() => void fetchSignals(), 5_000);
+    return () => clearInterval(a);
+  }, [fetchSignals]);
 
   const confirmedCountRef = useRef(0);
   useEffect(() => {
     if (confirmedSignals.length > confirmedCountRef.current) {
       confirmedCountRef.current = confirmedSignals.length;
-      fetchSignals();
+      void fetchSignals();
     }
   }, [confirmedSignals, fetchSignals]);
+
+  const exitedCountRef = useRef(0);
+  useEffect(() => {
+    if (signalExiteds.length > exitedCountRef.current) {
+      exitedCountRef.current = signalExiteds.length;
+      lastId.current = null;
+      setSignal(null);
+      setProfitHistory([0]);
+      void fetchSignals();
+    }
+  }, [signalExiteds, fetchSignals]);
 
   useEffect(() => {
     onSignalsLoaded?.(signal ? [signal] : [], tf);
@@ -140,7 +148,7 @@ export default function AutotradePanel({
 
         {signal && <LevelsRow signal={signal} lang={lang} />}
 
-        {signal && profitHistory.length > 1 && (
+        {signal && profitHistory.length >= 1 && (
           <div className="overflow-hidden rounded-lg border border-border-subtle/60">
             <div className="flex items-center justify-between px-2.5 pt-2">
               <span className="text-[10px] font-medium uppercase tracking-wider text-muted">
@@ -158,7 +166,13 @@ export default function AutotradePanel({
               )}
             </div>
             <div className="h-28 px-1 pb-1">
-              <ProfitChart data={profitHistory} />
+              <ProfitChart
+                data={
+                  profitHistory.length === 1 && pnlPct != null
+                    ? [profitHistory[0] ?? 0, pnlPct]
+                    : profitHistory
+                }
+              />
             </div>
           </div>
         )}

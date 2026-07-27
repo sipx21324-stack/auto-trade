@@ -48,10 +48,13 @@ export default function BetPanel({
   const [autoLoading, setAutoLoading] = useState(false);
   const [prepare, setPrepare] = useState<PrepareRealStatus | null>(null);
   const preparePollRef = useRef(0);
-  /** After user hits Stop Auto, do not auto-rearm while an open trade is still live. */
-  const userStoppedRef = useRef(false);
+  const autoLoadingRef = useRef(false);
+  const syncGenRef = useRef(0);
+  const accountKeyRef = useRef<string | null>(null);
 
   const tf = TF;
+  const accountId = account?.id ?? null;
+  const accountType = account?.type ?? null;
   const balance = account ? Number(account.balance) : null;
   const frozen = account ? Number(account.frozenBalance ?? 0) : 0;
 
@@ -68,7 +71,7 @@ export default function BetPanel({
 
   /** Already prepared on exchange — can re-arm Auto even if ledger available is 0 (margin frozen in open trade). */
   const canReArmReady =
-    account?.type === "real" &&
+    accountType === "real" &&
     prepare?.status === "ready" &&
     Number(prepare.creditedUsd ?? 0) > 0;
 
@@ -81,19 +84,22 @@ export default function BetPanel({
   }, [userId]);
 
   const pollPrepareUntilDone = useCallback(
-    async (accountId: number, resolution: string) => {
+    async (pollAccountId: number, resolution: string) => {
       const token = ++preparePollRef.current;
       setAutoLoading(true);
       try {
         for (let i = 0; i < 90; i++) {
           if (token !== preparePollRef.current) return;
           const status = await fetchPrepareRealStatus({
-            accountId,
+            accountId: pollAccountId,
             resolution,
           });
           setPrepare(status);
           if (status.status === "ready") {
-            setAutoOn({ [resolution]: status.autoActive });
+            setAutoOn((prev) => ({
+              ...prev,
+              [resolution]: !!status.autoActive,
+            }));
             setSuccess(t(lang, "trade.successPrepared"));
             setError(null);
             return;
@@ -115,6 +121,83 @@ export default function BetPanel({
     [lang],
   );
 
+  /** Pull Start Auto / prepare state from server (keeps admin ↔ dashboard in sync). */
+  const syncAutoState = useCallback(async () => {
+    if (accountId == null || accountType == null) return;
+    const gen = ++syncGenRef.current;
+    try {
+      const subs = await fetchMyAutoSubscriptions();
+      if (gen !== syncGenRef.current) return;
+
+      const map: Record<string, boolean> = {};
+      let riskForTf: number | null = null;
+      let preparingThisTf = false;
+      let matchedTf = false;
+
+      for (const s of subs) {
+        if (Number(s.accountId) !== Number(accountId)) continue;
+        const active = String(s.status).toUpperCase() === "ACTIVE";
+
+        if (accountType === "real") {
+          if (String(s.resolution) === tf) {
+            matchedTf = true;
+            setPrepare({
+              status: s.prepareStatus ?? "idle",
+              allocateUsd:
+                s.allocateUsd != null ? Number(s.allocateUsd) : null,
+              creditedUsd:
+                s.creditedUsd != null ? Number(s.creditedUsd) : null,
+              feeUsd: s.feeUsd != null ? Number(s.feeUsd) : null,
+              error: s.prepareError ?? null,
+              autoActive: active,
+              preparedAt: s.preparedAt ?? null,
+              riskPercent:
+                s.riskPercent != null ? Number(s.riskPercent) : null,
+            });
+            if (s.prepareStatus === "preparing") preparingThisTf = true;
+          }
+          if (active) map[String(s.resolution)] = true;
+        } else if (active) {
+          map[String(s.resolution)] = true;
+        }
+
+        if (String(s.resolution) === tf && s.riskPercent != null) {
+          riskForTf = Number(s.riskPercent);
+        }
+      }
+
+      if (gen !== syncGenRef.current) return;
+
+      // Real TF row missing → idle prepare (do not leave stale green box from another account).
+      if (accountType === "real" && !matchedTf) {
+        setPrepare(null);
+      }
+
+      setAutoOn(map);
+
+      if (!autoLoadingRef.current && riskForTf != null && riskForTf > 0) {
+        setRiskPercent(riskForTf);
+      }
+
+      if (
+        preparingThisTf &&
+        accountType === "real" &&
+        !autoLoadingRef.current
+      ) {
+        void pollPrepareUntilDone(accountId, tf);
+      }
+    } catch {
+      /* silent — keep last known UI */
+    }
+  }, [accountId, accountType, tf, pollPrepareUntilDone]);
+
+  const syncAutoStateRef = useRef(syncAutoState);
+  syncAutoStateRef.current = syncAutoState;
+
+  useEffect(() => {
+    autoLoadingRef.current = autoLoading;
+  }, [autoLoading]);
+
   useEffect(() => {
     loadBets();
     const id = setInterval(loadBets, 10_000);
@@ -134,64 +217,32 @@ export default function BetPanel({
     return () => clearInterval(id);
   }, []);
 
+  // Reset ticket UI only when the account identity changes — never on sync
+  // callback identity churn (that caused the green "ready" box to flicker).
   useEffect(() => {
-    if (!account) {
+    const key =
+      accountId == null || accountType == null
+        ? null
+        : `${accountId}:${accountType}`;
+
+    if (key !== accountKeyRef.current) {
+      accountKeyRef.current = key;
+      syncGenRef.current += 1;
+      preparePollRef.current += 1;
       setAutoOn({});
       setRiskPercent(1);
+      setError(null);
+      setSuccess(null);
       setPrepare(null);
-      return;
+      setAutoLoading(false);
     }
-    // Reset UI when switching accounts so demo ACTIVE never bleeds onto real.
-    setAutoOn({});
-    setRiskPercent(1);
-    setError(null);
-    setSuccess(null);
-    setPrepare(null);
-    userStoppedRef.current = false;
-    (async () => {
-      try {
-        const subs = await fetchMyAutoSubscriptions();
-        const map: Record<string, boolean> = {};
-        let riskForTf: number | null = null;
-        for (const s of subs) {
-          if (s.accountId !== account.id) continue;
-          if (account.type === "real") {
-            if (s.resolution === tf) {
-              setPrepare({
-                status: s.prepareStatus ?? "idle",
-                allocateUsd:
-                  s.allocateUsd != null ? Number(s.allocateUsd) : null,
-                creditedUsd:
-                  s.creditedUsd != null ? Number(s.creditedUsd) : null,
-                feeUsd: s.feeUsd != null ? Number(s.feeUsd) : null,
-                error: s.prepareError ?? null,
-                autoActive: s.status === "ACTIVE",
-                preparedAt: s.preparedAt ?? null,
-                riskPercent:
-                  s.riskPercent != null ? Number(s.riskPercent) : null,
-              });
-              if (s.prepareStatus === "preparing") {
-                void pollPrepareUntilDone(account.id, tf);
-              }
-            }
-            if (s.status === "ACTIVE" && s.prepareStatus === "ready") {
-              map[s.resolution] = true;
-            }
-          } else {
-            if (s.status !== "ACTIVE") continue;
-            map[s.resolution] = true;
-          }
-          if (s.resolution === tf && s.riskPercent != null) {
-            riskForTf = Number(s.riskPercent);
-          }
-        }
-        setAutoOn(map);
-        if (riskForTf != null && riskForTf > 0) setRiskPercent(riskForTf);
-      } catch {
-        /* silent */
-      }
-    })();
-  }, [account?.id, account?.type, tf, pollPrepareUntilDone]);
+
+    if (accountId == null || accountType == null) return;
+
+    void syncAutoStateRef.current();
+    const id = setInterval(() => void syncAutoStateRef.current(), 4_000);
+    return () => clearInterval(id);
+  }, [accountId, accountType, tf]);
 
   const activeSignal = signals.find(
     (s) => s.resolution === tf && s.status === "ACTIVE",
@@ -224,6 +275,7 @@ export default function BetPanel({
   }, [balance, riskPercent, activeSignal]);
 
   const MIN_AUTO_BALANCE = 100;
+  const isAutoOn = !!autoOn[tf] || !!prepare?.autoActive;
   const isPreparing = prepare?.status === "preparing" || autoLoading;
 
   const handleStartAuto = async () => {
@@ -236,7 +288,7 @@ export default function BetPanel({
       return;
     }
 
-    const isOn = !!autoOn[tf];
+    const isOn = isAutoOn;
     setAutoLoading(true);
     setError(null);
     setSuccess(null);
@@ -245,7 +297,6 @@ export default function BetPanel({
       if (isOn) {
         preparePollRef.current += 1;
         await stopAutoSubscription(tf);
-        userStoppedRef.current = true;
         setAutoOn((prev) => ({ ...prev, [tf]: false }));
         setPrepare((prev) =>
           prev ? { ...prev, autoActive: false } : prev,
@@ -267,8 +318,7 @@ export default function BetPanel({
         });
         setPrepare(started);
         if (started.status === "ready") {
-          userStoppedRef.current = false;
-          setAutoOn({ [tf]: true });
+          setAutoOn((prev) => ({ ...prev, [tf]: true }));
           setSuccess(t(lang, "trade.successPrepared"));
           return;
         }
@@ -296,7 +346,7 @@ export default function BetPanel({
         resolution: tf,
         riskPercent,
       });
-      setAutoOn({ [tf]: true });
+      setAutoOn((prev) => ({ ...prev, [tf]: true }));
       setSuccess(t(lang, "trade.successStarted", { tf, risk: riskPercent }));
       loadBets();
     } catch (err: unknown) {
@@ -324,51 +374,18 @@ export default function BetPanel({
     ? computePositionPnl(liveOpen, markPrice)
     : null;
 
-  // If prepare is ready + open trade but sub was PAUSED, re-arm Auto ON
-  // so Stop Auto is available (unless user just stopped this session).
-  useEffect(() => {
-    if (!account || account.type !== "real") return;
-    if (userStoppedRef.current) return;
-    if (!canReArmReady || autoOn[tf]) return;
-    if (!liveOpen) return;
-    let cancelled = false;
-    (async () => {
-      try {
-        const started = await prepareRealAuto({
-          accountId: account.id,
-          resolution: tf,
-          riskPercent,
-        });
-        if (cancelled) return;
-        setPrepare(started);
-        if (started.status === "ready" && started.autoActive) {
-          setAutoOn({ [tf]: true });
-        }
-      } catch {
-        /* keep manual Start */
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- only rearm when arming inputs change
-  }, [account?.id, account?.type, canReArmReady, autoOn[tf], tf, liveOpen?.id, riskPercent]);
-
   const activeDir = activeSignal?.signalType;
   const isReady =
-    account?.type === "real" &&
-    prepare?.status === "ready" &&
-    !!autoOn[tf];
-  const waitingSignal =
-    isReady && !liveOpen;
+    accountType === "real" && prepare?.status === "ready" && isAutoOn;
+  const waitingSignal = isReady && !liveOpen;
 
   const startDisabled =
     !account ||
-    (isPreparing && !autoOn[tf]) ||
-    (!autoOn[tf] &&
+    (isPreparing && !isAutoOn) ||
+    (!isAutoOn &&
       account.type === "demo" &&
       Number(account.balance) < MIN_AUTO_BALANCE) ||
-    (!autoOn[tf] &&
+    (!isAutoOn &&
       account.type === "real" &&
       !canReArmReady &&
       !(allocatePreview != null && allocatePreview > 0));
@@ -564,7 +581,7 @@ export default function BetPanel({
               {t(lang, "trade.waitingNextSignal")}
             </p>
           )}
-          {canReArmReady && !autoOn[tf] && (
+          {canReArmReady && !isAutoOn && (
             <p className="pt-1 text-amber-500">
               {t(lang, "trade.pressStartToArm")}
             </p>
@@ -612,19 +629,19 @@ export default function BetPanel({
 
       <Button
         onClick={handleStartAuto}
-        variant={autoOn[tf] ? "danger" : "primary"}
+        variant={isAutoOn ? "danger" : "primary"}
         size={compact ? "sm" : "md"}
-        loading={isPreparing && !autoOn[tf]}
+        loading={isPreparing && !isAutoOn}
         disabled={startDisabled}
         className="w-full"
       >
-        {prepare?.status === "preparing" && !autoOn[tf]
+        {prepare?.status === "preparing" && !isAutoOn
           ? t(lang, "trade.preparingAccountShort")
-          : autoOn[tf]
+          : isAutoOn
             ? t(lang, "trade.stopAuto")
             : t(lang, "trade.startAuto")}
       </Button>
-      {account?.type === "real" && (
+      {accountType === "real" && (
         <p
           className="rounded-lg border border-amber-500/25 bg-amber-500/5 px-2.5 py-2 text-[10px] leading-relaxed text-amber-500/95"
           dir={dir}
@@ -632,9 +649,9 @@ export default function BetPanel({
           {t(lang, "trade.realCustodialNote")}
         </p>
       )}
-      {account?.type === "demo" &&
-        !autoOn[tf] &&
-        Number(account.balance) < 100 && (
+      {accountType === "demo" &&
+        !isAutoOn &&
+        Number(account?.balance) < 100 && (
           <p className="text-[10px] text-amber-500" dir={dir}>
             {t(lang, "trade.minBalanceHint")}
           </p>

@@ -11,14 +11,15 @@ import {
 
 /**
  * Admin report views:
- * - live: real + charged (prepare ready & credited) + Start Auto ON
+ * - all (default): every real sub + real accounts with balance > 0 (startable)
+ * - live: charged + Start Auto ON
  * - charged: prepare ready (any auto status)
  * - pipeline: preparing / failed / idle (ops)
- * - all: every real-account subscription row
  */
-type View = "live" | "charged" | "pipeline" | "all";
+type View = "all" | "live" | "charged" | "pipeline";
 
 const RISK_PRESETS = [0.5, 1, 1.5, 2, 3];
+const DEFAULT_RESOLUTION = "30";
 
 function fmtUsd(n: number | null | undefined, digits = 2): string {
   if (n == null || !Number.isFinite(Number(n))) return "—";
@@ -55,6 +56,14 @@ function isLiveAuto(s: AutoSubRow): boolean {
   );
 }
 
+/** Keep row after Stop — balance>0, charged, open trade, or any real sub. */
+function isStartable(s: AutoSubRow): boolean {
+  if (Number(s.accountBalance ?? 0) > 0) return true;
+  if (isCharged(s)) return true;
+  if (Number(s.openBets ?? 0) > 0) return true;
+  return Number(s.id) > 0;
+}
+
 function prepareTone(status: string | undefined) {
   switch (status) {
     case "ready":
@@ -72,7 +81,7 @@ export default function AutoSubscriptionsPage() {
   const [subs, setSubs] = useState<AutoSubRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [view, setView] = useState<View>("live");
+  const [view, setView] = useState<View>("all");
   const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
   const [, startTransition] = useTransition();
   const [riskById, setRiskById] = useState<Record<number, number>>({});
@@ -112,7 +121,7 @@ export default function AutoSubscriptionsPage() {
   }, [refresh]);
 
   const riskOf = (sub: AutoSubRow) =>
-    riskById[sub.id] ?? Number(sub.riskPercent ?? 1) || 1;
+    riskById[sub.id] ?? (Number(sub.riskPercent ?? 1) || 1);
 
   const handleStart = async (sub: AutoSubRow) => {
     const risk = riskOf(sub);
@@ -125,7 +134,7 @@ export default function AutoSubscriptionsPage() {
     try {
       const res = await adminStartAuto({
         accountId: sub.accountId,
-        resolution: String(sub.resolution),
+        resolution: String(sub.resolution || DEFAULT_RESOLUTION),
         riskPercent: risk,
       });
       if (!res.ok) {
@@ -145,6 +154,10 @@ export default function AutoSubscriptionsPage() {
   };
 
   const handleStop = async (sub: AutoSubRow) => {
+    if (!(Number(sub.id) > 0)) {
+      setActionMsg({ tone: "err", text: "No subscription to stop yet" });
+      return;
+    }
     setBusyId(sub.id);
     setActionMsg(null);
     try {
@@ -155,8 +168,10 @@ export default function AutoSubscriptionsPage() {
       }
       setActionMsg({
         tone: "ok",
-        text: `Stopped Auto on #${sub.accountId} (${sub.resolution}m)`,
+        text: `Stopped Auto on #${sub.accountId} (${sub.resolution}m) — still in list`,
       });
+      // Stay on startable list so the row does not "vanish"
+      if (view === "live") setView("all");
       refresh();
     } finally {
       setBusyId(null);
@@ -164,6 +179,7 @@ export default function AutoSubscriptionsPage() {
   };
 
   const buckets = useMemo(() => {
+    const startable = subs.filter(isStartable);
     const live = subs.filter(isLiveAuto);
     const charged = subs.filter(isCharged);
     const chargedPaused = charged.filter((s) => s.status !== "ACTIVE");
@@ -181,6 +197,7 @@ export default function AutoSubscriptionsPage() {
       0,
     );
     return {
+      startable,
       live,
       charged,
       chargedPaused,
@@ -205,15 +222,15 @@ export default function AutoSubscriptionsPage() {
           ...buckets.idle,
         ];
       default:
-        return subs;
+        return buckets.startable;
     }
-  }, [view, buckets, subs]);
+  }, [view, buckets]);
 
   const viewHint: Record<View, string> = {
+    all: "Real accounts with balance > 0 (or existing sub) — Stop keeps them here",
     live: "Real · budget credited · Start Auto ON — will open on next signal",
     charged: "Real · prepare ready & credited (Auto may be ON or paused)",
     pipeline: "Preparing / failed / idle — not yet live-trading",
-    all: "Every real-account subscription row",
   };
 
   return (
@@ -221,13 +238,17 @@ export default function AutoSubscriptionsPage() {
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-zinc-50">
-            Real Auto — charged &amp; armed
+            Real Auto — startable accounts
           </h1>
           <p className="mt-1 max-w-2xl text-sm text-zinc-400">
-            گزارش اکانت‌های <strong className="font-medium text-zinc-300">real</strong> که
-            بودجه به صرافی منتقل شده (credited) و{" "}
-            <strong className="font-medium text-emerald-400">Start Auto روشن</strong> است.
-            پیش‌فرض همین لیست زنده است — نه دمو، نه idle.
+            همه اکانت‌های <strong className="font-medium text-zinc-300">real</strong> با{" "}
+            <strong className="font-medium text-zinc-300">موجودی &gt; 0</strong> (و ساب‌های قبلی).
+            هر کاربر برای هر TF فقط یک رکورد دارد.
+            ستون <strong className="font-medium text-zinc-300">Our wallet</strong> = USDT
+            باقی‌مانده روی ولت HD ما؛{" "}
+            <strong className="font-medium text-zinc-300">Toobit</strong> = مبلغ
+            ارسال‌شده / credited روی صرافی.
+            بعد از Stop از لیست حذف نمی‌شوند تا دوباره Start بزنید.
             {updatedAt && (
               <span className="ms-2 text-zinc-600">
                 · refreshed {updatedAt.toLocaleTimeString()}
@@ -266,6 +287,14 @@ export default function AutoSubscriptionsPage() {
 
       <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard
+          label="Startable (bal > 0)"
+          value={buckets.startable.length}
+          hint="Stay listed after Stop"
+          color="text-sky-300"
+          active={view === "all"}
+          onClick={() => setView("all")}
+        />
+        <StatCard
           label="Start Auto ON (live)"
           value={buckets.live.length}
           hint="ready + credited + ACTIVE"
@@ -277,12 +306,6 @@ export default function AutoSubscriptionsPage() {
           label="Credited budget"
           value={fmtUsd(buckets.liveCredited, 2)}
           hint="Sum credited on live armed rows"
-          color="text-sky-300"
-        />
-        <StatCard
-          label="Est. next-trade risk"
-          value={fmtUsd(buckets.liveRisk, 2)}
-          hint="Σ ledger bal × risk%"
           color="text-amber-300"
         />
         <StatCard
@@ -298,13 +321,13 @@ export default function AutoSubscriptionsPage() {
       <section className="flex flex-wrap items-center gap-2">
         {(
           [
+            ["all", `Startable (${buckets.startable.length})`],
             ["live", `Live armed (${buckets.live.length})`],
             ["charged", `All charged (${buckets.charged.length})`],
             [
               "pipeline",
               `Pipeline (${buckets.preparing.length + buckets.failed.length + buckets.idle.length})`,
             ],
-            ["all", `All real (${subs.length})`],
           ] as const
         ).map(([id, label]) => (
           <button
@@ -336,8 +359,19 @@ export default function AutoSubscriptionsPage() {
           <p className="text-sm font-medium text-zinc-400">
             {view === "live"
               ? "هیچ اکانت real با شارژ + Start Auto روشن نیست."
-              : "No rows in this view."}
+              : view === "all"
+                ? "هیچ اکانت real با موجودی > 0 نیست."
+                : "No rows in this view."}
           </p>
+          {view === "live" && buckets.startable.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setView("all")}
+              className="text-xs text-sky-400 hover:underline"
+            >
+              {buckets.startable.length} startable → see all
+            </button>
+          )}
           {view === "live" && buckets.chargedPaused.length > 0 && (
             <button
               type="button"
@@ -351,7 +385,7 @@ export default function AutoSubscriptionsPage() {
       ) : (
         <div className="overflow-hidden rounded-xl border border-white/[.08] bg-white/[.02]">
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[1180px] text-left text-sm">
+            <table className="w-full min-w-[1280px] text-left text-sm">
               <thead>
                 <tr className="border-b border-white/[.08] text-[11px] uppercase tracking-wider text-zinc-500">
                   <th className="px-3 py-3 font-medium">Sub</th>
@@ -359,8 +393,9 @@ export default function AutoSubscriptionsPage() {
                   <th className="px-3 py-3 font-medium">TF</th>
                   <th className="px-3 py-3 font-medium">Risk</th>
                   <th className="px-3 py-3 font-medium">Charge</th>
-                  <th className="px-3 py-3 font-medium">Allocate / Credited</th>
-                  <th className="px-3 py-3 font-medium">Ledger</th>
+                  <th className="px-3 py-3 font-medium">Our wallet</th>
+                  <th className="px-3 py-3 font-medium">Toobit sent</th>
+                  <th className="px-3 py-3 font-medium">Ledger / Frozen</th>
                   <th className="px-3 py-3 font-medium">Start Auto</th>
                   <th className="px-3 py-3 font-medium">Admin</th>
                   <th className="px-3 py-3 font-medium">Updated</th>
@@ -375,15 +410,24 @@ export default function AutoSubscriptionsPage() {
                   const risk = riskOf(sub);
                   const busy = busyId === sub.id;
                   const preparing = prep === "preparing";
+                  const isPlaceholder = !(Number(sub.id) > 0);
                   return (
                     <tr
-                      key={sub.id}
+                      key={
+                        isPlaceholder
+                          ? `acc-${sub.accountId}`
+                          : `sub-${sub.id}`
+                      }
                       className={`transition-colors hover:bg-white/[.03] ${
                         live ? "bg-emerald-500/[.03]" : ""
                       }`}
                     >
                       <td className="px-3 py-3 font-mono text-xs text-zinc-400">
-                        #{sub.id}
+                        {isPlaceholder ? (
+                          <span className="text-zinc-600">—</span>
+                        ) : (
+                          `#${sub.id}`
+                        )}
                       </td>
                       <td className="px-3 py-3">
                         <div className="flex flex-col gap-0.5">
@@ -490,14 +534,29 @@ export default function AutoSubscriptionsPage() {
                         )}
                       </td>
                       <td className="px-3 py-3 text-xs tabular-nums">
-                        <div className="text-zinc-400">
-                          alloc {fmtUsd(sub.allocateUsd, 2)}
-                        </div>
                         <div className="font-medium text-sky-200">
+                          {fmtUsd(sub.walletOnChainUsdt, 4)}
+                        </div>
+                        <div className="text-[10px] text-zinc-600">
+                          HD on-chain left
+                        </div>
+                      </td>
+                      <td className="px-3 py-3 text-xs tabular-nums">
+                        <div className="font-medium text-amber-200">
+                          sent{" "}
+                          {fmtUsd(
+                            sub.toobitSentUsd ??
+                              sub.creditedUsd ??
+                              sub.allocateUsd,
+                            4,
+                          )}
+                        </div>
+                        <div className="text-zinc-400">
                           credited {fmtUsd(sub.creditedUsd, 4)}
                         </div>
                         <div className="text-zinc-600">
-                          fee {fmtUsd(sub.feeUsd, 4)}
+                          alloc {fmtUsd(sub.allocateUsd, 2)} · fee{" "}
+                          {fmtUsd(sub.feeUsd, 4)}
                         </div>
                       </td>
                       <td className="px-3 py-3 text-xs tabular-nums text-zinc-300">
@@ -536,18 +595,34 @@ export default function AutoSubscriptionsPage() {
                       </td>
                       <td className="px-3 py-3">
                         <div className="flex flex-col gap-1.5">
-                          <button
-                            type="button"
-                            disabled={busy || preparing}
-                            onClick={() => handleStart(sub)}
-                            className="rounded-md bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 ring-1 ring-emerald-500/30 hover:bg-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-40"
-                          >
-                            {busy && !isOn
-                              ? "…"
-                              : isOn
-                                ? `Apply ${risk}%`
-                                : `Start ${risk}%`}
-                          </button>
+                          {!isOn ? (
+                            <button
+                              type="button"
+                              disabled={busy || preparing}
+                              onClick={() => handleStart(sub)}
+                              className="rounded-md bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 ring-1 ring-emerald-500/30 hover:bg-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-40"
+                            >
+                              {busy ? "…" : `Start ${risk}%`}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={
+                                busy ||
+                                preparing ||
+                                Number(sub.riskPercent ?? 0) === risk
+                              }
+                              onClick={() => handleStart(sub)}
+                              className="rounded-md bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold text-amber-200 ring-1 ring-amber-500/30 hover:bg-amber-500/25 disabled:cursor-not-allowed disabled:opacity-40"
+                              title="Change risk% while Auto stays ON"
+                            >
+                              {busy
+                                ? "…"
+                                : Number(sub.riskPercent ?? 0) === risk
+                                  ? `Risk ${risk}%`
+                                  : `Set risk ${risk}%`}
+                            </button>
+                          )}
                           <button
                             type="button"
                             disabled={busy || !isOn}

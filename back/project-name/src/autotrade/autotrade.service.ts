@@ -1,4 +1,4 @@
-import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
+import { Injectable, Logger, OnApplicationBootstrap, BadRequestException } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { randomUUID } from 'crypto';
 import { LBankService } from '../lbank/lbank.service';
@@ -215,7 +215,11 @@ export class AutotradeService implements OnApplicationBootstrap {
     await this.runAnalysis('5', '5m');
   }
 
-  @Cron(CronExpression.EVERY_MINUTE)
+  /**
+   * Run every 15s so a freshly closed 30m candle / HA flip confirms and
+   * opens the reverse Toobit trade without waiting up to ~60s.
+   */
+  @Cron('*/15 * * * * *')
   async handleCron30m() {
     await this.runAnalysis('30', '30m');
   }
@@ -821,10 +825,53 @@ export class AutotradeService implements OnApplicationBootstrap {
     prevIsGreen: boolean,
     lastIsGreen: boolean,
   ) {
+    // Serialize flip confirm (monitor + 15s cron can fire together).
+    const lockKey = `autotrade:lock:confirm:${resolution}`;
+    const lockToken = randomUUID();
+    const gotLock = await this.redisService.setNx(lockKey, lockToken, 60);
+    if (!gotLock) {
+      this.logger.debug(
+        `[${label}] confirm already in flight for ${resolution}m — skip duplicate`,
+      );
+      return;
+    }
+
+    try {
+      await this.confirmClosedColorChangeLocked(
+        haCandles,
+        rawKlines,
+        symbol,
+        resolution,
+        label,
+        flipIndex,
+        newDirection,
+        prevIsGreen,
+        lastIsGreen,
+      );
+    } finally {
+      try {
+        await this.redisService.releaseLock(lockKey, lockToken);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  private async confirmClosedColorChangeLocked(
+    haCandles: HeikinAshiCandle[],
+    rawKlines: Array<{ time: number; open: number; high: number; low: number; close: number; volume: number }>,
+    symbol: string,
+    resolution: string,
+    label: string,
+    flipIndex: number,
+    newDirection: string,
+    prevIsGreen: boolean,
+    lastIsGreen: boolean,
+  ) {
     const lastClosed = haCandles[flipIndex];
     const candleTime = new Date(lastClosed.time);
 
-    const duplicateSignal = await this.autotradeSignalRepository.findOne({
+    let duplicateSignal = await this.autotradeSignalRepository.findOne({
       where: { resolution, timestamp: candleTime },
     });
 
@@ -854,6 +901,7 @@ export class AutotradeService implements OnApplicationBootstrap {
     );
 
     // Always exit opposite ACTIVE on a color flip (even if entry is blocked)
+    const closedOpposite = !!(active && active.signalType !== newDirection);
     await this.closeActiveSignals(resolution, newDirection, label);
 
     const entryOk = await this.isEntryAllowed(
@@ -876,9 +924,26 @@ export class AutotradeService implements OnApplicationBootstrap {
     const rawCandle = rawKlines[flipIndex];
     const tradeParams = this.computeTradeParams(lastClosed, newDirection, rawCandle);
 
+    // Same candle + same direction already EXITED → don't reopen that trade.
+    // But after closing an OPPOSITE position we must open the reverse immediately
+    // — never abort the flip open because of a stale EXITED row.
+    if (
+      duplicateSignal?.status === 'EXITED' &&
+      duplicateSignal.signalType === newDirection &&
+      !closedOpposite
+    ) {
+      this.logger.log(
+        `[${label}] Candle ${candleTime.toISOString()} already EXITED as #${duplicateSignal.id} ${newDirection} — skip same-direction re-open`,
+      );
+      return;
+    }
+    if (duplicateSignal?.status === 'EXITED') {
+      // Force a fresh row so reverse can open without resurrecting EXITED.
+      duplicateSignal = null;
+    }
+
     let signal = duplicateSignal;
     if (signal) {
-      // Re-open a previously EXITED row for this candle
       signal.status = 'ACTIVE';
       signal.signalType = newDirection;
       signal.message = 'Signal confirmed';
@@ -960,13 +1025,17 @@ export class AutotradeService implements OnApplicationBootstrap {
       );
     }
 
+    // Open reverse Toobit trades immediately in this same tick (no cron wait).
     await this.openAutoSubscriptionBets(signal);
     await this.resolvePendingBets(signal);
   }
 
   /**
-   * If ACTIVE direction != last-closed HA color, find the closed candle where
-   * that color started and open the missing trade signal.
+   * Keep ACTIVE direction in sync with last-closed HA color.
+   *
+   * Also used after SL/FLIP exit when flat: if last-closed HA already flipped,
+   * open that reverse immediately (confirmClosedColorChange still blocks
+   * same-candle same-direction EXITED re-opens so we don't spam Toobit).
    */
   private async reconcileActiveWithLastClosed(
     haCandles: HeikinAshiCandle[],
@@ -1011,11 +1080,24 @@ export class AutotradeService implements OnApplicationBootstrap {
     const prev = haCandles[flipIndex - 1];
     if (!prev) return;
 
+    // Flat after exit: only open if this flip bar is a real adjacent color change
+    // (not a long run of same color with no flip found → flipIndex stayed at tip).
+    const flipDir =
+      flip.close > flip.open ? 'BUY' : flip.close < flip.open ? 'SELL' : null;
+    const prevDir =
+      prev.close > prev.open ? 'BUY' : prev.close < prev.open ? 'SELL' : null;
+    if (!active && !(flipDir === liveDir && prevDir && prevDir !== liveDir)) {
+      this.logger.debug(
+        `[${label}] RECONCILE skip — flat, no adjacent flip into ${liveDir}`,
+      );
+      return;
+    }
+
     const prevIsGreen = prev.close > prev.open;
     const lastIsGreen = flip.close > flip.open;
 
     this.logger.warn(
-      `[${label}] RECONCILE: ACTIVE was ${active?.signalType ?? 'none'}, live last-closed HA is ${liveDir} — confirming flip at ${new Date(flip.time).toISOString()}`,
+      `[${label}] RECONCILE: ${active ? `ACTIVE was ${active.signalType}` : 'flat after exit'}, live last-closed HA is ${liveDir} — confirming flip at ${new Date(flip.time).toISOString()}`,
     );
 
     await this.confirmClosedColorChange(
@@ -1174,6 +1256,7 @@ export class AutotradeService implements OnApplicationBootstrap {
     });
 
     await this.closeAssociatedBets(signal.id, exit);
+    // NOTE: do NOT pause Start Auto here — armed subs stay ACTIVE for the next signal.
   }
 
   private async closeActiveSignals(
@@ -1297,8 +1380,10 @@ export class AutotradeService implements OnApplicationBootstrap {
     opts?: {
       exchangeAlreadyClosed?: boolean;
       exchangeRealizedUsd?: number;
+      exitReason?: string;
     },
   ) {
+    const exitReason = opts?.exitReason ?? 'signal';
     // Live Toobit position (leftover OPEN when a new signal opens, etc.)
     let exchangeRealized = opts?.exchangeRealizedUsd;
     let exitMark = currentPrice;
@@ -1331,7 +1416,10 @@ export class AutotradeService implements OnApplicationBootstrap {
             status: 'submitted',
             externalId: closed.orderId || null,
             meta: {
-              source: 'auto_bet_close',
+              source:
+                exitReason === 'manual_close' || exitReason === 'close_all'
+                  ? 'manual_bet_close'
+                  : 'auto_bet_close',
               side,
               exchangeRealized,
             },
@@ -1373,9 +1461,9 @@ export class AutotradeService implements OnApplicationBootstrap {
     bet.status = (realizedPnlUsd ?? 0) >= 0 ? 'WON' : 'LOST';
     bet.resultPrice = exitMark;
     bet.pnlPercentage = parseFloat(pnlPct.toFixed(4));
-    bet.exitReason = 'signal';
+    bet.exitReason = exitReason;
     bet.closedAt = new Date();
-    bet.message = `CLOSED by signal exit | Entry: $${entryPrice} → Close: $${exitMark} | PnL $${(realizedPnlUsd ?? 0).toFixed(4)} (${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(4)}%)`;
+    bet.message = `CLOSED by ${exitReason} | Entry: $${entryPrice} → Close: $${exitMark} | PnL $${(realizedPnlUsd ?? 0).toFixed(4)} (${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(4)}%)`;
 
     if (bet.accountId != null && bet.frozenAmount != null) {
       const { realizedPnlUsd: paid } = await this.accountService.resolvePayout(
@@ -1386,7 +1474,7 @@ export class AutotradeService implements OnApplicationBootstrap {
           refTable: 'bet',
           refId: bet.id,
           meta: {
-            exitReason: 'signal',
+            exitReason,
             exchangeVenue: bet.exchangeVenue ?? 'paper',
             exchangeRealizedUsd: realizedPnlUsd,
           },
@@ -1417,6 +1505,24 @@ export class AutotradeService implements OnApplicationBootstrap {
       realizedPnlUsd: bet.realizedPnlUsd,
       pnlPercentage: bet.pnlPercentage,
     });
+  }
+
+  /**
+   * User/admin manual close — flash-closes Toobit (when live) then settles.
+   * Caller must enforce ownership. Does not pause Auto; reopen is blocked
+   * for the same signalId until the next confirmed signal.
+   */
+  async closeBetManual(bet: Bet, exitReason = 'manual_close'): Promise<Bet> {
+    if (bet.status !== 'OPEN') {
+      throw new BadRequestException('Only OPEN bets can be closed');
+    }
+    const ticker = await this.lbankService.getTicker('btc_usdt');
+    const currentPrice = parseFloat(ticker.price);
+    await this.closeSingleBet(bet, currentPrice, { exitReason });
+    // Manual close of a position does NOT call stopAuto — Start Auto stays as-is
+    // so the next confirmed signal can still open (unless user already paused).
+    const refreshed = await this.betRepository.findOne({ where: { id: bet.id } });
+    return refreshed ?? bet;
   }
 
   /** Toobit linear USDT-M PnL in USD (matches exchange unrealized formula). */
@@ -2825,6 +2931,30 @@ export class AutotradeService implements OnApplicationBootstrap {
           continue;
         }
 
+        // Already traded/exited this signal (manual close, SL settle, etc.) —
+        // never reopen on the same signalId; wait for the next confirmed signal.
+        if (signal.id != null) {
+          const [priorOnSignal] = await this.betRepository.find({
+            where: {
+              userId: sub.userId,
+              signalId: signal.id,
+            },
+            order: { id: 'DESC' },
+            take: 1,
+          });
+          if (
+            priorOnSignal &&
+            (priorOnSignal.status === 'WON' ||
+              priorOnSignal.status === 'LOST' ||
+              priorOnSignal.status === 'CANCELLED')
+          ) {
+            this.logger.log(
+              `Auto-sub #${sub.id}: skip — already settled bet #${priorOnSignal.id} on signal #${signal.id} (${priorOnSignal.exitReason ?? priorOnSignal.status}); wait for next signal`,
+            );
+            continue;
+          }
+        }
+
         // Don't double-open if the user already queued a manual PENDING bet
         const pending = await this.betRepository.findOne({
           where: {
@@ -2964,6 +3094,8 @@ export class AutotradeService implements OnApplicationBootstrap {
                 side,
                 marginUsdt,
                 leverage: lev,
+                stopLoss:
+                  signal.stopLoss != null ? Number(signal.stopLoss) : null,
               });
             });
 
@@ -2979,6 +3111,15 @@ export class AutotradeService implements OnApplicationBootstrap {
                   ? order.markPrice
                   : currentPrice;
             usedLeverage = order.leverage;
+            if (!order.stopLossSet && signal.stopLoss != null) {
+              this.logger.warn(
+                `Auto-sub #${sub.id}: Toobit fill OK but exchange SL not confirmed (signal SL=${signal.stopLoss})`,
+              );
+            } else if (order.stopLossSet) {
+              this.logger.log(
+                `Auto-sub #${sub.id}: Toobit exchange SL set @ ${signal.stopLoss}`,
+              );
+            }
             // Ledger freeze = Toobit margin only (not full notional).
             if (order.marginUsdt > 0) {
               riskUsd = order.marginUsdt;
@@ -3275,12 +3416,16 @@ export class AutotradeService implements OnApplicationBootstrap {
           this.logger.log(
             `[SL] Signal #${signal.id} ${signal.signalType} hit SL @ live $${currentPrice} → close at $${Number(signal.stopLoss)}`,
           );
+          const res = signal.resolution;
           await this.closeSignalAtLevel(
             signal,
             'SL',
             Number(signal.stopLoss),
-            `${signal.resolution}m`,
+            `${res}m`,
           );
+          // If HA already flipped while this trade was open, open reverse now
+          // (don't wait for the next */15 cron tick).
+          void this.runAnalysis(res, `${res}m`);
           continue;
         }
         if (mfeChanged) {

@@ -12,6 +12,8 @@ import {
   ForbiddenException,
   BadRequestException,
   UseGuards,
+  Inject,
+  forwardRef,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -19,6 +21,7 @@ import { Bet } from './bet.entity';
 import { LBankService } from '../lbank/lbank.service';
 import { AccountService } from '../account/account.service';
 import { NotificationService } from '../notification/notification.service';
+import { AutotradeService } from './autotrade.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { OptionalJwtGuard } from '../auth/guards/optional-jwt.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
@@ -45,6 +48,8 @@ export class BetController {
     private readonly lbankService: LBankService,
     private readonly accountService: AccountService,
     private readonly notifications: NotificationService,
+    @Inject(forwardRef(() => AutotradeService))
+    private readonly autotradeService: AutotradeService,
   ) {}
 
   private notifyClosed(bet: Bet) {
@@ -441,46 +446,52 @@ export class BetController {
     const openBets = await this.betRepository.find({
       where: { status: 'OPEN', userId: body.targetUserId },
     });
+    const closed: Bet[] = [];
     for (const bet of openBets) {
-      const entryPrice = Number(bet.entryPrice);
-      const leverage = bet.leverage ?? 1;
-      // PnL% of notional (frozenAmount); leverage already baked into size
-      const pnlPct =
-        bet.betDirection === 'BUY'
-          ? ((currentPrice - entryPrice) / entryPrice) * 100
-          : ((entryPrice - currentPrice) / entryPrice) * 100;
-
-      bet.status = pnlPct >= 0 ? 'WON' : 'LOST';
-      bet.resultPrice = currentPrice;
-      bet.pnlPercentage = parseFloat(pnlPct.toFixed(2));
-      bet.exitReason = 'manual_close';
-      bet.closedAt = new Date();
-      bet.message = `CLOSED (close-all) | ${bet.betDirection} ${leverage}x | Entry: $${entryPrice} → Close: $${currentPrice} (${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(2)}%)`;
-
-      // Resolve payout
-      if (bet.accountId != null && bet.frozenAmount != null) {
-        const { realizedPnlUsd } = await this.accountService.resolvePayout(
-          bet.accountId,
-          Number(bet.frozenAmount),
-          pnlPct,
-          {
-            refTable: 'bet',
-            refId: bet.id,
-            meta: { exitReason: 'manual_close' },
-          },
+      try {
+        closed.push(
+          await this.autotradeService.closeBetManual(bet, 'manual_close'),
         );
-        bet.realizedPnlUsd = Number(realizedPnlUsd.toFixed(6));
-      } else {
-        bet.realizedPnlUsd = Number(
-          (
-            Number(bet.frozenAmount ?? bet.amount) *
-            (pnlPct / 100)
-          ).toFixed(6),
-        );
+      } catch (err) {
+        // Fall back to DB-only settle if exchange path fails mid-batch
+        const entryPrice = Number(bet.entryPrice);
+        const leverage = bet.leverage ?? 1;
+        const pnlPct =
+          bet.betDirection === 'BUY'
+            ? ((currentPrice - entryPrice) / entryPrice) * 100
+            : ((entryPrice - currentPrice) / entryPrice) * 100;
+
+        bet.status = pnlPct >= 0 ? 'WON' : 'LOST';
+        bet.resultPrice = currentPrice;
+        bet.pnlPercentage = parseFloat(pnlPct.toFixed(2));
+        bet.exitReason = 'manual_close';
+        bet.closedAt = new Date();
+        bet.message = `CLOSED (close-all) | ${bet.betDirection} ${leverage}x | Entry: $${entryPrice} → Close: $${currentPrice} (${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(2)}%) | fallback after: ${(err as Error).message}`;
+
+        if (bet.accountId != null && bet.frozenAmount != null) {
+          const { realizedPnlUsd } = await this.accountService.resolvePayout(
+            bet.accountId,
+            Number(bet.frozenAmount),
+            pnlPct,
+            {
+              refTable: 'bet',
+              refId: bet.id,
+              meta: { exitReason: 'manual_close' },
+            },
+          );
+          bet.realizedPnlUsd = Number(realizedPnlUsd.toFixed(6));
+        } else {
+          bet.realizedPnlUsd = Number(
+            (
+              Number(bet.frozenAmount ?? bet.amount) *
+              (pnlPct / 100)
+            ).toFixed(6),
+          );
+        }
+        closed.push(await this.betRepository.save(bet));
+        this.notifyClosed(bet);
       }
     }
-    const closed = await this.betRepository.save(openBets);
-    for (const bet of closed) this.notifyClosed(bet);
 
     return { closed, cancelled };
   }
@@ -514,99 +525,57 @@ export class BetController {
     const openBets = await this.betRepository.find({
       where: { status: 'OPEN' },
     });
+    const closed: Bet[] = [];
     for (const bet of openBets) {
-      const entryPrice = Number(bet.entryPrice);
-      const leverage = bet.leverage ?? 1;
-      // PnL% of notional (frozenAmount); leverage already baked into size
-      const pnlPct =
-        bet.betDirection === 'BUY'
-          ? ((currentPrice - entryPrice) / entryPrice) * 100
-          : ((entryPrice - currentPrice) / entryPrice) * 100;
+      try {
+        closed.push(await this.autotradeService.closeBetManual(bet, 'close_all'));
+      } catch (err) {
+        const entryPrice = Number(bet.entryPrice);
+        const leverage = bet.leverage ?? 1;
+        const pnlPct =
+          bet.betDirection === 'BUY'
+            ? ((currentPrice - entryPrice) / entryPrice) * 100
+            : ((entryPrice - currentPrice) / entryPrice) * 100;
 
-      bet.status = pnlPct >= 0 ? 'WON' : 'LOST';
-      bet.resultPrice = currentPrice;
-      bet.pnlPercentage = parseFloat(pnlPct.toFixed(2));
-      bet.exitReason = 'close_all';
-      bet.closedAt = new Date();
-      bet.message = `CLOSED (admin close-all) | ${bet.betDirection} ${leverage}x | Entry: $${entryPrice} → Close: $${currentPrice} (${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(2)}%)`;
+        bet.status = pnlPct >= 0 ? 'WON' : 'LOST';
+        bet.resultPrice = currentPrice;
+        bet.pnlPercentage = parseFloat(pnlPct.toFixed(2));
+        bet.exitReason = 'close_all';
+        bet.closedAt = new Date();
+        bet.message = `CLOSED (admin close-all) | ${bet.betDirection} ${leverage}x | Entry: $${entryPrice} → Close: $${currentPrice} (${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(2)}%) | fallback: ${(err as Error).message}`;
 
-      if (bet.accountId != null && bet.frozenAmount != null) {
-        const { realizedPnlUsd } = await this.accountService.resolvePayout(
-          bet.accountId,
-          Number(bet.frozenAmount),
-          pnlPct,
-          {
-            refTable: 'bet',
-            refId: bet.id,
-            meta: { exitReason: 'close_all' },
-          },
-        );
-        bet.realizedPnlUsd = Number(realizedPnlUsd.toFixed(6));
-      } else {
-        bet.realizedPnlUsd = Number(
-          (
-            Number(bet.frozenAmount ?? bet.amount) *
-            (pnlPct / 100)
-          ).toFixed(6),
-        );
+        if (bet.accountId != null && bet.frozenAmount != null) {
+          const { realizedPnlUsd } = await this.accountService.resolvePayout(
+            bet.accountId,
+            Number(bet.frozenAmount),
+            pnlPct,
+            {
+              refTable: 'bet',
+              refId: bet.id,
+              meta: { exitReason: 'close_all' },
+            },
+          );
+          bet.realizedPnlUsd = Number(realizedPnlUsd.toFixed(6));
+        } else {
+          bet.realizedPnlUsd = Number(
+            (
+              Number(bet.frozenAmount ?? bet.amount) *
+              (pnlPct / 100)
+            ).toFixed(6),
+          );
+        }
+        closed.push(await this.betRepository.save(bet));
+        this.notifyClosed(bet);
       }
     }
-    const closed = await this.betRepository.save(openBets);
-    for (const bet of closed) this.notifyClosed(bet);
 
     return { closed, cancelled };
   }
 
   private async resolveBet(bet: Bet): Promise<Bet> {
-    const ticker = await this.lbankService.getTicker('btc_usdt');
-    const currentPrice = parseFloat(ticker.price);
-
-    const closeSide = bet.betDirection === 'BUY' ? 'sell' : 'buy';
-    const btcAmount = Number(bet.amount) / Number(bet.entryPrice);
-
-    let orderResult: { orderId?: string } | null = null;
-    try {
-      orderResult = await this.lbankService.placeMarketOrder('btc_usdt', closeSide, btcAmount);
-    } catch {
-      orderResult = null;
-    }
-
-    const entryPrice = Number(bet.entryPrice);
-    const leverage = bet.leverage ?? 1;
-    // PnL% of notional (frozenAmount); leverage already baked into size
-    const pnlPct =
-      bet.betDirection === 'BUY'
-        ? ((currentPrice - entryPrice) / entryPrice) * 100
-        : ((entryPrice - currentPrice) / entryPrice) * 100;
-
-    bet.status = pnlPct >= 0 ? 'WON' : 'LOST';
-    bet.resultPrice = currentPrice;
-    bet.pnlPercentage = parseFloat(pnlPct.toFixed(2));
-    bet.exitReason = 'manual_close';
-    bet.closedAt = new Date();
-    bet.message = `CLOSED | ${bet.betDirection} ${leverage}x | Entry: $${entryPrice} → Close: $${currentPrice} (${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(2)}%)${orderResult ? ` | LBank orderId: ${orderResult.orderId}` : ' | Simulated'}`;
-
-    // Resolve payout to account
-    if (bet.accountId != null && bet.frozenAmount != null) {
-      const { realizedPnlUsd } = await this.accountService.resolvePayout(
-        bet.accountId,
-        Number(bet.frozenAmount),
-        pnlPct,
-        {
-          refTable: 'bet',
-          refId: bet.id,
-          meta: { exitReason: 'manual_close' },
-        },
-      );
-      bet.realizedPnlUsd = Number(realizedPnlUsd.toFixed(6));
-    } else {
-      bet.realizedPnlUsd = Number(
-        (Number(bet.frozenAmount ?? bet.amount) * (pnlPct / 100)).toFixed(6),
-      );
-    }
-
-    const saved = await this.betRepository.save(bet);
-    this.notifyClosed(saved);
-    return saved;
+    // Shared path: Toobit flash-close (when live) + ledger settle.
+    // Marks exitReason=manual_close so openAutoSubscriptionBets will not
+    // re-fire on the same signalId until the next confirmed signal.
+    return this.autotradeService.closeBetManual(bet, 'manual_close');
   }
 }

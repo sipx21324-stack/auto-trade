@@ -49,6 +49,12 @@ export type AccountDepositStatus = {
 export class WalletService {
   private readonly logger = new Logger(WalletService.name);
   private readonly enabledNetworks: DepositNetwork[];
+  private static readonly ONCHAIN_CACHE_TTL_MS = 30_000;
+  /** accountId → last on-chain USDT sum (all deposit networks). */
+  private readonly onChainSumCache = new Map<
+    number,
+    { at: number; usdt: number }
+  >();
 
   constructor(
     @InjectRepository(DepositAddress)
@@ -639,6 +645,67 @@ export class WalletService {
       explorerFrom: EXPLORER_ADDRESS_URL[network](addrRow.address),
       explorerTx: EXPLORER_TX_URL[network](sent.txId),
     };
+  }
+
+  /**
+   * Sum on-chain USDT across deposit addresses for each account.
+   * Cached briefly so admin auto-sub polling does not hammer RPCs.
+   */
+  async getOnChainUsdtSumByAccountIds(
+    accountIds: number[],
+  ): Promise<Map<number, number>> {
+    const out = new Map<number, number>();
+    const ids = [
+      ...new Set(
+        accountIds.filter((id) => Number.isFinite(id) && id > 0),
+      ),
+    ];
+    if (ids.length === 0) return out;
+
+    const now = Date.now();
+    const missing: number[] = [];
+    for (const id of ids) {
+      const hit = this.onChainSumCache.get(id);
+      if (hit && now - hit.at < WalletService.ONCHAIN_CACHE_TTL_MS) {
+        out.set(id, hit.usdt);
+      } else {
+        missing.push(id);
+      }
+    }
+    if (missing.length === 0) return out;
+
+    const addrs = await this.addressRepo
+      .createQueryBuilder('a')
+      .where('a.accountId IN (:...ids)', { ids: missing })
+      .getMany();
+
+    const byAccount = new Map<number, DepositAddress[]>();
+    for (const a of addrs) {
+      const list = byAccount.get(a.accountId) ?? [];
+      list.push(a);
+      byAccount.set(a.accountId, list);
+    }
+
+    await Promise.all(
+      missing.map(async (accountId) => {
+        const rows = byAccount.get(accountId) ?? [];
+        let sum = 0;
+        for (const row of rows) {
+          try {
+            sum += await this.getOnChainUsdt(row.network, row.address);
+          } catch (err) {
+            this.logger.warn(
+              `on-chain USDT read failed account#${accountId} ${row.network}: ${(err as Error).message}`,
+            );
+          }
+        }
+        const rounded = Number(sum.toFixed(6));
+        this.onChainSumCache.set(accountId, { at: Date.now(), usdt: rounded });
+        out.set(accountId, rounded);
+      }),
+    );
+
+    return out;
   }
 
   async transferToToobitPreview(params: {

@@ -524,12 +524,15 @@ export class ToobitService {
    * USDT-M futures market order.
    * marginUsdt × leverage = notional (valueQuantity).
    * side long → BUY_OPEN, short → SELL_OPEN.
+   * Optional stopLoss attaches exchange-side SL on the order + position.
    */
   async placeFuturesMarketOrder(params: {
     side: 'long' | 'short';
     marginUsdt: number;
     leverage: number;
     symbol?: string;
+    /** Absolute stop-loss price (exchange trading-stop). */
+    stopLoss?: number | null;
   }): Promise<{
     orderId: string;
     symbol: string;
@@ -543,6 +546,7 @@ export class ToobitService {
     avgPrice: number;
     unrealizedPnL: number;
     status: string;
+    stopLossSet: boolean;
     raw: unknown;
   }> {
     this.assertLiveOrdersAllowed('futures open');
@@ -566,7 +570,12 @@ export class ToobitService {
     const wantSide = params.side === 'short' ? 'SHORT' : 'LONG';
     const clientOrderId = `at_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
-    const { status, body } = await this.signedPost('/api/v1/futures/order', {
+    const sl =
+      params.stopLoss != null && Number(params.stopLoss) > 0
+        ? Number(params.stopLoss)
+        : null;
+
+    const orderParams: Record<string, string | number> = {
       symbol,
       side: orderSide,
       type: 'LIMIT',
@@ -574,10 +583,21 @@ export class ToobitService {
       quantity: contracts,
       valueQuantity: String(Number(notionalUsdt.toFixed(2))),
       newClientOrderId: clientOrderId,
-    });
+    };
+    // Attach SL on the open order itself (Toobit New Order supports stopLoss).
+    if (sl != null) {
+      orderParams.stopLoss = String(sl);
+      orderParams.slTriggerBy = 'MARK_PRICE';
+      orderParams.slOrderType = 'MARKET';
+    }
+
+    const { status, body } = await this.signedPost(
+      '/api/v1/futures/order',
+      orderParams,
+    );
 
     this.logger.log(
-      `Toobit futures ${orderSide} ${contracts} cts (~$${notionalUsdt.toFixed(2)} @ ${leverage}x) ${symbol} → HTTP ${status} ${JSON.stringify(body)}`,
+      `Toobit futures ${orderSide} ${contracts} cts (~$${notionalUsdt.toFixed(2)} @ ${leverage}x) ${symbol}${sl != null ? ` SL=${sl}` : ''} → HTTP ${status} ${JSON.stringify(body)}`,
     );
 
     if (
@@ -632,6 +652,24 @@ export class ToobitService {
         filledQty * this.defaultContractMultiplier * avgPrice;
     }
 
+    // Ensure position-level trading-stop SL is set on Toobit (UI + exchange risk).
+    let stopLossSet = false;
+    if (sl != null && filledQty > 0) {
+      try {
+        await this.setPositionTradingStop({
+          symbol,
+          side: wantSide,
+          stopLoss: sl,
+          slSize: filledQty,
+        });
+        stopLossSet = true;
+      } catch (err) {
+        this.logger.warn(
+          `Toobit trading-stop SL=${sl} failed after open: ${(err as Error).message}`,
+        );
+      }
+    }
+
     return {
       orderId: String(body.orderId ?? ''),
       symbol: String(body.symbol ?? symbol),
@@ -645,8 +683,70 @@ export class ToobitService {
       avgPrice,
       unrealizedPnL,
       status: String(body.status ?? ''),
+      stopLossSet,
       raw: body,
     };
+  }
+
+  /**
+   * Set fixed stop-loss (and optional take-profit) on an open futures position.
+   * POST /api/v1/futures/position/trading-stop
+   */
+  async setPositionTradingStop(params: {
+    symbol?: string;
+    side: 'LONG' | 'SHORT' | 'long' | 'short';
+    stopLoss: number;
+    slSize?: number;
+    takeProfit?: number | null;
+    tpSize?: number;
+  }): Promise<{ ok: boolean; raw: unknown }> {
+    this.assertLiveOrdersAllowed('futures trading-stop');
+    const symbol = (params.symbol ?? this.defaultFuturesSymbol).toUpperCase();
+    const side = String(params.side).toUpperCase() === 'SHORT' ? 'SHORT' : 'LONG';
+    const stopLoss = Number(params.stopLoss);
+    if (!(stopLoss > 0)) {
+      throw new BadRequestException('stopLoss must be > 0');
+    }
+
+    const bodyParams: Record<string, string | number> = {
+      symbol,
+      side,
+      stopType: 'FIXED_STOP',
+      stopLoss: String(stopLoss),
+      slTriggerBy: 'MARK_PRICE',
+    };
+    if (params.slSize != null && Number(params.slSize) > 0) {
+      bodyParams.slSize = String(params.slSize);
+    }
+    if (params.takeProfit != null && Number(params.takeProfit) > 0) {
+      bodyParams.takeProfit = String(Number(params.takeProfit));
+      bodyParams.tpTriggerBy = 'MARK_PRICE';
+      if (params.tpSize != null && Number(params.tpSize) > 0) {
+        bodyParams.tpSize = String(params.tpSize);
+      }
+    }
+
+    const { status, body } = await this.signedPost(
+      '/api/v1/futures/position/trading-stop',
+      bodyParams,
+    );
+
+    this.logger.log(
+      `Toobit trading-stop ${side} ${symbol} SL=${stopLoss}${params.slSize != null ? ` size=${params.slSize}` : ''} → HTTP ${status} ${JSON.stringify(body)}`,
+    );
+
+    if (
+      !(status >= 200 && status < 300) ||
+      (body?.code != null &&
+        Number(body.code) !== 0 &&
+        Number(body.code) !== 200)
+    ) {
+      throw new BadRequestException(
+        `Toobit trading-stop failed: ${body?.msg ?? JSON.stringify(body)}`,
+      );
+    }
+
+    return { ok: true, raw: body };
   }
 
   /** Market-close an open futures position (LONG or SHORT). */
