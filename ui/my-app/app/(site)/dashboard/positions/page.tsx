@@ -1,5 +1,7 @@
 import { getUserToken } from "@/lib/session";
-import TradingTerminal from "@/components/TradingTerminal";
+import { getUserAccounts } from "@/lib/accounts";
+import PositionsDesk from "@/components/dashboard/PositionsDesk";
+import MobileAppScaffold from "@/components/dashboard/MobileAppScaffold";
 import { redirect } from "next/navigation";
 
 const BACKEND_URL =
@@ -28,16 +30,18 @@ async function getProfile() {
 export default async function DashboardPositionsPage() {
   const profile = await getProfile();
   if (!profile) redirect("/login?next=/dashboard/positions");
+  const accounts = (await getUserAccounts()).filter(
+    (a) => a.userId === profile.id,
+  );
 
   return (
-    <main className="flex h-full min-h-0 flex-col overflow-hidden bg-background px-3 py-3 lg:px-4">
-      <h1 className="mb-2 shrink-0 text-lg font-semibold lg:hidden">Positions</h1>
-      <div className="min-h-0 flex-1 overflow-hidden rounded-2xl border border-border-subtle bg-surface">
-        <TradingTerminal
-          profile={{ id: profile.id, role: profile.role }}
-          compact
-        />
-      </div>
-    </main>
+    <MobileAppScaffold
+      titleKey="dashNav.positions"
+      loggedIn
+      scroll={false}
+      padded
+    >
+      <PositionsDesk profile={profile} accounts={accounts} />
+    </MobileAppScaffold>
   );
 }

@@ -31,6 +31,7 @@ import {
   resolveMarketSymbol,
 } from "@/lib/market-symbols";
 import { closeAllBets, getAnonymousUserId } from "@/lib/bets";
+import { readStoredTradingAccountId } from "@/lib/trading-account-storage";
 import { useLanguage } from "@/lib/i18n/context";
 import { langMeta, t } from "@/lib/i18n/register";
 
@@ -60,6 +61,12 @@ export default function ChartWithSignals({
   });
   const [closingAll, startCloseAll] = useTransition();
   const [aiOpen, setAiOpen] = useState(true);
+  const [deskAccountId, setDeskAccountId] = useState<number | null>(() => {
+    if (!profile) return null;
+    const stored = readStoredTradingAccountId(profile.id);
+    if (stored != null && accounts.some((a) => a.id === stored)) return stored;
+    return accounts.find((a) => a.isActive)?.id ?? accounts[0]?.id ?? null;
+  });
   const { lang } = useLanguage();
   const dir = langMeta[lang].dir;
 
@@ -90,7 +97,9 @@ export default function ChartWithSignals({
   useEffect(() => {
     const fetchPrice = async () => {
       try {
-        const res = await api.get(`/market/ticker/${chartSymbolId}`);
+        const res = await api.get(
+          `/toobit/market/mark-price?symbol=BTC-SWAP-USDT`,
+        );
         const price = res.data?.price ? parseFloat(res.data.price) : null;
         if (price) setCurrentPrice(price);
       } catch {
@@ -99,9 +108,9 @@ export default function ChartWithSignals({
     };
     setCurrentPrice(null);
     fetchPrice();
-    const interval = setInterval(fetchPrice, 3000);
+    const interval = setInterval(fetchPrice, 2500);
     return () => clearInterval(interval);
-  }, [chartSymbolId]);
+  }, []);
 
   const activeSignal = signals[0] ?? null;
   const chartTf = "5" as const;
@@ -158,6 +167,7 @@ export default function ChartWithSignals({
         user={profile ?? null}
         accounts={accounts}
         embedded
+        onAccountChange={(acc) => setDeskAccountId(acc?.id ?? null)}
       />
     </section>
   );
@@ -168,7 +178,7 @@ export default function ChartWithSignals({
         <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
           <div className="flex min-w-0 items-center gap-2">
             <h1 className="truncate text-sm font-semibold tracking-tight text-foreground sm:text-base">
-              {chartSymbol.ticker}
+              BTCUSDT
             </h1>
             <span className="rounded-md border border-brand-500/20 bg-brand-500/10 px-1.5 py-0.5 text-[10px] font-bold text-brand-400">
               5m
@@ -351,6 +361,7 @@ export default function ChartWithSignals({
                 profile={
                   profile ? { id: profile.id, role: profile.role } : null
                 }
+                accountId={deskAccountId}
                 compact
                 onStatsChange={handleTermStats}
               />

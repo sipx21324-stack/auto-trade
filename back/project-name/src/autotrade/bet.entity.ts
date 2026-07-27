@@ -65,6 +65,21 @@ export class Bet {
   @Column({ type: 'int', default: 1 })
   leverage: number;
 
+  /** Live venue for real auto (e.g. toobit). Null = paper/demo. */
+  @Column({ type: 'varchar', length: 20, nullable: true })
+  exchangeVenue: string | null;
+
+  @Column({ type: 'varchar', length: 64, nullable: true })
+  exchangeOrderId: string | null;
+
+  /** Toobit USDT-M contracts (e.g. 1). Used for PnL = Δprice × contracts × mult. */
+  @Column({ type: 'decimal', precision: 18, scale: 6, nullable: true })
+  exchangeContracts: number | null;
+
+  /** Contract size in base asset (BTC-SWAP default 0.001). */
+  @Column({ type: 'decimal', precision: 18, scale: 8, nullable: true })
+  exchangeContractMult: number | null;
+
   @Column({ nullable: true })
   message: string;
 

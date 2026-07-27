@@ -95,3 +95,28 @@ export async function adminSetUserActive(
   revalidatePath("/adminpanel/users");
   return { ok: true };
 }
+
+export async function adminResetUserPassword(
+  userId: number,
+  password: string,
+): Promise<AdminUserState> {
+  const session = await verifyAdminSession();
+  if (!session || session.role?.slug !== "super_admin") {
+    return { error: "Only Super Admin can reset passwords" };
+  }
+  if (!Number.isInteger(userId) || userId <= 0) return { error: "Invalid user" };
+  if (password.length < 6) {
+    return { error: "Password must be at least 6 characters" };
+  }
+
+  try {
+    await updateAdminUser(userId, { password });
+  } catch (err) {
+    return {
+      error: err instanceof Error ? err.message : "Failed to reset password",
+    };
+  }
+
+  revalidatePath("/adminpanel/users");
+  return { ok: true };
+}

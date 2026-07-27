@@ -24,4 +24,13 @@ export const ToobitConfig = {
     const raw = process.env.TOOBIT_UID?.trim();
     return raw ? Number(raw) : null;
   },
+  /**
+   * Kill switch for live Toobit orders (open/close).
+   * Set TOOBIT_LIVE_ORDERS=0|false|off to pause trading (reads/balances still work).
+   * Default: enabled when unset.
+   */
+  get liveOrdersEnabled() {
+    const raw = (process.env.TOOBIT_LIVE_ORDERS ?? '1').trim().toLowerCase();
+    return !(raw === '0' || raw === 'false' || raw === 'off' || raw === 'no');
+  },
 };

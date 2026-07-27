@@ -58,7 +58,7 @@ export default function SignalCard({
           <span className={`text-xs font-bold ${isBuy ? "text-profit-600 dark:text-profit-400" : "text-loss-600 dark:text-loss-400"}`}>
             {signal.signalType}
           </span>
-          <Badge tone="neutral">{signal.resolution === "5" ? "5m" : "30m"}</Badge>
+          <Badge tone="neutral">Signal</Badge>
           {pnlPct != null && (
             <Badge tone={pnlPct >= 0 ? "profit" : "loss"}>
               {pnlPct >= 0 ? "+" : ""}

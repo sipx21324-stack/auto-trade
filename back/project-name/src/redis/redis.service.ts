@@ -56,6 +56,40 @@ export class RedisService implements OnModuleDestroy {
     return result === 'OK';
   }
 
+  /** Release lock only if we still own it (compare-and-del). */
+  async releaseLock(key: string, token: string): Promise<boolean> {
+    const script = `
+      if redis.call("get", KEYS[1]) == ARGV[1] then
+        return redis.call("del", KEYS[1])
+      else
+        return 0
+      end`;
+    const result = await this.client.eval(script, 1, key, token);
+    return Number(result) === 1;
+  }
+
+  /** Refresh TTL only if we still own the lock. */
+  async renewLock(
+    key: string,
+    token: string,
+    ttlSeconds: number,
+  ): Promise<boolean> {
+    const script = `
+      if redis.call("get", KEYS[1]) == ARGV[1] then
+        return redis.call("expire", KEYS[1], ARGV[2])
+      else
+        return 0
+      end`;
+    const result = await this.client.eval(
+      script,
+      1,
+      key,
+      token,
+      String(ttlSeconds),
+    );
+    return Number(result) === 1;
+  }
+
   /** Generic delete. */
   async del(key: string): Promise<void> {
     await this.client.del(key);

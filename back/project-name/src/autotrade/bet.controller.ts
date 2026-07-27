@@ -61,6 +61,47 @@ export class BetController {
     });
   }
 
+  /** Attach userEmail / userName for admin tables (userId is "u:<id>"). */
+  private async withUserEmails<T extends Bet>(
+    bets: T[],
+  ): Promise<
+    Array<T & { userEmail: string | null; userName: string | null }>
+  > {
+    const ids = [
+      ...new Set(
+        bets
+          .map((b) => {
+            const m = /^u:(\d+)$/.exec(b.userId);
+            return m ? Number(m[1]) : null;
+          })
+          .filter((id): id is number => id != null && id > 0),
+      ),
+    ];
+    const byId = new Map<number, { email: string; name: string }>();
+    if (ids.length > 0) {
+      const rows: Array<{ id: number; email: string; name: string }> =
+        await this.betRepository.manager.query(
+          `SELECT id, email, name FROM users WHERE id = ANY($1::int[])`,
+          [ids],
+        );
+      for (const r of rows) {
+        byId.set(Number(r.id), {
+          email: String(r.email ?? ''),
+          name: String(r.name ?? ''),
+        });
+      }
+    }
+    return bets.map((b) => {
+      const m = /^u:(\d+)$/.exec(b.userId);
+      const u = m ? byId.get(Number(m[1])) : undefined;
+      return {
+        ...b,
+        userEmail: u?.email || null,
+        userName: u?.name || null,
+      };
+    });
+  }
+
   @Post()
   @UseGuards(JwtAuthGuard)
   async create(
@@ -256,9 +297,24 @@ export class BetController {
 
   @Get('open')
   @UseGuards(OptionalJwtGuard)
-  async findOpen(@Request() req: any, @Query('userId') anonymousId?: string): Promise<Bet[]> {
+  async findOpen(@Request() req: any, @Query('userId') anonymousId?: string) {
+    const isAdmin = isAdminSlug(req.user?.role?.slug);
+    if (isAdmin && !anonymousId) {
+      const bets = await this.betRepository.find({
+        where: { status: 'OPEN' },
+        order: { createdAt: 'DESC' },
+        take: 300,
+      });
+      return this.withUserEmails(bets);
+    }
     const userId = anonymousId ?? (req.user ? `u:${req.user.id}` : undefined);
-    if (!userId) return this.betRepository.find({ where: { status: 'OPEN' }, order: { createdAt: 'DESC' } });
+    if (!userId) {
+      return this.betRepository.find({
+        where: { status: 'OPEN' },
+        order: { createdAt: 'DESC' },
+        take: 300,
+      });
+    }
     return this.betRepository.find({
       where: { status: 'OPEN', userId },
       order: { createdAt: 'DESC' },

@@ -124,7 +124,14 @@ function ChargeModal({
   );
 }
 
-export default function AiCreditsBadge({ loggedIn }: { loggedIn: boolean }) {
+export default function AiCreditsBadge({
+  loggedIn,
+  compact = false,
+}: {
+  loggedIn: boolean;
+  /** Tighter control for narrow nav bars (mobile). */
+  compact?: boolean;
+}) {
   const [credits, setCredits] = useState<number | null>(null);
   const [packages, setPackages] = useState<AiCreditPackage[]>([]);
   const [open, setOpen] = useState(false);
@@ -157,35 +164,41 @@ export default function AiCreditsBadge({ loggedIn }: { loggedIn: boolean }) {
     return (
       <Link
         href="/login"
-        className="flex items-center gap-1.5 rounded-full border border-border-subtle bg-surface-sunken/50 px-2.5 py-1.5 text-xs font-medium text-muted transition hover:border-brand-500/40 hover:text-foreground"
+        className={`flex items-center gap-1.5 rounded-full border border-border-subtle bg-surface-sunken/50 text-xs font-medium text-muted transition hover:border-brand-500/40 hover:text-foreground ${
+          compact ? "px-2 py-1.5" : "px-2.5 py-1.5"
+        }`}
         title="ورود برای توکن AI"
       >
         <Sparkles size={14} className="text-brand-400" />
-        <span className="hidden sm:inline">توکن AI</span>
+        {!compact && <span className="hidden sm:inline">توکن AI</span>}
       </Link>
     );
   }
 
   return (
     <>
-      <div className="flex items-center gap-1.5">
+      <div className={`flex items-center ${compact ? "gap-1" : "gap-1.5"}`}>
         <div
-          className="flex items-center gap-1.5 rounded-full border border-brand-500/30 bg-brand-500/10 px-2.5 py-1.5 text-xs font-semibold text-brand-300"
+          className={`flex items-center gap-1.5 rounded-full border border-brand-500/30 bg-brand-500/10 text-xs font-semibold text-brand-300 ${
+            compact ? "px-2 py-1.5" : "px-2.5 py-1.5"
+          }`}
           title="موجودی توکن هوش مصنوعی"
         >
           <Sparkles size={14} className="text-brand-400" />
           <span className="tabular-nums">
             {credits == null ? "…" : credits}
           </span>
-          <span className="hidden text-muted sm:inline">توکن</span>
+          {!compact && <span className="hidden text-muted sm:inline">توکن</span>}
         </div>
         <button
           type="button"
           onClick={() => setOpen(true)}
-          className="rounded-full bg-brand-500 px-3 py-1.5 text-xs font-bold text-[#09090b] transition hover:bg-brand-400"
+          className={`rounded-full bg-brand-500 text-xs font-bold text-[#09090b] transition hover:bg-brand-400 ${
+            compact ? "px-2.5 py-1.5" : "px-3 py-1.5"
+          }`}
           title="شارژ توکن هوش مصنوعی"
         >
-          خرید
+          {compact ? "+" : "خرید"}
         </button>
       </div>
 

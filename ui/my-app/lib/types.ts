@@ -63,8 +63,25 @@ export type AutoSubscription = {
   riskPercent?: number;
   leverage: number;
   status: string;
+  prepareStatus?: "idle" | "preparing" | "ready" | "failed";
+  allocateUsd?: number | null;
+  creditedUsd?: number | null;
+  feeUsd?: number | null;
+  prepareError?: string | null;
+  preparedAt?: string | null;
   createdAt: string;
   updatedAt: string;
+};
+
+export type PrepareRealStatus = {
+  status: "idle" | "preparing" | "ready" | "failed" | string;
+  allocateUsd: number | null;
+  creditedUsd: number | null;
+  feeUsd: number | null;
+  error: string | null;
+  autoActive: boolean;
+  preparedAt: string | null;
+  riskPercent?: number | null;
 };
 
 export type Bet = {
@@ -80,7 +97,12 @@ export type Bet = {
   entryPrice: number | null;
   resultPrice: number | null;
   pnlPercentage: number | null;
+  realizedPnlUsd?: number | null;
   signalId: number | null;
   message: string | null;
+  exchangeVenue?: string | null;
+  exchangeOrderId?: string | null;
+  exchangeContracts?: number | null;
+  exchangeContractMult?: number | null;
   createdAt: string;
 };

@@ -212,14 +212,14 @@ function AiSignalAnalysisPanel({
           <p className="text-[11px] text-muted">
             Shared OpenRouter score &amp; price target
             {ctx
-              ? ` · ${ctx.kind === "alarm" ? "alarm" : "active"} ${ctx.resolution}m`
+              ? ` · ${ctx.kind === "alarm" ? "alarm" : "active"}`
               : ""}
           </p>
         </header>
       )}
       {compact && ctx && (
         <p className="text-[11px] text-muted">
-          {ctx.kind === "alarm" ? "Alarm" : "Active"} · {ctx.resolution}m
+          {ctx.kind === "alarm" ? "Alarm" : "Active"}
         </p>
       )}
 
@@ -322,9 +322,6 @@ function AnalysisCard({
               }`}
             >
               {analysis.signal}
-            </span>
-            <span className="rounded bg-brand-500/10 px-2 py-0.5 text-[11px] font-bold text-brand-500">
-              {ctx.resolution}m
             </span>
             <span className="text-[10px] text-muted">
               conf {analysis.confidence}%

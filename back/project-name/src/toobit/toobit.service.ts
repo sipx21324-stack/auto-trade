@@ -380,6 +380,79 @@ export class ToobitService {
     return price;
   }
 
+  /**
+   * Public futures klines (Binance-style arrays).
+   * interval: 1m | 5m | 15m | 30m | 1h | 4h | 1d | …
+   */
+  async getKlines(params: {
+    symbol?: string;
+    interval: string;
+    limit?: number;
+    endTime?: number;
+    startTime?: number;
+  }): Promise<
+    Array<{
+      time: number;
+      open: number;
+      high: number;
+      low: number;
+      close: number;
+      volume: number;
+    }>
+  > {
+    const symbol = (params.symbol ?? this.defaultFuturesSymbol).toUpperCase();
+    const interval = params.interval;
+    const limit = Math.min(1000, Math.max(1, Number(params.limit ?? 500) || 500));
+    const qs = new URLSearchParams({
+      symbol,
+      interval,
+      limit: String(limit),
+    });
+    if (params.endTime != null && Number.isFinite(params.endTime)) {
+      qs.set('endTime', String(Math.floor(params.endTime)));
+    }
+    if (params.startTime != null && Number.isFinite(params.startTime)) {
+      qs.set('startTime', String(Math.floor(params.startTime)));
+    }
+    const url = `${ToobitConfig.restBaseUrl}/quote/v1/klines?${qs.toString()}`;
+    const res = await http.get(url);
+    if (!(res.status >= 200 && res.status < 300)) {
+      throw new BadRequestException(
+        `Toobit klines failed HTTP ${res.status}`,
+      );
+    }
+    const raw = res.data;
+    if (!Array.isArray(raw)) {
+      throw new BadRequestException('Toobit klines: unexpected payload');
+    }
+    const bars = raw
+      .map((row: unknown) => {
+        if (!Array.isArray(row) || row.length < 6) return null;
+        const time = Number(row[0]);
+        const open = Number(row[1]);
+        const high = Number(row[2]);
+        const low = Number(row[3]);
+        const close = Number(row[4]);
+        const volume = Number(row[5]);
+        if (!(time > 0) || !(close > 0)) return null;
+        return { time, open, high, low, close, volume };
+      })
+      .filter(
+        (
+          b,
+        ): b is {
+          time: number;
+          open: number;
+          high: number;
+          low: number;
+          close: number;
+          volume: number;
+        } => b != null,
+      )
+      .sort((a, b) => a.time - b.time);
+    return bars;
+  }
+
   private async resolveUid(): Promise<number> {
     if (ToobitConfig.uid && Number.isFinite(ToobitConfig.uid)) {
       return ToobitConfig.uid;
@@ -439,6 +512,14 @@ export class ToobitService {
     return { ok: true, direction: params.direction, amount, raw: body };
   }
 
+  private assertLiveOrdersAllowed(action: string) {
+    if (!ToobitConfig.liveOrdersEnabled) {
+      throw new BadRequestException(
+        `Toobit live orders paused (TOOBIT_LIVE_ORDERS=off) — blocked ${action}`,
+      );
+    }
+  }
+
   /**
    * USDT-M futures market order.
    * marginUsdt × leverage = notional (valueQuantity).
@@ -457,10 +538,14 @@ export class ToobitService {
     marginUsdt: number;
     notionalUsdt: number;
     quantity: number;
+    contractMultiplier: number;
     markPrice: number;
+    avgPrice: number;
+    unrealizedPnL: number;
     status: string;
     raw: unknown;
   }> {
+    this.assertLiveOrdersAllowed('futures open');
     const symbol = (params.symbol ?? this.defaultFuturesSymbol).toUpperCase();
     const marginUsdt = Number(params.marginUsdt);
     const leverage = Math.max(1, Math.min(125, Math.floor(params.leverage)));
@@ -478,6 +563,7 @@ export class ToobitService {
       Math.round(btcQty / this.defaultContractMultiplier),
     );
     const orderSide = params.side === 'short' ? 'SELL_OPEN' : 'BUY_OPEN';
+    const wantSide = params.side === 'short' ? 'SHORT' : 'LONG';
     const clientOrderId = `at_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
     const { status, body } = await this.signedPost('/api/v1/futures/order', {
@@ -510,15 +596,54 @@ export class ToobitService {
       );
     }
 
+    // Wait briefly for fill so avgPrice / position size match the exchange.
+    let avgPrice = Number(body?.avgPrice ?? 0) || 0;
+    let filledQty = Number(body?.origQty ?? contracts) || contracts;
+    let posMargin = marginUsdt;
+    let unrealizedPnL = 0;
+    let posNotional = notionalUsdt;
+    for (let i = 0; i < 6; i++) {
+      await new Promise((r) => setTimeout(r, 400));
+      try {
+        const positions = await this.getFuturesPositions(symbol);
+        const pos = positions.find(
+          (p) => p.side.toUpperCase() === wantSide && Math.abs(p.position) > 0,
+        );
+        if (pos) {
+          avgPrice = pos.avgPrice > 0 ? pos.avgPrice : avgPrice;
+          filledQty = Math.abs(pos.position);
+          posMargin = pos.margin > 0 ? pos.margin : posMargin;
+          unrealizedPnL = pos.unrealizedPnL;
+          posNotional =
+            pos.positionValue > 0
+              ? pos.positionValue
+              : filledQty * this.defaultContractMultiplier * (avgPrice || markPrice);
+          if (avgPrice > 0) break;
+        }
+      } catch {
+        /* retry */
+      }
+    }
+    if (!(avgPrice > 0)) {
+      avgPrice = Number(body?.price ?? 0) || markPrice;
+    }
+    if (!(posNotional > 0)) {
+      posNotional =
+        filledQty * this.defaultContractMultiplier * avgPrice;
+    }
+
     return {
       orderId: String(body.orderId ?? ''),
       symbol: String(body.symbol ?? symbol),
       side: String(body.side ?? orderSide),
       leverage,
-      marginUsdt,
-      notionalUsdt,
-      quantity: Number(body.origQty ?? contracts) || contracts,
-      markPrice,
+      marginUsdt: posMargin,
+      notionalUsdt: posNotional,
+      quantity: filledQty,
+      contractMultiplier: this.defaultContractMultiplier,
+      markPrice: avgPrice || markPrice,
+      avgPrice,
+      unrealizedPnL,
       status: String(body.status ?? ''),
       raw: body,
     };
@@ -529,6 +654,7 @@ export class ToobitService {
     symbol?: string;
     side: 'LONG' | 'SHORT' | 'long' | 'short';
   }): Promise<{ orderId: string; symbol: string; side: string; raw: unknown }> {
+    this.assertLiveOrdersAllowed('futures close');
     const symbol = (params.symbol ?? this.defaultFuturesSymbol).toUpperCase();
     const side = String(params.side).toUpperCase() === 'SHORT' ? 'SHORT' : 'LONG';
     const clientOrderId = `at_close_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;

@@ -11,6 +11,7 @@ import { AuthCard, FormField, Button, ErrorState } from "@/components/ui";
 import PasswordField from "@/components/PasswordField";
 import OtpInput from "@/components/OtpInput";
 import { useToast } from "@/components/Toast";
+import { GoogleLoginButton } from "@/components/OAuthButtons";
 import { MailCheck } from "lucide-react";
 import { t, langMeta, translateError, translateSuccess } from "@/lib/i18n/register";
 import { useLanguage } from "@/lib/i18n/context";
@@ -155,6 +156,17 @@ export default function RegisterPage() {
       footer={{ text: t(lang, "step1.footer"), linkHref: "/login", linkLabel: t(lang, "step1.footerLink") }}
       dir={dir}
     >
+      <div className="mb-4 flex flex-col gap-2" dir={dir}>
+        <GoogleLoginButton
+          returnTo="/dashboard"
+          label={t(lang, "oauth.google")}
+        />
+        <div className="flex items-center gap-3 py-1 text-[11px] text-muted">
+          <span className="h-px flex-1 bg-border-subtle" />
+          {t(lang, "oauth.orEmail")}
+          <span className="h-px flex-1 bg-border-subtle" />
+        </div>
+      </div>
       <form onSubmit={handleSubmit} className="flex flex-col gap-4" dir={dir}>
         <FormField name="name" type="text" label={t(lang, "step1.name")} required placeholder={t(lang, "step1.namePlaceholder")} />
         <div className="flex flex-col gap-1.5">

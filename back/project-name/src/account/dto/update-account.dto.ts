@@ -1,4 +1,5 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
+import { Transform, Type } from 'class-transformer';
 import {
   IsBoolean,
   IsIn,
@@ -21,6 +22,7 @@ export class UpdateAccountDto {
 
   @ApiPropertyOptional({ example: 25000 })
   @IsOptional()
+  @Type(() => Number)
   @IsNumber()
   @Min(0)
   balance?: number;
@@ -32,6 +34,7 @@ export class UpdateAccountDto {
 
   @ApiPropertyOptional({ example: true })
   @IsOptional()
+  @Transform(({ value }) => value === true || value === 'true' || value === 1)
   @IsBoolean()
   isActive?: boolean;
 }

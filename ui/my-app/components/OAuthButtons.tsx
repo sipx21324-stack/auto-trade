@@ -27,7 +27,13 @@ type TelegramWidgetUser = {
 const BOT =
   process.env.NEXT_PUBLIC_TELEGRAM_BOT_USERNAME?.replace(/^@/, "") ?? "";
 
-export function GoogleLoginButton({ returnTo = "/dashboard" }: { returnTo?: string }) {
+export function GoogleLoginButton({
+  returnTo = "/dashboard",
+  label = "Continue with Google",
+}: {
+  returnTo?: string;
+  label?: string;
+}) {
   const [pending, start] = useTransition();
   return (
     <button
@@ -37,7 +43,7 @@ export function GoogleLoginButton({ returnTo = "/dashboard" }: { returnTo?: stri
       className="flex w-full items-center justify-center gap-2 rounded-lg border border-border-strong bg-surface py-2.5 text-sm font-medium text-foreground transition hover:bg-surface-sunken disabled:opacity-60"
     >
       <GoogleIcon />
-      Continue with Google
+      {label}
     </button>
   );
 }

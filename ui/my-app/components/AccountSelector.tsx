@@ -6,6 +6,11 @@ import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { createAccount } from "@/app/(site)/account-actions";
 import { deposit } from "@/app/(site)/account-transactions-actions";
 import { Button } from "@/components/ui";
+import { api } from "@/lib/api-client";
+import {
+  readStoredTradingAccountId,
+  writeStoredTradingAccountId,
+} from "@/lib/trading-account-storage";
 import { ChevronDown, Plus, Wallet, X } from "lucide-react";
 import type { Account } from "@/lib/types";
 import { useLanguage } from "@/lib/i18n/context";
@@ -203,16 +208,33 @@ export default function AccountSelector({
       setPendingFundAccountId(newest.id);
       setMode("fund");
       setMenuOpen(false);
+      writeStoredTradingAccountId(newest.userId, newest.id);
       return;
     }
-    if (selectedId == null || !accounts.some((a) => a.id === selectedId)) {
-      setSelectedId(accounts.find((a) => a.isActive)?.id ?? accounts[0].id);
+    if (selectedId != null && accounts.some((a) => a.id === selectedId)) {
+      return;
     }
+    const ownerId = accounts[0]?.userId;
+    const stored = readStoredTradingAccountId(ownerId);
+    if (stored != null && accounts.some((a) => a.id === stored)) {
+      setSelectedId(stored);
+      return;
+    }
+    setSelectedId(accounts.find((a) => a.isActive)?.id ?? accounts[0].id);
   }, [accounts, selectedId]);
 
   useEffect(() => {
     onAccountChange?.(active ?? null);
   }, [active?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  function selectAccount(id: number) {
+    setSelectedId(id);
+    setMenuOpen(false);
+    const acc = accounts.find((a) => a.id === id);
+    if (acc) writeStoredTradingAccountId(acc.userId, id);
+    // Sync active flag only — do not refresh the whole tree (avoids balance flash).
+    void api.patch(`/accounts/${id}`, { isActive: true }).catch(() => undefined);
+  }
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -277,132 +299,221 @@ export default function AccountSelector({
 
   if (accounts.length === 0) {
     return (
-      <div className="flex items-center gap-2 rounded-lg border border-dashed border-brand-500/35 bg-brand-500/5 px-2.5 py-2">
-        <Wallet size={14} className="shrink-0 text-brand-400" />
-        <p className="min-w-0 flex-1 text-[11px] leading-snug text-muted">
-          {t(lang, "account.emptyTitle")}
-        </p>
-        <button
-          type="button"
-          disabled={creatingType !== null}
-          onClick={() => handleCreate("demo")}
-          className="shrink-0 rounded-md bg-brand-500 px-2.5 py-1 text-[11px] font-semibold text-[#09090b] disabled:opacity-50"
-        >
-          {creatingType === "demo" ? "…" : t(lang, "account.demo")}
-        </button>
-        {error && <p className="basis-full text-[10px] text-loss-500">{error}</p>}
+      <div className="overflow-hidden rounded-xl border border-dashed border-brand-500/40 bg-gradient-to-br from-brand-500/[0.07] to-transparent p-3.5">
+        <div className="flex items-start gap-3">
+          <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-brand-500/15 text-brand-500">
+            <Wallet size={18} strokeWidth={1.8} />
+          </span>
+          <div className="min-w-0 flex-1">
+            <p className="text-[13px] font-semibold text-foreground">
+              {t(lang, "account.emptyTitle")}
+            </p>
+            <p className="mt-0.5 text-[11px] leading-relaxed text-muted">
+              {t(lang, "account.emptyBody")}
+            </p>
+            <button
+              type="button"
+              disabled={creatingType !== null}
+              onClick={() => handleCreate("demo")}
+              className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-brand-500 px-3 py-2 text-[12px] font-semibold text-[#09090b] transition hover:bg-brand-400 disabled:opacity-50"
+            >
+              <Plus size={14} strokeWidth={2.4} />
+              {creatingType === "demo" ? "…" : t(lang, "account.createDemo")}
+            </button>
+            {error && (
+              <p className="mt-2 text-[11px] text-loss-500">{error}</p>
+            )}
+          </div>
+        </div>
       </div>
     );
   }
 
+  const isReal = active?.type === "real";
+  const accent = isReal
+    ? "from-amber-500/20 via-amber-500/5 to-transparent"
+    : "from-brand-500/20 via-brand-500/5 to-transparent";
+  const typeTone = isReal
+    ? "bg-amber-500/15 text-amber-400 ring-1 ring-amber-500/25"
+    : "bg-brand-500/15 text-brand-400 ring-1 ring-brand-500/25";
+  const barTone = isReal ? "bg-amber-500" : "bg-brand-500";
+
   return (
     <div className="relative" ref={menuRef}>
-      {/* One compact strip — exchange-standard */}
-      <div className="flex items-center gap-1.5">
+      <div
+        className={`relative overflow-hidden rounded-xl border border-border-subtle bg-surface bg-gradient-to-br ${accent}`}
+      >
+        <span
+          aria-hidden
+          className={`absolute inset-y-0 start-0 w-[3px] ${barTone}`}
+        />
+
         <button
           type="button"
           onClick={() => setMenuOpen((v) => !v)}
-          className="flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-border-subtle bg-surface-sunken/50 px-2.5 py-1.5 text-start transition hover:border-brand-500/30 hover:bg-surface-sunken"
+          className="flex w-full items-stretch gap-3 px-3.5 py-3 text-start transition hover:bg-white/[0.02]"
           aria-expanded={menuOpen}
           aria-haspopup="listbox"
         >
-          <span
-            className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold ${
-              active?.type === "real"
-                ? "bg-loss-500/15 text-loss-500"
-                : "bg-profit-500/15 text-profit-500"
-            }`}
-          >
-            {active ? typeLabel(active.type) : "—"}
+          <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-surface-sunken/80 text-foreground/80 ring-1 ring-border-subtle">
+            <Wallet size={18} strokeWidth={1.75} />
           </span>
-          <span className="min-w-0 flex-1 truncate text-[12px] font-semibold tabular-nums text-foreground">
-            {active
-              ? `$${Number(active.balance).toLocaleString(undefined, {
+
+          <span className="min-w-0 flex-1">
+            <span className="flex items-center gap-2">
+              <span
+                className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide ${typeTone}`}
+              >
+                {active ? typeLabel(active.type) : "—"}
+              </span>
+              <span className="truncate text-[11px] text-muted">
+                {active?.label ?? t(lang, "account.switch")}
+              </span>
+            </span>
+            <span className="mt-1 block text-[22px] font-semibold leading-none tracking-tight tabular-nums text-foreground">
+              {active
+                ? `$${Number(active.balance).toLocaleString(undefined, {
+                    minimumFractionDigits: 2,
+                    maximumFractionDigits: 2,
+                  })}`
+                : "—"}
+            </span>
+            {active && Number(active.frozenBalance ?? 0) > 0 && (
+              <span className="mt-1.5 block text-[13px] font-semibold tabular-nums text-amber-400">
+                {t(lang, "trade.frozenLabel")}: $
+                {Number(active.frozenBalance).toLocaleString(undefined, {
                   minimumFractionDigits: 2,
                   maximumFractionDigits: 2,
-                })}`
-              : "—"}
+                })}
+              </span>
+            )}
+            <span className="mt-1 block text-[10px] font-medium uppercase tracking-[0.12em] text-muted">
+              {active?.currency ?? "USDT"} · {t(lang, "account.activeForTrade")}
+            </span>
           </span>
-          <ChevronDown
-            size={14}
-            className={`shrink-0 text-muted transition ${menuOpen ? "rotate-180" : ""}`}
-          />
+
+          <span className="flex shrink-0 flex-col items-end justify-between self-stretch py-0.5">
+            <ChevronDown
+              size={16}
+              className={`text-muted transition ${menuOpen ? "rotate-180" : ""}`}
+            />
+            <span className="text-[10px] font-medium text-muted">
+              {t(lang, "account.switch")}
+            </span>
+          </span>
         </button>
 
         {active && (
-          active.type === "demo" ? (
-            <button
-              type="button"
-              onClick={() => openFund(active.id)}
-              className={`shrink-0 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition ${
-                needsFunds
-                  ? "bg-brand-500 text-[#09090b]"
-                  : "border border-border-subtle text-muted hover:border-brand-500/40 hover:text-foreground"
-              }`}
-              title={t(lang, "account.topUpDemo")}
-            >
-              {needsFunds ? t(lang, "account.fund") : "+"}
-            </button>
-          ) : (
-            <Link
-              href={`/wallet/${active.id}`}
-              className="shrink-0 rounded-lg border border-border-subtle px-2.5 py-1.5 text-[11px] font-semibold text-muted transition hover:border-profit-500/40 hover:text-profit-500"
-              title={t(lang, "account.depositUsdt")}
-            >
-              +
-            </Link>
-          )
+          <div className="flex gap-2 border-t border-border-subtle/80 px-3.5 py-2.5">
+            {active.type === "demo" ? (
+              <button
+                type="button"
+                onClick={() => openFund(active.id)}
+                className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg py-2 text-[12px] font-semibold transition ${
+                  needsFunds
+                    ? "bg-brand-500 text-[#09090b] shadow-[0_0_20px_-8px_rgb(4_172_121_/_0.55)]"
+                    : "bg-surface-sunken text-foreground ring-1 ring-border-subtle hover:ring-brand-500/35"
+                }`}
+              >
+                <Plus size={14} strokeWidth={2.4} />
+                {needsFunds
+                  ? t(lang, "account.fund")
+                  : t(lang, "account.topUpDemo")}
+              </button>
+            ) : (
+              <Link
+                href={`/wallet/${active.id}`}
+                className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-amber-500/90 py-2 text-[12px] font-semibold text-[#09090b] transition hover:bg-amber-400"
+              >
+                <Plus size={14} strokeWidth={2.4} />
+                {t(lang, "account.depositUsdt")}
+              </Link>
+            )}
+          </div>
         )}
       </div>
 
       {needsFunds && (
-        <p className="mt-1 px-0.5 text-[10px] text-amber-500">
+        <p className="mt-1.5 px-1 text-[11px] leading-snug text-amber-500">
           {t(lang, "account.zeroBalance")}
         </p>
       )}
 
-      {/* Popover: switch + create */}
+      {active?.type === "real" && (
+        <p className="mt-1.5 px-1 text-[11px] leading-snug text-muted">
+          {t(lang, "trade.realCustodialNote")}
+        </p>
+      )}
+
       {menuOpen && (
         <div
-          className="absolute inset-x-0 top-[calc(100%+4px)] z-30 overflow-hidden rounded-xl border border-border-subtle bg-surface shadow-floating"
+          className="absolute inset-x-0 top-[calc(100%+6px)] z-30 overflow-hidden rounded-xl border border-border-subtle bg-surface shadow-floating"
           role="listbox"
         >
-          {accounts.map((a) => {
-            const selected = a.id === active?.id;
-            return (
-              <button
-                key={a.id}
-                type="button"
-                role="option"
-                aria-selected={selected}
-                onClick={() => {
-                  setSelectedId(a.id);
-                  setMenuOpen(false);
-                }}
-                className={`flex w-full items-center justify-between gap-2 px-3 py-2.5 text-start transition ${
-                  selected
-                    ? "bg-brand-500/10"
-                    : "hover:bg-surface-sunken"
-                }`}
-              >
-                <span className="flex items-center gap-2">
+          <div className="border-b border-border-subtle px-3 py-2">
+            <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted">
+              {t(lang, "account.switch")}
+            </p>
+          </div>
+          <div className="p-1.5">
+            {accounts.map((a) => {
+              const selected = a.id === active?.id;
+              const real = a.type === "real";
+              return (
+                <button
+                  key={a.id}
+                  type="button"
+                  role="option"
+                  aria-selected={selected}
+                  onClick={() => {
+                    selectAccount(a.id);
+                  }}
+                  className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2.5 text-start transition ${
+                    selected
+                      ? "bg-brand-500/10 ring-1 ring-brand-500/25"
+                      : "hover:bg-surface-sunken"
+                  }`}
+                >
                   <span
-                    className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
-                      a.type === "real"
-                        ? "bg-loss-500/15 text-loss-500"
-                        : "bg-profit-500/15 text-profit-500"
+                    className={`grid h-8 w-8 shrink-0 place-items-center rounded-lg ${
+                      real
+                        ? "bg-amber-500/15 text-amber-400"
+                        : "bg-brand-500/15 text-brand-400"
                     }`}
                   >
-                    {typeLabel(a.type)}
+                    <Wallet size={14} />
                   </span>
-                  <span className="text-xs text-foreground">{a.label}</span>
-                </span>
-                <span className="text-[11px] font-semibold tabular-nums text-muted">
-                  ${Number(a.balance).toLocaleString()}
-                </span>
-              </button>
-            );
-          })}
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-center gap-1.5">
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                          real
+                            ? "bg-amber-500/15 text-amber-400"
+                            : "bg-brand-500/15 text-brand-400"
+                        }`}
+                      >
+                        {typeLabel(a.type)}
+                      </span>
+                      <span className="truncate text-[12px] font-medium text-foreground">
+                        {a.label}
+                      </span>
+                    </span>
+                    <span className="mt-0.5 block text-[11px] font-semibold tabular-nums text-muted">
+                      $
+                      {Number(a.balance).toLocaleString(undefined, {
+                        minimumFractionDigits: 2,
+                        maximumFractionDigits: 2,
+                      })}{" "}
+                      {a.currency}
+                    </span>
+                  </span>
+                  {selected && (
+                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-brand-500" />
+                  )}
+                </button>
+              );
+            })}
+          </div>
 
           {canCreateMore && (
             <button
@@ -412,9 +523,9 @@ export default function AccountSelector({
                 setMode("create");
                 setMenuOpen(false);
               }}
-              className="flex w-full items-center gap-1.5 border-t border-border-subtle px-3 py-2.5 text-[11px] font-medium text-muted transition hover:bg-surface-sunken hover:text-foreground"
+              className="flex w-full items-center gap-2 border-t border-border-subtle px-3.5 py-3 text-[12px] font-medium text-muted transition hover:bg-surface-sunken hover:text-foreground"
             >
-              <Plus size={13} />
+              <Plus size={14} />
               {!hasDemo
                 ? t(lang, "account.createDemoAccount")
                 : t(lang, "account.createRealAccount")}

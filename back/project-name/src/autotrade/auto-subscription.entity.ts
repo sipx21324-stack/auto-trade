@@ -1,4 +1,24 @@
-import { Entity, PrimaryGeneratedColumn, Column, Index, CreateDateColumn, UpdateDateColumn } from 'typeorm';
+import {
+  Entity,
+  PrimaryGeneratedColumn,
+  Column,
+  Index,
+  CreateDateColumn,
+  UpdateDateColumn,
+} from 'typeorm';
+
+export type PrepareStatus = 'idle' | 'preparing' | 'ready' | 'failed';
+
+/**
+ * Pipeline checkpoints so a crashed/restarted worker can resume
+ * without double HD→Toobit transfers on the shared master wallet.
+ */
+export type PrepareStage =
+  | 'queued'
+  | 'awaiting_deposit'
+  | 'spot_ok'
+  | 'fut_submitted'
+  | 'done';
 
 @Entity('auto_subscriptions')
 export class AutoSubscription {
@@ -28,6 +48,40 @@ export class AutoSubscription {
 
   @Column({ type: 'varchar', length: 20, default: 'ACTIVE' })
   status: string; // ACTIVE | PAUSED
+
+  /** Real-account Toobit prepare pipeline (phase 1). */
+  @Column({ type: 'varchar', length: 20, default: 'idle' })
+  prepareStatus: PrepareStatus;
+
+  @Column({ type: 'varchar', length: 32, nullable: true })
+  prepareStage: PrepareStage | null;
+
+  @Column({ type: 'varchar', length: 128, nullable: true })
+  prepareDepositTxId: string | null;
+
+  @Column({ type: 'decimal', precision: 18, scale: 6, nullable: true })
+  prepareSpotBefore: number | null;
+
+  @Column({ type: 'decimal', precision: 18, scale: 6, nullable: true })
+  prepareFutBefore: number | null;
+
+  @Column({ type: 'decimal', precision: 18, scale: 6, nullable: true })
+  prepareAmountToFut: number | null;
+
+  @Column({ type: 'decimal', precision: 18, scale: 6, nullable: true })
+  allocateUsd: number | null;
+
+  @Column({ type: 'decimal', precision: 18, scale: 6, nullable: true })
+  creditedUsd: number | null;
+
+  @Column({ type: 'decimal', precision: 18, scale: 6, nullable: true })
+  feeUsd: number | null;
+
+  @Column({ type: 'text', nullable: true })
+  prepareError: string | null;
+
+  @Column({ type: 'timestamptz', nullable: true })
+  preparedAt: Date | null;
 
   @CreateDateColumn()
   createdAt: Date;

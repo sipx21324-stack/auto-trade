@@ -9,8 +9,17 @@ import * as bcrypt from 'bcryptjs';
 import { User, KycStatus } from './user.entity';
 import { CreateUserDto } from './dto/create-user.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
+import { ListUsersQueryDto } from './dto/list-users.query.dto';
 
 export type SafeUser = Omit<User, 'password' | 'totpSecret'>;
+
+export type PaginatedUsers = {
+  items: SafeUser[];
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+};
 
 @Injectable()
 export class UserService {
@@ -62,8 +71,123 @@ export class UserService {
   }
 
   async findAll() {
-    const users = await this.repo.find();
+    const users = await this.repo.find({ order: { id: 'DESC' } });
     return users.map((u) => this.strip(u));
+  }
+
+  async list(query: ListUsersQueryDto): Promise<PaginatedUsers> {
+    const page = query.page ?? 1;
+    const limit = query.limit ?? 25;
+    const sort = query.sort ?? 'createdAt';
+    const order = (query.order ?? 'desc').toUpperCase() as 'ASC' | 'DESC';
+
+    const qb = this.repo
+      .createQueryBuilder('u')
+      .leftJoinAndSelect('u.role', 'role');
+
+    const q = query.q?.trim();
+    if (q) {
+      if (/^\d+$/.test(q)) {
+        qb.andWhere('(u.id = :idExact OR u.email ILIKE :q OR u.name ILIKE :q)', {
+          idExact: Number(q),
+          q: `%${q}%`,
+        });
+      } else {
+        qb.andWhere('(u.email ILIKE :q OR u.name ILIKE :q)', {
+          q: `%${q}%`,
+        });
+      }
+    }
+
+    if (query.roleId != null) {
+      qb.andWhere('u.roleId = :roleId', { roleId: query.roleId });
+    } else if (query.role && query.role !== 'all') {
+      qb.andWhere('role.slug = :roleSlug', { roleSlug: query.role });
+    }
+
+    if (query.status === 'active') {
+      qb.andWhere('u.isActive = true');
+    } else if (query.status === 'inactive') {
+      qb.andWhere('u.isActive = false');
+    }
+
+    if (query.auth === 'google') {
+      qb.andWhere('u.googleId IS NOT NULL');
+    } else if (query.auth === 'telegram') {
+      qb.andWhere('u.telegramId IS NOT NULL');
+    } else if (query.auth === 'password') {
+      qb.andWhere('u.password IS NOT NULL');
+    } else if (query.auth === 'oauth') {
+      qb.andWhere('(u.googleId IS NOT NULL OR u.telegramId IS NOT NULL)');
+    }
+
+    if (query.kyc && query.kyc !== 'all') {
+      qb.andWhere('u.kycStatus = :kyc', { kyc: query.kyc });
+    }
+
+    if (query.createdFrom) {
+      const d = new Date(query.createdFrom);
+      if (!Number.isNaN(d.getTime())) {
+        qb.andWhere('u.createdAt >= :createdFrom', { createdFrom: d });
+      }
+    }
+    if (query.createdTo) {
+      const d = new Date(query.createdTo);
+      if (!Number.isNaN(d.getTime())) {
+        if (/^\d{4}-\d{2}-\d{2}$/.test(query.createdTo)) {
+          d.setHours(23, 59, 59, 999);
+        }
+        qb.andWhere('u.createdAt <= :createdTo', { createdTo: d });
+      }
+    }
+
+    if (query.neverLoggedIn) {
+      qb.andWhere('u.lastLoginAt IS NULL');
+    } else {
+      if (query.lastLoginFrom) {
+        const d = new Date(query.lastLoginFrom);
+        if (!Number.isNaN(d.getTime())) {
+          qb.andWhere('u.lastLoginAt >= :lastLoginFrom', { lastLoginFrom: d });
+        }
+      }
+      if (query.lastLoginTo) {
+        const d = new Date(query.lastLoginTo);
+        if (!Number.isNaN(d.getTime())) {
+          if (/^\d{4}-\d{2}-\d{2}$/.test(query.lastLoginTo)) {
+            d.setHours(23, 59, 59, 999);
+          }
+          qb.andWhere('u.lastLoginAt <= :lastLoginTo', { lastLoginTo: d });
+        }
+      }
+    }
+
+    const sortCol =
+      sort === 'name'
+        ? 'u.name'
+        : sort === 'email'
+          ? 'u.email'
+          : sort === 'id'
+            ? 'u.id'
+            : sort === 'updatedAt'
+              ? 'u.updatedAt'
+              : sort === 'lastLoginAt'
+                ? 'u.lastLoginAt'
+                : 'u.createdAt';
+
+    qb.orderBy(sortCol, order, 'NULLS LAST').addOrderBy('u.id', 'DESC');
+
+    const [users, total] = await qb
+      .skip((page - 1) * limit)
+      .take(limit)
+      .getManyAndCount();
+
+    return {
+      items: users.map((u) => this.strip(u)),
+      total,
+      page,
+      limit,
+      totalPages: Math.max(1, Math.ceil(total / limit) || 1),
+    };
   }
 
   async findOne(id: number) {
@@ -116,6 +240,11 @@ export class UserService {
 
   async saveEntity(user: User): Promise<User> {
     return this.repo.save(user);
+  }
+
+  /** Record successful login without bumping updatedAt via save(). */
+  async touchLastLogin(userId: number): Promise<void> {
+    await this.repo.update(userId, { lastLoginAt: new Date() });
   }
 
   async remove(id: number) {

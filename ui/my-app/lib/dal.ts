@@ -57,26 +57,95 @@ export type AdminUserListItem = {
   isActive?: boolean;
   createdAt: string;
   updatedAt: string;
+  lastLoginAt?: string | null;
+  googleId?: string | null;
+  telegramId?: string | null;
+  kycStatus?: string;
+};
+
+export type AdminUsersQuery = {
+  q?: string;
+  role?: string;
+  status?: "all" | "active" | "inactive";
+  auth?: "all" | "google" | "telegram" | "password" | "oauth";
+  kyc?: "all" | "none" | "pending" | "approved" | "rejected";
+  createdFrom?: string;
+  createdTo?: string;
+  lastLoginFrom?: string;
+  lastLoginTo?: string;
+  neverLoggedIn?: boolean;
+  sort?:
+    | "id"
+    | "name"
+    | "email"
+    | "createdAt"
+    | "updatedAt"
+    | "lastLoginAt";
+  order?: "asc" | "desc";
+  page?: number;
+  limit?: number;
+};
+
+export type AdminUsersPage = {
+  items: AdminUserListItem[];
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
 };
 
 /**
- * Fetches the user list from the backend using the admin's JWT.
+ * Fetches a paginated, filtered user list from the backend using the admin JWT.
  * Server-side only — the token never reaches the client.
  */
-export async function getAdminUsers(): Promise<AdminUserListItem[]> {
+export async function getAdminUsers(
+  query: AdminUsersQuery = {},
+): Promise<AdminUsersPage> {
+  const empty: AdminUsersPage = {
+    items: [],
+    total: 0,
+    page: query.page ?? 1,
+    limit: query.limit ?? 25,
+    totalPages: 1,
+  };
   const token = await getAdminToken();
-  if (!token) return [];
+  if (!token) return empty;
+
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(query)) {
+    if (value === undefined || value === null || value === "") continue;
+    if (value === false) continue;
+    params.set(key, String(value));
+  }
 
   try {
-    const res = await fetch(`${BACKEND_URL}/users`, {
+    const qs = params.toString();
+    const res = await fetch(`${BACKEND_URL}/users${qs ? `?${qs}` : ""}`, {
       headers: { Authorization: `Bearer ${token}` },
       cache: "no-store",
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.timeout(8000),
     });
-    if (!res.ok) return [];
-    return (await res.json()) as AdminUserListItem[];
+    if (!res.ok) return empty;
+    const data = (await res.json()) as AdminUsersPage | AdminUserListItem[];
+    // Backward-compat if an old backend returns a bare array
+    if (Array.isArray(data)) {
+      return {
+        items: data,
+        total: data.length,
+        page: 1,
+        limit: data.length || 25,
+        totalPages: 1,
+      };
+    }
+    return {
+      items: data.items ?? [],
+      total: data.total ?? 0,
+      page: data.page ?? 1,
+      limit: data.limit ?? 25,
+      totalPages: data.totalPages ?? 1,
+    };
   } catch {
-    return [];
+    return empty;
   }
 }
 
@@ -136,7 +205,7 @@ export async function createAdminUser(body: {
 
 export async function updateAdminUser(
   id: number,
-  body: { roleId?: number; isActive?: boolean },
+  body: { roleId?: number; isActive?: boolean; password?: string },
 ): Promise<void> {
   const token = await getAdminToken();
   if (!token) throw new Error("unauthenticated");
@@ -433,15 +502,33 @@ export type AutoSubscriptionView = {
   riskPercent?: number;
   leverage: number;
   status: string;
+  prepareStatus?: "idle" | "preparing" | "ready" | "failed" | string;
+  prepareStage?: string | null;
+  allocateUsd?: number | null;
+  creditedUsd?: number | null;
+  feeUsd?: number | null;
+  prepareError?: string | null;
+  preparedAt?: string | null;
+  accountType?: string;
+  accountLabel?: string;
+  accountBalance?: number;
+  accountFrozen?: number;
+  userEmail?: string | null;
+  userName?: string | null;
+  openBets?: number;
+  liveArmed?: boolean;
   createdAt: string;
   updatedAt: string;
 };
 
-/** All "Start on Auto" subscriptions (admin-only). */
-export async function getAdminAutoSubscriptions(): Promise<AutoSubscriptionView[]> {
+/** "Start on Auto" subscriptions (admin-only). Defaults to real accounts. */
+export async function getAdminAutoSubscriptions(
+  accountType: "real" | "demo" | "all" = "real",
+): Promise<AutoSubscriptionView[]> {
   const token = await getAdminToken();
   if (!token) throw new Error("unauthenticated");
-  const res = await fetch(`${BACKEND_URL}/auto-subscriptions`, {
+  const qs = new URLSearchParams({ accountType });
+  const res = await fetch(`${BACKEND_URL}/auto-subscriptions?${qs}`, {
     headers: { Authorization: `Bearer ${token}` },
     cache: "no-store",
     signal: AbortSignal.timeout(5000),

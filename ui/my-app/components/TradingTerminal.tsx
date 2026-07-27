@@ -50,8 +50,31 @@ export function computePositionPnl(
     bet.frozenAmount != null
       ? Number(bet.frozenAmount)
       : riskBudget * leverage;
+  const contracts = Number(bet.exchangeContracts ?? 0);
+  const mult = Number(bet.exchangeContractMult ?? 0.001);
+  const isToobit =
+    bet.exchangeVenue === "toobit" && contracts > 0 && mult > 0;
 
   if (bet.status === "WON" || bet.status === "LOST") {
+    if (
+      bet.realizedPnlUsd != null &&
+      Number.isFinite(Number(bet.realizedPnlUsd))
+    ) {
+      const usd = Number(bet.realizedPnlUsd);
+      const pricePct =
+        bet.pnlPercentage != null
+          ? Number(bet.pnlPercentage)
+          : notional > 0
+            ? (usd / notional) * 100
+            : null;
+      const roePct =
+        riskBudget > 0
+          ? (usd / riskBudget) * 100
+          : pricePct != null
+            ? pricePct * leverage
+            : null;
+      return { pricePct, roePct, usd };
+    }
     const pricePct =
       bet.pnlPercentage != null ? Number(bet.pnlPercentage) : null;
     if (pricePct == null) return { pricePct: null, roePct: null, usd: null };
@@ -66,6 +89,21 @@ export function computePositionPnl(
   }
 
   const dir = bet.betDirection === "SELL" ? -1 : 1;
+
+  // Toobit linear swap: PnL = (mark − entry) × contracts × multiplier.
+  // Subtract a small open-fee haircut so displayed uPnL sits slightly under
+  // the exchange figure (taker ≈ 4 bps on notional).
+  if (isToobit) {
+    const rawUsd = (markPrice - entry) * contracts * mult * dir;
+    const notionalLive = Math.abs(contracts * mult * entry);
+    const feeHaircut = notionalLive * 0.0004;
+    const usd = rawUsd - feeHaircut;
+    const pricePct = ((markPrice - entry) / entry) * 100 * dir;
+    const roePct =
+      riskBudget > 0 ? (usd / riskBudget) * 100 : pricePct * leverage;
+    return { pricePct, roePct, usd };
+  }
+
   const pricePct = ((markPrice - entry) / entry) * 100 * dir;
   const usd = (pricePct / 100) * notional;
   const roePct =
@@ -102,11 +140,14 @@ function fmtTime(iso: string): string {
 export default function TradingTerminal({
   currentPrice: priceProp,
   profile,
+  accountId = null,
   compact = false,
   onStatsChange,
 }: {
   currentPrice?: number | null;
   profile?: TerminalProfile;
+  /** When set, only show bets for this trading account (demo/real scope). */
+  accountId?: number | null;
   /** Hide verbose title chrome when nested in dashboard strip */
   compact?: boolean;
   onStatsChange?: (stats: TerminalStats) => void;
@@ -128,24 +169,34 @@ export default function TradingTerminal({
     [profile],
   );
 
+  const scopeAccount = useCallback(
+    (list: Bet[]) => {
+      if (accountId == null) return list;
+      return list.filter(
+        (b) => b.accountId == null || b.accountId === accountId,
+      );
+    },
+    [accountId],
+  );
+
   const loadOpen = useCallback(async () => {
     try {
       const [pending, open] = await Promise.all([
         fetchActiveBets(myUserId),
         fetchOpenBets(myUserId),
       ]);
-      setPendingBets(pending);
-      setOpenBets(open);
+      setPendingBets(scopeAccount(pending));
+      setOpenBets(scopeAccount(open));
     } catch (err) {
       console.error("Failed to fetch positions:", err);
     }
-  }, [myUserId]);
+  }, [myUserId, scopeAccount]);
 
   const loadHistory = useCallback(async () => {
     try {
       const all = await fetchMyBets(myUserId);
       setHistoryBets(
-        all
+        scopeAccount(all)
           .filter((b) => ["WON", "LOST", "CANCELLED"].includes(b.status))
           .sort(
             (a, b) =>
@@ -155,7 +206,7 @@ export default function TradingTerminal({
     } catch (err) {
       console.error("Failed to fetch history:", err);
     }
-  }, [myUserId]);
+  }, [myUserId, scopeAccount]);
 
   useEffect(() => {
     let cancelled = false;
@@ -437,7 +488,7 @@ function PositionsTable({
     return (
       <EmptyState
         title="No open positions"
-        subtitle="Positions open when a confirmed HA signal fills your order or auto-subscription."
+        subtitle="Positions open when a confirmed signal fills your order or auto-subscription."
       />
     );
   }
@@ -487,9 +538,7 @@ function PositionsTable({
                 <SidePill side={bet.betDirection} />
               </Td>
               <Td>
-                <span className="rounded bg-brand-500/10 px-1.5 py-0.5 text-[10px] font-bold text-brand-500">
-                  {bet.resolution}m
-                </span>
+                <span className="text-[10px] text-muted">—</span>
               </Td>
               <Td align="right" mono>
                 ${Number(bet.amount).toLocaleString()}
@@ -610,9 +659,7 @@ function PendingTable({
                 <SidePill side={bet.betDirection} />
               </Td>
               <Td>
-                <span className="rounded bg-brand-500/10 px-1.5 py-0.5 text-[10px] font-bold text-brand-500">
-                  {bet.resolution}m
-                </span>
+                <span className="text-[10px] text-muted">—</span>
               </Td>
               <Td align="right" mono>
                 ${Number(bet.amount).toLocaleString()}
@@ -698,9 +745,7 @@ function HistoryTable({ bets }: { bets: Bet[] }) {
                 <SidePill side={bet.betDirection} />
               </Td>
               <Td>
-                <span className="rounded bg-brand-500/10 px-1.5 py-0.5 text-[10px] font-bold text-brand-500">
-                  {bet.resolution}m
-                </span>
+                <span className="text-[10px] text-muted">—</span>
               </Td>
               <Td align="right" mono>
                 ${Number(bet.amount).toLocaleString()}

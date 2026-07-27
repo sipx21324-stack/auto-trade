@@ -311,10 +311,16 @@ body {
   }
 }
 
-/* PWA dashboard shell: hide site top nav on mobile */
+/* PWA dashboard shell: hide site top nav; kill outer scroll gutter (black strip) */
 @media (max-width: 1023px) {
   body[data-dash-mobile="1"] [data-site-navbar="1"] {
     display: none !important;
+  }
+  body[data-dash-mobile="1"] [data-site-main="1"] {
+    overflow: hidden !important;
+  }
+  body[data-dash-mobile="1"] {
+    overflow-x: hidden;
   }
 }
 

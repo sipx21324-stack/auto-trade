@@ -1,207 +1,611 @@
 "use client";
 
-import { useState, useEffect, useMemo, useTransition } from "react";
-import { fetchAutoSubscriptions } from "./actions";
+import { useState, useEffect, useMemo, useTransition, useCallback } from "react";
+import Link from "next/link";
+import {
+  fetchAutoSubscriptions,
+  adminStartAuto,
+  adminStopAuto,
+  type AutoSubRow,
+} from "./actions";
 
-interface AutoSub {
-  id: number;
-  userId: string;
-  accountId: number;
-  resolution: string;
-  amount: number;
-  leverage: number;
-  status: string;
-  createdAt: string;
-  updatedAt: string;
+/**
+ * Admin report views:
+ * - live: real + charged (prepare ready & credited) + Start Auto ON
+ * - charged: prepare ready (any auto status)
+ * - pipeline: preparing / failed / idle (ops)
+ * - all: every real-account subscription row
+ */
+type View = "live" | "charged" | "pipeline" | "all";
+
+const RISK_PRESETS = [0.5, 1, 1.5, 2, 3];
+
+function fmtUsd(n: number | null | undefined, digits = 2): string {
+  if (n == null || !Number.isFinite(Number(n))) return "—";
+  return `$${Number(n).toLocaleString(undefined, {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  })}`;
 }
 
-const STATUS_FILTERS = ["ALL", "ACTIVE", "PAUSED"] as const;
+function timeAgo(iso: string | null | undefined): string {
+  if (!iso) return "—";
+  const ms = Date.now() - new Date(iso).getTime();
+  if (!Number.isFinite(ms) || ms < 0) return "—";
+  const m = Math.floor(ms / 60_000);
+  if (m < 1) return "just now";
+  if (m < 60) return `${m}m ago`;
+  const h = Math.floor(m / 60);
+  if (h < 48) return `${h}h ago`;
+  return `${Math.floor(h / 24)}d ago`;
+}
+
+function isCharged(s: AutoSubRow): boolean {
+  return (
+    s.prepareStatus === "ready" && Number(s.creditedUsd ?? 0) > 0
+  );
+}
+
+/** Ready+credited and (Start Auto ON or currently in an open trade). */
+function isLiveAuto(s: AutoSubRow): boolean {
+  if (s.liveArmed != null) return !!s.liveArmed;
+  return (
+    isCharged(s) &&
+    (s.status === "ACTIVE" || Number(s.openBets ?? 0) > 0)
+  );
+}
+
+function prepareTone(status: string | undefined) {
+  switch (status) {
+    case "ready":
+      return "bg-emerald-500/15 text-emerald-300 ring-emerald-500/30";
+    case "preparing":
+      return "bg-amber-500/15 text-amber-300 ring-amber-500/30";
+    case "failed":
+      return "bg-rose-500/15 text-rose-300 ring-rose-500/30";
+    default:
+      return "bg-zinc-500/15 text-zinc-400 ring-zinc-500/20";
+  }
+}
 
 export default function AutoSubscriptionsPage() {
-  const [subs, setSubs] = useState<AutoSub[]>([]);
+  const [subs, setSubs] = useState<AutoSubRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [activeStatus, setActiveStatus] = useState<string>("ALL");
+  const [view, setView] = useState<View>("live");
+  const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
   const [, startTransition] = useTransition();
+  const [riskById, setRiskById] = useState<Record<number, number>>({});
+  const [busyId, setBusyId] = useState<number | null>(null);
+  const [actionMsg, setActionMsg] = useState<{
+    tone: "ok" | "err";
+    text: string;
+  } | null>(null);
 
-  useEffect(() => {
-    const load = () => {
-      startTransition(async () => {
-        const res = await fetchAutoSubscriptions();
-        if (res.error) {
-          setError(res.error);
-        } else {
-          setError(null);
-          setSubs(res.data);
-        }
-        setLoading(false);
-      });
-    };
-
-    load();
-    const interval = setInterval(load, 10000);
-    return () => clearInterval(interval);
+  const refresh = useCallback(() => {
+    startTransition(async () => {
+      const res = await fetchAutoSubscriptions();
+      if (res.error) {
+        setError(res.error);
+      } else {
+        setError(null);
+        setSubs(res.data);
+        setUpdatedAt(new Date());
+        setRiskById((prev) => {
+          const next = { ...prev };
+          for (const s of res.data) {
+            if (next[s.id] == null) {
+              next[s.id] = Number(s.riskPercent ?? 1) || 1;
+            }
+          }
+          return next;
+        });
+      }
+      setLoading(false);
+    });
   }, []);
 
-  const filtered = useMemo(() => {
-    if (activeStatus === "ALL") return subs;
-    return subs.filter((s) => s.status === activeStatus);
-  }, [subs, activeStatus]);
+  useEffect(() => {
+    refresh();
+    const interval = setInterval(refresh, 8_000);
+    return () => clearInterval(interval);
+  }, [refresh]);
 
-  const stats = useMemo(() => {
-    const active = subs.filter((s) => s.status === "ACTIVE").length;
-    const paused = subs.filter((s) => s.status === "PAUSED").length;
-    const totalVolume = subs
-      .filter((s) => s.status === "ACTIVE")
-      .reduce((sum, s) => sum + Number(s.amount) * s.leverage, 0);
-    return { active, paused, total: subs.length, totalVolume };
+  const riskOf = (sub: AutoSubRow) =>
+    riskById[sub.id] ?? Number(sub.riskPercent ?? 1) || 1;
+
+  const handleStart = async (sub: AutoSubRow) => {
+    const risk = riskOf(sub);
+    if (!(risk > 0) || risk > 10) {
+      setActionMsg({ tone: "err", text: "Risk must be between 0.1 and 10%" });
+      return;
+    }
+    setBusyId(sub.id);
+    setActionMsg(null);
+    try {
+      const res = await adminStartAuto({
+        accountId: sub.accountId,
+        resolution: String(sub.resolution),
+        riskPercent: risk,
+      });
+      if (!res.ok) {
+        setActionMsg({ tone: "err", text: res.error ?? "Start failed" });
+        return;
+      }
+      setActionMsg({
+        tone: "ok",
+        text:
+          res.message ??
+          `Started #${sub.accountId} @ ${risk}% (${sub.resolution}m)`,
+      });
+      refresh();
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleStop = async (sub: AutoSubRow) => {
+    setBusyId(sub.id);
+    setActionMsg(null);
+    try {
+      const res = await adminStopAuto({ subscriptionId: sub.id });
+      if (!res.ok) {
+        setActionMsg({ tone: "err", text: res.error ?? "Stop failed" });
+        return;
+      }
+      setActionMsg({
+        tone: "ok",
+        text: `Stopped Auto on #${sub.accountId} (${sub.resolution}m)`,
+      });
+      refresh();
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const buckets = useMemo(() => {
+    const live = subs.filter(isLiveAuto);
+    const charged = subs.filter(isCharged);
+    const chargedPaused = charged.filter((s) => s.status !== "ACTIVE");
+    const preparing = subs.filter((s) => s.prepareStatus === "preparing");
+    const failed = subs.filter((s) => s.prepareStatus === "failed");
+    const idle = subs.filter(
+      (s) => (s.prepareStatus ?? "idle") === "idle",
+    );
+    const liveCredited = live.reduce(
+      (sum, s) => sum + Number(s.creditedUsd ?? 0),
+      0,
+    );
+    const liveRisk = live.reduce(
+      (sum, s) => sum + Number(s.accountBalance ?? 0) * (Number(s.riskPercent ?? 0) / 100),
+      0,
+    );
+    return {
+      live,
+      charged,
+      chargedPaused,
+      preparing,
+      failed,
+      idle,
+      liveCredited,
+      liveRisk,
+    };
   }, [subs]);
 
+  const filtered = useMemo(() => {
+    switch (view) {
+      case "live":
+        return buckets.live;
+      case "charged":
+        return buckets.charged;
+      case "pipeline":
+        return [
+          ...buckets.preparing,
+          ...buckets.failed,
+          ...buckets.idle,
+        ];
+      default:
+        return subs;
+    }
+  }, [view, buckets, subs]);
+
+  const viewHint: Record<View, string> = {
+    live: "Real · budget credited · Start Auto ON — will open on next signal",
+    charged: "Real · prepare ready & credited (Auto may be ON or paused)",
+    pipeline: "Preparing / failed / idle — not yet live-trading",
+    all: "Every real-account subscription row",
+  };
+
   return (
-    <main className="flex flex-1 flex-col gap-6 p-6">
-      <header>
-        <h1 className="text-2xl font-bold tracking-tight text-zinc-50">
-          Auto Subscriptions
-        </h1>
-        <p className="text-sm text-zinc-400">
-          &quot;Start on Auto&quot; requests — users auto-trading on every signal
-        </p>
+    <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-6 px-6 py-10">
+      <header className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight text-zinc-50">
+            Real Auto — charged &amp; armed
+          </h1>
+          <p className="mt-1 max-w-2xl text-sm text-zinc-400">
+            گزارش اکانت‌های <strong className="font-medium text-zinc-300">real</strong> که
+            بودجه به صرافی منتقل شده (credited) و{" "}
+            <strong className="font-medium text-emerald-400">Start Auto روشن</strong> است.
+            پیش‌فرض همین لیست زنده است — نه دمو، نه idle.
+            {updatedAt && (
+              <span className="ms-2 text-zinc-600">
+                · refreshed {updatedAt.toLocaleTimeString()}
+              </span>
+            )}
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Link
+            href="/adminpanel/trades"
+            className="rounded-lg border border-white/[.1] bg-white/[.04] px-3 py-1.5 text-xs font-medium text-zinc-300 hover:bg-white/[.08]"
+          >
+            Open live trades
+          </Link>
+          <button
+            type="button"
+            onClick={() => refresh()}
+            className="rounded-lg bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-300 ring-1 ring-amber-500/30 hover:bg-amber-500/25"
+          >
+            Refresh
+          </button>
+        </div>
       </header>
 
-      {/* Stats */}
-      <section className="grid gap-4 sm:grid-cols-4">
-        <StatCard label="Total" value={stats.total} color="text-zinc-50" />
-        <StatCard label="Active" value={stats.active} color="text-emerald-400" />
-        <StatCard label="Paused" value={stats.paused} color="text-zinc-500" />
+      {actionMsg && (
+        <div
+          className={`rounded-xl border px-4 py-2.5 text-sm ${
+            actionMsg.tone === "ok"
+              ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-200"
+              : "border-rose-500/25 bg-rose-500/10 text-rose-200"
+          }`}
+        >
+          {actionMsg.text}
+        </div>
+      )}
+
+      <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard
-          label="Active Exposure"
-          value={`$${stats.totalVolume.toLocaleString()}`}
-          color="text-indigo-400"
+          label="Start Auto ON (live)"
+          value={buckets.live.length}
+          hint="ready + credited + ACTIVE"
+          color="text-emerald-400"
+          active={view === "live"}
+          onClick={() => setView("live")}
+        />
+        <StatCard
+          label="Credited budget"
+          value={fmtUsd(buckets.liveCredited, 2)}
+          hint="Sum credited on live armed rows"
+          color="text-sky-300"
+        />
+        <StatCard
+          label="Est. next-trade risk"
+          value={fmtUsd(buckets.liveRisk, 2)}
+          hint="Σ ledger bal × risk%"
+          color="text-amber-300"
+        />
+        <StatCard
+          label="Charged but paused"
+          value={buckets.chargedPaused.length}
+          hint={`${buckets.preparing.length} preparing · ${buckets.failed.length} failed`}
+          color="text-zinc-300"
+          active={view === "charged"}
+          onClick={() => setView("charged")}
         />
       </section>
 
-      {/* Filters */}
-      <section className="flex flex-wrap items-center gap-3">
-        <div className="flex items-center rounded-xl border border-white/[.08] bg-white/[.03] p-1">
-          {STATUS_FILTERS.map((status) => (
-            <button
-              key={status}
-              type="button"
-              onClick={() => setActiveStatus(status)}
-              className={`rounded-lg px-4 py-1.5 text-sm font-medium transition-all ${
-                activeStatus === status
-                  ? status === "ACTIVE"
-                    ? "bg-emerald-500/20 text-emerald-400 ring-1 ring-emerald-500/30"
-                    : status === "PAUSED"
-                      ? "bg-zinc-500/20 text-zinc-400 ring-1 ring-zinc-500/30"
-                      : "bg-white/[.08] text-zinc-200"
-                  : "text-zinc-400 hover:bg-white/[.06] hover:text-zinc-200"
-              }`}
-            >
-              {status}
-            </button>
-          ))}
-        </div>
+      <section className="flex flex-wrap items-center gap-2">
+        {(
+          [
+            ["live", `Live armed (${buckets.live.length})`],
+            ["charged", `All charged (${buckets.charged.length})`],
+            [
+              "pipeline",
+              `Pipeline (${buckets.preparing.length + buckets.failed.length + buckets.idle.length})`,
+            ],
+            ["all", `All real (${subs.length})`],
+          ] as const
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => setView(id)}
+            className={`rounded-full px-3 py-1.5 text-xs font-semibold transition ${
+              view === id
+                ? "bg-emerald-500 text-[#0a0a0a]"
+                : "bg-white/[.06] text-zinc-400 hover:text-zinc-200"
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+        <span className="ms-1 text-[11px] text-zinc-600">{viewHint[view]}</span>
       </section>
 
-      {/* Content */}
       {loading ? (
-        <div className="flex flex-1 items-center justify-center py-20">
-          <div className="flex items-center gap-3 text-zinc-400">
-            <svg className="h-5 w-5 animate-spin" fill="none" viewBox="0 0 24 24">
-              <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-              <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-            </svg>
-            <span className="text-sm">Loading subscriptions…</span>
-          </div>
+        <div className="flex flex-1 items-center justify-center py-20 text-sm text-zinc-500">
+          Loading charged real autos…
         </div>
       ) : error ? (
         <div className="rounded-xl border border-rose-500/20 bg-rose-500/10 px-4 py-3 text-sm text-rose-300">
           {error}
         </div>
       ) : filtered.length === 0 ? (
-        <div className="flex flex-1 flex-col items-center justify-center gap-3 py-20 text-zinc-500">
-          <svg className="h-10 w-10" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1}>
-            <path strokeLinecap="round" strokeLinejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
-          </svg>
-          <p className="text-sm">No auto subscriptions found</p>
+        <div className="flex flex-1 flex-col items-center justify-center gap-2 py-20 text-zinc-500">
+          <p className="text-sm font-medium text-zinc-400">
+            {view === "live"
+              ? "هیچ اکانت real با شارژ + Start Auto روشن نیست."
+              : "No rows in this view."}
+          </p>
+          {view === "live" && buckets.chargedPaused.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setView("charged")}
+              className="text-xs text-sky-400 hover:underline"
+            >
+              {buckets.chargedPaused.length} charged but paused → see charged
+            </button>
+          )}
         </div>
       ) : (
         <div className="overflow-hidden rounded-xl border border-white/[.08] bg-white/[.02]">
-          <table className="w-full text-left text-sm">
-            <thead>
-              <tr className="border-b border-white/[.08] text-xs uppercase tracking-wider text-zinc-500">
-                <th className="px-4 py-3 font-medium">ID</th>
-                <th className="px-4 py-3 font-medium">User</th>
-                <th className="px-4 py-3 font-medium">Account</th>
-                <th className="px-4 py-3 font-medium">TF</th>
-                <th className="px-4 py-3 font-medium">Amount</th>
-                <th className="px-4 py-3 font-medium">Leverage</th>
-                <th className="px-4 py-3 font-medium">Exposure</th>
-                <th className="px-4 py-3 font-medium">Status</th>
-                <th className="px-4 py-3 font-medium">Created</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-white/[.05]">
-              {filtered.map((sub) => (
-                <tr key={sub.id} className="transition-colors hover:bg-white/[.03]">
-                  <td className="px-4 py-3 font-medium text-zinc-200">#{sub.id}</td>
-                  <td className="px-4 py-3">
-                    <span className="inline-flex items-center rounded-md bg-white/[.06] px-2 py-0.5 text-xs font-medium text-zinc-300">
-                      {sub.userId}
-                    </span>
-                  </td>
-                  <td className="px-4 py-3 text-zinc-400">#{sub.accountId}</td>
-                  <td className="px-4 py-3">
-                    <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-bold text-indigo-400">
-                      {sub.resolution}m
-                    </span>
-                  </td>
-                  <td className="px-4 py-3 font-medium text-zinc-200">
-                    ${Number(sub.amount).toLocaleString()}
-                  </td>
-                  <td className="px-4 py-3">
-                    <span className="inline-flex items-center rounded-md bg-indigo-500/10 px-2 py-0.5 text-xs font-semibold text-indigo-400 ring-1 ring-indigo-500/20">
-                      {sub.leverage}x
-                    </span>
-                  </td>
-                  <td className="px-4 py-3 font-medium text-zinc-200">
-                    ${(Number(sub.amount) * sub.leverage).toLocaleString()}
-                  </td>
-                  <td className="px-4 py-3">
-                    <span
-                      className={`inline-flex items-center rounded-md px-2 py-0.5 text-xs font-medium ${
-                        sub.status === "ACTIVE"
-                          ? "bg-emerald-500/10 text-emerald-400"
-                          : "bg-zinc-500/10 text-zinc-400"
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[1180px] text-left text-sm">
+              <thead>
+                <tr className="border-b border-white/[.08] text-[11px] uppercase tracking-wider text-zinc-500">
+                  <th className="px-3 py-3 font-medium">Sub</th>
+                  <th className="px-3 py-3 font-medium">Email / Account</th>
+                  <th className="px-3 py-3 font-medium">TF</th>
+                  <th className="px-3 py-3 font-medium">Risk</th>
+                  <th className="px-3 py-3 font-medium">Charge</th>
+                  <th className="px-3 py-3 font-medium">Allocate / Credited</th>
+                  <th className="px-3 py-3 font-medium">Ledger</th>
+                  <th className="px-3 py-3 font-medium">Start Auto</th>
+                  <th className="px-3 py-3 font-medium">Admin</th>
+                  <th className="px-3 py-3 font-medium">Updated</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/[.05]">
+                {filtered.map((sub) => {
+                  const prep = sub.prepareStatus ?? "idle";
+                  const charged = isCharged(sub);
+                  const live = isLiveAuto(sub);
+                  const isOn = sub.status === "ACTIVE";
+                  const risk = riskOf(sub);
+                  const busy = busyId === sub.id;
+                  const preparing = prep === "preparing";
+                  return (
+                    <tr
+                      key={sub.id}
+                      className={`transition-colors hover:bg-white/[.03] ${
+                        live ? "bg-emerald-500/[.03]" : ""
                       }`}
                     >
-                      {sub.status}
-                    </span>
-                  </td>
-                  <td className="px-4 py-3 text-zinc-400">
-                    <div className="flex flex-col">
-                      <span>{new Date(sub.createdAt).toLocaleDateString("en-US", { month: "short", day: "numeric" })}</span>
-                      <span className="text-xs text-zinc-500">
-                        {new Date(sub.createdAt).toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: false })}
-                      </span>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+                      <td className="px-3 py-3 font-mono text-xs text-zinc-400">
+                        #{sub.id}
+                      </td>
+                      <td className="px-3 py-3">
+                        <div className="flex flex-col gap-0.5">
+                          {sub.userEmail ? (
+                            <a
+                              href={`mailto:${sub.userEmail}`}
+                              className="text-sm text-zinc-100 hover:text-sky-300"
+                            >
+                              {sub.userEmail}
+                            </a>
+                          ) : (
+                            <span className="text-zinc-500">no email</span>
+                          )}
+                          <span className="text-[11px] text-zinc-500">
+                            {sub.userName ? `${sub.userName} · ` : ""}
+                            {sub.userId}
+                          </span>
+                          <Link
+                            href={`/adminpanel/accounts/${sub.accountId}/wallet-log`}
+                            className="text-[11px] text-sky-300/80 hover:text-sky-200"
+                          >
+                            #{sub.accountId}
+                            {sub.accountLabel
+                              ? ` · ${sub.accountLabel}`
+                              : " · real"}{" "}
+                            → wallet
+                          </Link>
+                        </div>
+                      </td>
+                      <td className="px-3 py-3">
+                        <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-bold text-indigo-300">
+                          {sub.resolution}m
+                        </span>
+                      </td>
+                      <td className="px-3 py-3">
+                        <div className="flex flex-wrap items-center gap-1">
+                          {RISK_PRESETS.map((p) => (
+                            <button
+                              key={p}
+                              type="button"
+                              disabled={busy}
+                              onClick={() =>
+                                setRiskById((prev) => ({
+                                  ...prev,
+                                  [sub.id]: p,
+                                }))
+                              }
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-semibold tabular-nums transition ${
+                                risk === p
+                                  ? "bg-amber-500/25 text-amber-200 ring-1 ring-amber-500/40"
+                                  : "bg-white/[.05] text-zinc-500 hover:text-zinc-300"
+                              }`}
+                            >
+                              {p}%
+                            </button>
+                          ))}
+                        </div>
+                        <div className="mt-1.5 flex items-center gap-1.5">
+                          <input
+                            type="number"
+                            min={0.1}
+                            max={10}
+                            step={0.1}
+                            disabled={busy}
+                            value={risk}
+                            onChange={(e) => {
+                              const v = Number(e.target.value);
+                              if (!Number.isFinite(v)) return;
+                              setRiskById((prev) => ({
+                                ...prev,
+                                [sub.id]: v,
+                              }));
+                            }}
+                            className="w-16 rounded-md border border-white/[.1] bg-black/40 px-1.5 py-0.5 text-xs tabular-nums text-zinc-100 outline-none focus:border-amber-500/50"
+                          />
+                          <span className="text-[10px] text-zinc-500">%</span>
+                        </div>
+                        <div className="mt-1 text-[10px] text-zinc-600">
+                          live {Number(sub.riskPercent ?? 0)}% · next ≈{" "}
+                          {fmtUsd(
+                            Number(sub.accountBalance ?? 0) * (risk / 100),
+                            2,
+                          )}
+                        </div>
+                      </td>
+                      <td className="px-3 py-3">
+                        <span
+                          className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-bold ring-1 ${prepareTone(prep)}`}
+                        >
+                          {charged ? "CHARGED" : prep.toUpperCase()}
+                        </span>
+                        {prep === "failed" && sub.prepareError && (
+                          <div
+                            className="mt-1 max-w-[160px] truncate text-[10px] text-rose-300/80"
+                            title={sub.prepareError}
+                          >
+                            {sub.prepareError}
+                          </div>
+                        )}
+                        {charged && sub.preparedAt && (
+                          <div className="mt-1 text-[10px] text-zinc-600">
+                            {timeAgo(sub.preparedAt)}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-3 py-3 text-xs tabular-nums">
+                        <div className="text-zinc-400">
+                          alloc {fmtUsd(sub.allocateUsd, 2)}
+                        </div>
+                        <div className="font-medium text-sky-200">
+                          credited {fmtUsd(sub.creditedUsd, 4)}
+                        </div>
+                        <div className="text-zinc-600">
+                          fee {fmtUsd(sub.feeUsd, 4)}
+                        </div>
+                      </td>
+                      <td className="px-3 py-3 text-xs tabular-nums text-zinc-300">
+                        {fmtUsd(sub.accountBalance, 2)}
+                        {Number(sub.accountFrozen ?? 0) > 0 && (
+                          <div className="text-zinc-600">
+                            frozen {fmtUsd(sub.accountFrozen, 2)}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-3 py-3">
+                        {isOn ? (
+                          <span className="inline-flex items-center gap-1.5 rounded-md bg-emerald-500/15 px-2 py-0.5 text-xs font-semibold text-emerald-300">
+                            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
+                            ON
+                          </span>
+                        ) : Number(sub.openBets ?? 0) > 0 ? (
+                          <span className="inline-flex flex-col gap-0.5">
+                            <span className="inline-flex items-center gap-1.5 rounded-md bg-amber-500/15 px-2 py-0.5 text-xs font-semibold text-amber-300">
+                              IN TRADE
+                            </span>
+                            <span className="text-[10px] text-zinc-500">
+                              next signal OFF
+                            </span>
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center rounded-md bg-zinc-500/10 px-2 py-0.5 text-xs font-medium text-zinc-400">
+                            OFF
+                          </span>
+                        )}
+                        {Number(sub.openBets ?? 0) > 0 && (
+                          <div className="mt-1 text-[10px] text-sky-300/80">
+                            {sub.openBets} open
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-3 py-3">
+                        <div className="flex flex-col gap-1.5">
+                          <button
+                            type="button"
+                            disabled={busy || preparing}
+                            onClick={() => handleStart(sub)}
+                            className="rounded-md bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 ring-1 ring-emerald-500/30 hover:bg-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-40"
+                          >
+                            {busy && !isOn
+                              ? "…"
+                              : isOn
+                                ? `Apply ${risk}%`
+                                : `Start ${risk}%`}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy || !isOn}
+                            onClick={() => handleStop(sub)}
+                            className="rounded-md bg-rose-500/15 px-2.5 py-1 text-[11px] font-semibold text-rose-300 ring-1 ring-rose-500/30 hover:bg-rose-500/25 disabled:cursor-not-allowed disabled:opacity-40"
+                          >
+                            {busy && isOn ? "…" : "Stop"}
+                          </button>
+                        </div>
+                      </td>
+                      <td className="px-3 py-3 text-xs text-zinc-500">
+                        {timeAgo(sub.updatedAt)}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
     </main>
   );
 }
 
-function StatCard({ label, value, color }: { label: string; value: string | number; color: string }) {
+function StatCard({
+  label,
+  value,
+  hint,
+  color,
+  active,
+  onClick,
+}: {
+  label: string;
+  value: string | number;
+  hint?: string;
+  color: string;
+  active?: boolean;
+  onClick?: () => void;
+}) {
+  const Comp = onClick ? "button" : "div";
   return (
-    <div className="rounded-xl border border-white/[.08] bg-white/[.03] p-5">
-      <p className="text-xs font-medium text-zinc-500">{label}</p>
-      <span className={`mt-2 block text-2xl font-bold ${color}`}>{value}</span>
-    </div>
+    <Comp
+      type={onClick ? "button" : undefined}
+      onClick={onClick}
+      className={`rounded-xl border px-4 py-3 text-left transition ${
+        active
+          ? "border-emerald-500/40 bg-emerald-500/10"
+          : "border-white/[.08] bg-white/[.03]"
+      } ${onClick ? "cursor-pointer hover:bg-white/[.05]" : ""}`}
+    >
+      <p className="text-[11px] font-medium uppercase tracking-wide text-zinc-500">
+        {label}
+      </p>
+      <span className={`mt-1 block text-xl font-bold tabular-nums ${color}`}>
+        {value}
+      </span>
+      {hint && <p className="mt-0.5 text-[11px] text-zinc-600">{hint}</p>}
+    </Comp>
   );
 }

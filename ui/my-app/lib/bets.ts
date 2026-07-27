@@ -1,7 +1,7 @@
 "use client";
 
 import { api } from "./api-client";
-import type { Bet, AutoSubscription } from "./types";
+import type { Bet, AutoSubscription, PrepareRealStatus } from "./types";
 
 /**
  * Anonymous visitor id used for community betting (no login required).
@@ -118,5 +118,28 @@ export async function stopAutoSubscription(resolution: string): Promise<void> {
 
 export async function fetchMyAutoSubscriptions(): Promise<AutoSubscription[]> {
   const res = await api.get<AutoSubscription[]>("/auto-subscriptions/mine");
+  return res.data;
+}
+
+export async function prepareRealAuto(payload: {
+  accountId: number;
+  resolution: string;
+  riskPercent: number;
+}): Promise<PrepareRealStatus> {
+  const res = await api.post<PrepareRealStatus>(
+    "/auto-subscriptions/prepare-real",
+    payload,
+  );
+  return res.data;
+}
+
+export async function fetchPrepareRealStatus(params: {
+  accountId: number;
+  resolution: string;
+}): Promise<PrepareRealStatus> {
+  const res = await api.get<PrepareRealStatus>(
+    "/auto-subscriptions/prepare-status",
+    { params },
+  );
   return res.data;
 }

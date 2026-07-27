@@ -1,8 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useCallback } from "react";
-import { createLBankDatafeed } from "@/lib/lbank-datafeed";
-import { resolveMarketSymbol } from "@/lib/market-symbols";
+import { createToobitDatafeed } from "@/lib/toobit-datafeed";
 import type { AutotradeSignal } from "@/lib/signals";
 
 declare global {
@@ -194,10 +193,11 @@ function applyZoomOut(chartApi: ChartApi, resolutionMin: number) {
 export default function BtcChart({
   signal,
   timeframe = "5",
-  symbolId = "btc_usdt",
+  symbolId: _symbolId = "btc_usdt",
 }: {
   signal?: AutotradeSignal | null;
   timeframe?: "5" | "30";
+  /** @deprecated Desk chart is Toobit BTC-SWAP; kept for call-site compat. */
   symbolId?: string;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -206,7 +206,10 @@ export default function BtcChart({
   const chartApiRef = useRef<ChartApi | null>(null);
   const chartReadyRef = useRef(false);
   const shapesRef = useRef<unknown[]>([]);
-  const market = resolveMarketSymbol(symbolId);
+  const zoomAppliedRef = useRef(false);
+  const lastSignalIdRef = useRef<number | null>(null);
+  void _symbolId;
+  // Always 5m candlesticks for the desk (user request); 30 kept for API compat.
   const interval = timeframe === "30" ? "30" : "5";
   const resMinutes = timeframe === "30" ? 30 : 5;
 
@@ -236,28 +239,37 @@ export default function BtcChart({
     [clearDrawings],
   );
 
+  // Redraw overlays only when signal id changes — never reset zoom.
   useEffect(() => {
     if (!chartReadyRef.current || !signal) return;
+    if (lastSignalIdRef.current === signal.id) return;
+    lastSignalIdRef.current = signal.id;
     drawSignal(signal);
   }, [signal, drawSignal]);
 
+  // Resolution change only — signal polls must NOT call setResolution/zoom.
   useEffect(() => {
     const chartApi = chartApiRef.current;
     if (!chartApi || !chartReadyRef.current) return;
+    zoomAppliedRef.current = false;
     try {
       chartApi.setResolution(interval, () => {
-        applyZoomOut(chartApi, resMinutes);
-        if (signal) drawSignal(signal);
+        if (!zoomAppliedRef.current) {
+          applyZoomOut(chartApi, resMinutes);
+          zoomAppliedRef.current = true;
+        }
       });
     } catch (e) {
       console.warn("Failed to switch resolution:", e);
     }
-  }, [interval, resMinutes, signal, drawSignal]);
+  }, [interval, resMinutes]);
 
   useEffect(() => {
     if (!containerRef.current) return;
 
     const SCRIPT_URL = "/charting_library/charting_library.standalone.js";
+    zoomAppliedRef.current = false;
+    lastSignalIdRef.current = null;
 
     function loadScript(src: string) {
       return new Promise<void>((resolve, reject) => {
@@ -289,9 +301,9 @@ export default function BtcChart({
           container: containerRef.current,
           locale: "en",
           debug: false,
-          symbol: market.ticker,
+          symbol: "BTCUSDT",
           interval,
-          datafeed: createLBankDatafeed(market.id),
+          datafeed: createToobitDatafeed("BTC-SWAP-USDT"),
           theme: "dark",
           timezone: "Etc/UTC",
           autosize: true,
@@ -328,18 +340,21 @@ export default function BtcChart({
           try {
             widget?.applyOverrides?.(CANDLE_OVERRIDES);
             api.applyOverrides?.(CANDLE_OVERRIDES);
-            api.getSeries?.()?.setChartStyleType?.(1);
+            api.getSeries?.()?.setChartStyleType?.(1); // candlestick
           } catch {
             /* style best-effort */
           }
 
-          // Zoom out after first paint so history is loaded
-          const zoom = () => applyZoomOut(api, resMinutes);
-          setTimeout(zoom, 400);
-          setTimeout(zoom, 1600);
+          // Single initial zoom — live ticks must not re-apply.
+          setTimeout(() => {
+            if (zoomAppliedRef.current) return;
+            applyZoomOut(api, resMinutes);
+            zoomAppliedRef.current = true;
+          }, 500);
 
           if (signal) {
-            setTimeout(() => drawSignal(signal), 1800);
+            lastSignalIdRef.current = signal.id;
+            setTimeout(() => drawSignal(signal), 700);
           }
         });
       })
@@ -360,7 +375,7 @@ export default function BtcChart({
         /* noop */
       }
     };
-  }, [market.id, market.ticker, interval]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [interval]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return <div ref={containerRef} className="h-full min-h-0 w-full" />;
 }

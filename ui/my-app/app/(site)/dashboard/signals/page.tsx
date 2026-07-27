@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { History } from "lucide-react";
 import AutotradePanel from "@/components/AutotradePanel";
+import MobileAppScaffold from "@/components/dashboard/MobileAppScaffold";
 import { useLanguage } from "@/lib/i18n/context";
 import { langMeta, t } from "@/lib/i18n/register";
 
@@ -11,10 +12,7 @@ export default function DashboardSignalsPage() {
   const dir = langMeta[lang].dir;
 
   return (
-    <main className="flex h-full min-h-0 flex-col overflow-y-auto scroll-thin bg-background px-3 py-3">
-      <h1 className="mb-2 text-lg font-semibold lg:hidden">
-        {t(lang, "dashNav.signals")}
-      </h1>
+    <MobileAppScaffold titleKey="dashNav.signals">
       <section className="rounded-2xl border border-border-subtle bg-surface p-2">
         <AutotradePanel />
         <Link
@@ -28,6 +26,6 @@ export default function DashboardSignalsPage() {
           <span>{dir === "rtl" ? "←" : "→"}</span>
         </Link>
       </section>
-    </main>
+    </MobileAppScaffold>
   );
 }

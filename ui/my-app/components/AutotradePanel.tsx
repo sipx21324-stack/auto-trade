@@ -112,9 +112,6 @@ export default function AutotradePanel({
           <span className="text-xs font-semibold tracking-wide text-foreground">
             BTCUSDT
           </span>
-          <span className="rounded-md bg-brand-500/15 px-1.5 py-0.5 text-[10px] font-bold text-brand-400 ring-1 ring-brand-500/25">
-            30m
-          </span>
         </div>
         {signal && (
           <span
@@ -238,7 +235,7 @@ function ActiveSignalHero({
             {signal.signalType}
           </p>
           <p className="mt-0.5 text-[10px] text-muted">
-            #{signal.id} · {signal.resolution}m
+            #{signal.id}
           </p>
         </div>
         <div className="text-end">

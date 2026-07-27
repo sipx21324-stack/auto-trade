@@ -6,9 +6,12 @@ import Image from "next/image";
 export default function Logo({
   size = 40,
   showWordmark = false,
+  wordmarkClassName,
 }: {
   size?: number;
   showWordmark?: boolean;
+  /** Extra classes on the wordmark column (e.g. hide on mobile). */
+  wordmarkClassName?: string;
 }) {
   const mark = (
     <span
@@ -29,9 +32,11 @@ export default function Logo({
   if (!showWordmark) return mark;
 
   return (
-    <span className="flex items-center gap-2.5">
+    <span className="flex min-w-0 items-center gap-2.5">
       {mark}
-      <span className="flex flex-col leading-none">
+      <span
+        className={`flex flex-col leading-none ${wordmarkClassName ?? ""}`}
+      >
         <span className="font-[family-name:var(--font-display)] text-[15px] font-semibold tracking-[0.18em] text-foreground">
           CELORAX
         </span>

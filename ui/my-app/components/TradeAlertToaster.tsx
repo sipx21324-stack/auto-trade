@@ -54,7 +54,7 @@ export default function TradeAlertToaster() {
       seenOpen.current.add(b.betId);
       playTradeSound("open");
       toast(
-        `${b.signalType} opened · ${b.resolution}m @ $${Number(b.entryPrice).toLocaleString()}`,
+        `${b.signalType} opened @ $${Number(b.entryPrice).toLocaleString()}`,
         "success",
       );
       clearBetOpened(b.betId);

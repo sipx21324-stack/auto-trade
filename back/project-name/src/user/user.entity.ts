@@ -87,6 +87,11 @@ export class User {
   @Column({ type: 'boolean', default: true })
   isActive: boolean;
 
+  /** Last successful authentication (password / OAuth / TOTP). */
+  @ApiProperty({ nullable: true })
+  @Column({ type: 'timestamptz', nullable: true })
+  lastLoginAt: Date | null;
+
   @ApiProperty()
   @CreateDateColumn()
   createdAt: Date;

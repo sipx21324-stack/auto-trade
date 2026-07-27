@@ -8,6 +8,7 @@ import {
   ParseIntPipe,
   Patch,
   Post,
+  Query,
   Request,
   UseGuards,
   UseInterceptors,
@@ -22,6 +23,7 @@ import {
 import { UserService } from './user.service';
 import { CreateUserDto } from './dto/create-user.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
+import { ListUsersQueryDto } from './dto/list-users.query.dto';
 import { User } from './user.entity';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
@@ -51,10 +53,10 @@ export class UserController {
 
   @Get()
   @Roles('super_admin', 'admin')
-  @ApiOperation({ summary: 'List all users' })
-  @ApiResponse({ status: 200, type: [User] })
-  findAll() {
-    return this.service.findAll();
+  @ApiOperation({ summary: 'List users (paginated + filters)' })
+  @ApiResponse({ status: 200 })
+  findAll(@Query() query: ListUsersQueryDto) {
+    return this.service.list(query);
   }
 
   @Get(':id')
@@ -74,6 +76,9 @@ export class UserController {
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: UpdateUserDto,
   ) {
+    if (dto.password != null && !isSuperAdminSlug(req.user?.role?.slug)) {
+      throw new ForbiddenException('Only Super Admin can reset passwords');
+    }
     if (dto.roleId != null) {
       await this.assertAssignableRole(req.user, dto.roleId);
     }

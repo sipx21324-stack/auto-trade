@@ -1,16 +1,23 @@
 import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
+import { randomUUID } from 'crypto';
 import { LBankService } from '../lbank/lbank.service';
 import { MarketGateway } from '../lbank/market.gateway';
 import { RedisService } from '../redis/redis.service';
 import { AccountService } from '../account/account.service';
 import { AutoSubscriptionService } from './auto-subscription.service';
 import { NotificationService } from '../notification/notification.service';
+import { ToobitService } from '../toobit/toobit.service';
+import { ToobitConfig } from '../toobit/toobit.config';
+import { ExchangeOpsService } from '../wallet/exchange-ops.service';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { AutotradeSignal } from './autotrade-signal.entity';
 import { Bet } from './bet.entity';
 import { ProfitHistory } from './profit-history.entity';
+
+const TOOBIT_TRADE_LOCK = 'autotrade:lock:toobit_trade';
+const TOOBIT_TRADE_LOCK_TTL_SEC = 120;
 
 interface HeikinAshiCandle {
   time: number;
@@ -94,6 +101,8 @@ export class AutotradeService implements OnApplicationBootstrap {
     private readonly accountService: AccountService,
     private readonly autoSubService: AutoSubscriptionService,
     private readonly notifications: NotificationService,
+    private readonly toobit: ToobitService,
+    private readonly exchangeOps: ExchangeOpsService,
     @InjectRepository(AutotradeSignal)
     private readonly autotradeSignalRepository: Repository<AutotradeSignal>,
     @InjectRepository(Bet)
@@ -872,7 +881,7 @@ export class AutotradeService implements OnApplicationBootstrap {
       // Re-open a previously EXITED row for this candle
       signal.status = 'ACTIVE';
       signal.signalType = newDirection;
-      signal.message = `HA color change: ${prevIsGreen ? 'GREEN' : 'RED'} → ${lastIsGreen ? 'GREEN' : 'RED'} (closed candle)`;
+      signal.message = 'Signal confirmed';
       Object.assign(signal, tradeParams);
       signal.exitPrice = null as any;
       signal.exitedAt = null as any;
@@ -889,7 +898,7 @@ export class AutotradeService implements OnApplicationBootstrap {
           timestamp: candleTime,
           candleData: lastClosed,
           status: 'ACTIVE',
-          message: `HA color change: ${prevIsGreen ? 'GREEN' : 'RED'} → ${lastIsGreen ? 'GREEN' : 'RED'} (closed candle)`,
+          message: 'Signal confirmed',
           resolution,
           ...tradeParams,
         }),
@@ -916,6 +925,8 @@ export class AutotradeService implements OnApplicationBootstrap {
       resolution,
       signalType: newDirection,
       entryPrice: tradeParams.entryPrice,
+      symbol: signal.symbol,
+      stopLoss: tradeParams.stopLoss,
     });
 
     await this.redisService.del(`alarm:active:${resolution}`);
@@ -1158,6 +1169,8 @@ export class AutotradeService implements OnApplicationBootstrap {
       exitPrice: exit,
       exitReason: reason,
       pnlPercentage: signal.pnlPercentage,
+      symbol: signal.symbol,
+      pnlR: signal.pnlR,
     });
 
     await this.closeAssociatedBets(signal.id, exit);
@@ -1204,46 +1217,190 @@ export class AutotradeService implements OnApplicationBootstrap {
       where: { signalId, status: 'OPEN' },
     });
 
-    for (const bet of openBets) {
+    const toobitBets = openBets.filter((b) => b.exchangeVenue === 'toobit');
+    const paperBets = openBets.filter((b) => b.exchangeVenue !== 'toobit');
+
+    // Shared Toobit master: flash-close each side once, then settle all bets.
+    if (toobitBets.length > 0) {
+      const sides = new Set<'LONG' | 'SHORT'>(
+        toobitBets.map((b) =>
+          b.betDirection === 'BUY' ? 'LONG' : 'SHORT',
+        ),
+      );
+
+      // Snapshot exchange PnL / mark BEFORE close so settle matches Toobit.
+      const snapBySide = new Map<
+        string,
+        { mark: number; unrealized: number; avg: number }
+      >();
+      try {
+        const positions = await this.toobit.getFuturesPositions();
+        for (const p of positions) {
+          snapBySide.set(p.side.toUpperCase(), {
+            mark: p.markPrice > 0 ? p.markPrice : currentPrice,
+            unrealized: p.unrealizedPnL,
+            avg: p.avgPrice,
+          });
+        }
+      } catch (err) {
+        this.logger.warn(
+          `Toobit position snapshot before close failed: ${(err as Error).message}`,
+        );
+      }
+
+      await this.withToobitTradeLock(async () => {
+        for (const side of sides) {
+          try {
+            const closed = await this.toobit.flashClosePosition({ side });
+            await this.exchangeOps.record({
+              venue: 'toobit',
+              op: 'futures_close',
+              amount: null,
+              status: 'submitted',
+              externalId: closed.orderId || null,
+              meta: {
+                source: 'auto_signal_exit',
+                signalId,
+                side,
+                betIds: toobitBets.map((b) => b.id),
+                snapshot: snapBySide.get(side) ?? null,
+              },
+            });
+            this.logger.log(
+              `Toobit flashClose ${side} for signal #${signalId} → order=${closed.orderId}`,
+            );
+          } catch (err) {
+            this.logger.warn(
+              `Toobit flashClose ${side} signal #${signalId} failed: ${(err as Error).message}`,
+            );
+          }
+        }
+      });
+      for (const bet of toobitBets) {
+        const side = bet.betDirection === 'BUY' ? 'LONG' : 'SHORT';
+        const snap = snapBySide.get(side);
+        await this.closeSingleBet(bet, snap?.mark ?? currentPrice, {
+          exchangeAlreadyClosed: true,
+          exchangeRealizedUsd: snap?.unrealized,
+        });
+      }
+    }
+
+    for (const bet of paperBets) {
       await this.closeSingleBet(bet, currentPrice);
     }
   }
 
-  private async closeSingleBet(bet: Bet, currentPrice: number) {
-    const entryPrice = Number(bet.entryPrice);
-    // PnL% of notional (frozenAmount). Do NOT multiply leverage again —
-    // frozenAmount already is the position notional (amount×lev or risk-sized).
-    const pnlPct =
-      bet.betDirection === 'BUY'
-        ? ((currentPrice - entryPrice) / entryPrice) * 100
-        : ((entryPrice - currentPrice) / entryPrice) * 100;
+  private async closeSingleBet(
+    bet: Bet,
+    currentPrice: number,
+    opts?: {
+      exchangeAlreadyClosed?: boolean;
+      exchangeRealizedUsd?: number;
+    },
+  ) {
+    // Live Toobit position (leftover OPEN when a new signal opens, etc.)
+    let exchangeRealized = opts?.exchangeRealizedUsd;
+    let exitMark = currentPrice;
+    if (bet.exchangeVenue === 'toobit' && !opts?.exchangeAlreadyClosed) {
+      if (!ToobitConfig.liveOrdersEnabled) {
+        this.logger.warn(
+          `Bet #${bet.id}: skip Toobit close — TOOBIT_LIVE_ORDERS=off (leave OPEN until live resumes)`,
+        );
+        return;
+      }
+      const side = bet.betDirection === 'BUY' ? 'LONG' : 'SHORT';
+      try {
+        const positions = await this.toobit.getFuturesPositions();
+        const pos = positions.find((p) => p.side.toUpperCase() === side);
+        if (pos) {
+          exchangeRealized = pos.unrealizedPnL;
+          if (pos.markPrice > 0) exitMark = pos.markPrice;
+        }
+      } catch {
+        /* settle with formula below */
+      }
+      await this.withToobitTradeLock(async () => {
+        try {
+          const closed = await this.toobit.flashClosePosition({ side });
+          await this.exchangeOps.record({
+            venue: 'toobit',
+            op: 'futures_close',
+            accountId: bet.accountId,
+            betId: bet.id,
+            status: 'submitted',
+            externalId: closed.orderId || null,
+            meta: {
+              source: 'auto_bet_close',
+              side,
+              exchangeRealized,
+            },
+          });
+        } catch (err) {
+          this.logger.warn(
+            `Toobit flashClose for bet #${bet.id} failed: ${(err as Error).message}`,
+          );
+        }
+      });
+    }
 
-    bet.status = pnlPct >= 0 ? 'WON' : 'LOST';
-    bet.resultPrice = currentPrice;
-    bet.pnlPercentage = parseFloat(pnlPct.toFixed(2));
+    const entryPrice = Number(bet.entryPrice);
+    const notional = Number(bet.frozenAmount ?? bet.amount) || 0;
+
+    // Toobit USDT-M: PnL ≈ (exit − entry) × contracts × multiplier (matches exchange).
+    let realizedPnlUsd: number | null = null;
+    if (
+      bet.exchangeVenue === 'toobit' &&
+      exchangeRealized != null &&
+      Number.isFinite(exchangeRealized)
+    ) {
+      realizedPnlUsd = Number(exchangeRealized);
+    } else if (bet.exchangeVenue === 'toobit') {
+      realizedPnlUsd = this.computeToobitPnlUsd(bet, exitMark);
+    }
+
+    let pnlPct: number;
+    if (realizedPnlUsd != null && notional > 0) {
+      pnlPct = (realizedPnlUsd / notional) * 100;
+    } else {
+      pnlPct =
+        bet.betDirection === 'BUY'
+          ? ((exitMark - entryPrice) / entryPrice) * 100
+          : ((entryPrice - exitMark) / entryPrice) * 100;
+      realizedPnlUsd = notional * (pnlPct / 100);
+    }
+
+    bet.status = (realizedPnlUsd ?? 0) >= 0 ? 'WON' : 'LOST';
+    bet.resultPrice = exitMark;
+    bet.pnlPercentage = parseFloat(pnlPct.toFixed(4));
     bet.exitReason = 'signal';
     bet.closedAt = new Date();
-    bet.message = `CLOSED by signal exit | Entry: $${entryPrice} → Close: $${currentPrice} (${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(2)}%)`;
+    bet.message = `CLOSED by signal exit | Entry: $${entryPrice} → Close: $${exitMark} | PnL $${(realizedPnlUsd ?? 0).toFixed(4)} (${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(4)}%)`;
 
     if (bet.accountId != null && bet.frozenAmount != null) {
-      const { realizedPnlUsd } = await this.accountService.resolvePayout(
+      const { realizedPnlUsd: paid } = await this.accountService.resolvePayout(
         bet.accountId,
         Number(bet.frozenAmount),
         pnlPct,
         {
           refTable: 'bet',
           refId: bet.id,
-          meta: { exitReason: 'signal' },
+          meta: {
+            exitReason: 'signal',
+            exchangeVenue: bet.exchangeVenue ?? 'paper',
+            exchangeRealizedUsd: realizedPnlUsd,
+          },
         },
       );
-      bet.realizedPnlUsd = Number(realizedPnlUsd.toFixed(6));
+      // Prefer exchange-accurate PnL for display; ledger uses pnlPct on notional.
+      bet.realizedPnlUsd = Number(
+        (realizedPnlUsd ?? paid).toFixed(6),
+      );
       this.logger.log(
-        `Payout resolved for bet #${bet.id}: frozen $${Number(bet.frozenAmount).toLocaleString()}, PnL ${pnlPct.toFixed(2)}% → $${realizedPnlUsd.toFixed(4)}`,
+        `Payout resolved for bet #${bet.id}: frozen $${Number(bet.frozenAmount).toLocaleString()}, PnL ${pnlPct.toFixed(4)}% → $${bet.realizedPnlUsd.toFixed(4)}`,
       );
     } else {
-      bet.realizedPnlUsd = Number(
-        (Number(bet.frozenAmount ?? bet.amount) * (pnlPct / 100)).toFixed(6),
-      );
+      bet.realizedPnlUsd = Number((realizedPnlUsd ?? 0).toFixed(6));
     }
 
     await this.betRepository.save(bet);
@@ -1255,11 +1412,23 @@ export class AutotradeService implements OnApplicationBootstrap {
       resolution: bet.resolution ?? '30',
       signalType: bet.betDirection ?? 'BUY',
       entryPrice: entryPrice,
-      exitPrice: currentPrice,
+      exitPrice: exitMark,
       status: bet.status,
       realizedPnlUsd: bet.realizedPnlUsd,
       pnlPercentage: bet.pnlPercentage,
     });
+  }
+
+  /** Toobit linear USDT-M PnL in USD (matches exchange unrealized formula). */
+  private computeToobitPnlUsd(bet: Bet, exitPrice: number): number | null {
+    const entry = Number(bet.entryPrice);
+    const contracts = Number(bet.exchangeContracts ?? 0);
+    const mult = Number(bet.exchangeContractMult ?? 0.001);
+    if (!(entry > 0) || !(exitPrice > 0) || !(contracts > 0) || !(mult > 0)) {
+      return null;
+    }
+    const dir = bet.betDirection === 'BUY' ? 1 : -1;
+    return (exitPrice - entry) * contracts * mult * dir;
   }
 
   /**
@@ -2598,9 +2767,9 @@ export class AutotradeService implements OnApplicationBootstrap {
    * signal were already closed in closeActiveSignals.
    *
    * Rules:
-   *  - Real accounts: skipped (coming soon — live LBank later)
-   *  - Demo accounts: paper trade only (log + webhook, no live LBank)
-   *  - Minimum balance $100; never open with notional ≤ 0
+   *  - Real accounts: Toobit futures when prepareStatus=ready (waited for THIS next signal)
+   *  - Demo accounts: paper trade only (log + webhook, no live exchange)
+   *  - Demo minimum balance $100; real uses prepare budget / risk sizing
    */
   private async openAutoSubscriptionBets(signal: AutotradeSignal) {
     const MIN_BALANCE = 100;
@@ -2622,18 +2791,36 @@ export class AutotradeService implements OnApplicationBootstrap {
     for (const sub of subs) {
       try {
         const account = await this.accountService.findById(sub.accountId);
+        const isReal = account.type === 'real';
 
-        if (account.type === 'real') {
-          this.logger.warn(
-            `Auto-sub #${sub.id}: skip real account #${account.id} — live LBank coming soon`,
-          );
-          continue;
+        if (isReal) {
+          if (!ToobitConfig.liveOrdersEnabled) {
+            this.logger.warn(
+              `Auto-sub #${sub.id}: skip real — TOOBIT_LIVE_ORDERS=off (rest mode)`,
+            );
+            continue;
+          }
+          if (
+            sub.prepareStatus !== 'ready' ||
+            !(Number(sub.creditedUsd ?? 0) > 0)
+          ) {
+            this.logger.warn(
+              `Auto-sub #${sub.id}: skip real account #${account.id} — prepare not ready (status=${sub.prepareStatus})`,
+            );
+            continue;
+          }
         }
 
         const balance = Number(account.balance ?? 0);
-        if (balance < MIN_BALANCE) {
+        if (!isReal && balance < MIN_BALANCE) {
           this.logger.warn(
             `Auto-sub #${sub.id}: skip — balance $${balance} < $${MIN_BALANCE} (account #${account.id})`,
+          );
+          continue;
+        }
+        if (isReal && !(balance > 0)) {
+          this.logger.warn(
+            `Auto-sub #${sub.id}: skip real — ledger balance is 0`,
           );
           continue;
         }
@@ -2678,6 +2865,7 @@ export class AutotradeService implements OnApplicationBootstrap {
         let riskUsd = 0;
         let frozenAmount = 0;
         let usedLeverage = leverage;
+        let targetNotional = 0;
 
         if (riskPercent > 0 && signal.stopLoss != null) {
           const sized = this.sizePositionFromRisk(
@@ -2693,11 +2881,15 @@ export class AutotradeService implements OnApplicationBootstrap {
             continue;
           }
           riskUsd = sized.riskUsd;
-          frozenAmount = sized.notional;
+          targetNotional = sized.notional;
+          // Demo: freeze full risk-sized notional (paper exposure).
+          // Real: freeze margin only (≈1R) — Toobit holds the notional.
+          frozenAmount = isReal ? sized.riskUsd : sized.notional;
           usedLeverage = sized.effectiveLeverage;
         } else if (amount > 0) {
           riskUsd = amount;
-          frozenAmount = amount * leverage;
+          targetNotional = amount * leverage;
+          frozenAmount = isReal ? amount : amount * leverage;
         } else {
           this.logger.warn(
             `Auto-sub #${sub.id}: skip — no risk% and no amount`,
@@ -2715,6 +2907,12 @@ export class AutotradeService implements OnApplicationBootstrap {
         const frozen = await this.accountService.freezeBalance(
           sub.accountId,
           frozenAmount,
+          isReal
+            ? {
+                skipRealTradingGate: true,
+                meta: { source: 'auto_signal_real', signalId: signal.id },
+              }
+            : undefined,
         );
         if (!frozen) {
           this.logger.warn(
@@ -2723,9 +2921,107 @@ export class AutotradeService implements OnApplicationBootstrap {
           continue;
         }
 
-        // Demo = paper only (log + webhook). Real is already skipped above.
-        // Live LBank orders for real accounts will be wired later.
-        const orderResult = null as { orderId: string } | null;
+        let exchangeVenue: string | null = null;
+        let exchangeOrderId: string | null = null;
+        let exchangeContracts: number | null = null;
+        let exchangeContractMult: number | null = null;
+        let entryPrice = currentPrice;
+
+        if (isReal) {
+          const side = signal.signalType === 'BUY' ? 'long' : 'short';
+          // Margin ≈ 1R; leverage sized so notional ≈ risk-sized position.
+          let marginUsdt = riskUsd;
+          let lev = Math.max(1, Math.min(125, Math.floor(usedLeverage)));
+
+          try {
+            const fut = await this.toobit.getFuturesUsdt();
+            const creditedCap = Number(sub.creditedUsd ?? 0);
+            const maxMargin = Math.min(
+              marginUsdt,
+              fut.available > 0 ? fut.available : marginUsdt,
+              creditedCap > 0 ? creditedCap : marginUsdt,
+            );
+            if (!(maxMargin > 0)) {
+              throw new Error(
+                `Toobit futures available $${fut.available} too low for margin $${marginUsdt}`,
+              );
+            }
+            marginUsdt = maxMargin;
+            // Size leverage so Toobit notional ≈ risk-sized target.
+            lev = Math.max(
+              1,
+              Math.min(
+                125,
+                Math.round(
+                  (targetNotional > 0 ? targetNotional : marginUsdt * lev) /
+                    marginUsdt,
+                ),
+              ),
+            );
+
+            const order = await this.withToobitTradeLock(async () => {
+              return this.toobit.placeFuturesMarketOrder({
+                side,
+                marginUsdt,
+                leverage: lev,
+              });
+            });
+
+            exchangeVenue = 'toobit';
+            exchangeOrderId = order.orderId || null;
+            exchangeContracts = order.quantity;
+            exchangeContractMult = order.contractMultiplier;
+            // Use exchange avg fill — not LBank spot ticker.
+            entryPrice =
+              order.avgPrice > 0
+                ? order.avgPrice
+                : order.markPrice > 0
+                  ? order.markPrice
+                  : currentPrice;
+            usedLeverage = order.leverage;
+            // Ledger freeze = Toobit margin only (not full notional).
+            if (order.marginUsdt > 0) {
+              riskUsd = order.marginUsdt;
+              const diff = order.marginUsdt - frozenAmount;
+              if (diff > 0.01) {
+                const extra = await this.accountService.freezeBalance(
+                  sub.accountId,
+                  diff,
+                  {
+                    skipRealTradingGate: true,
+                    meta: { source: 'auto_signal_real_margin_adjust' },
+                  },
+                );
+                if (extra) frozenAmount = order.marginUsdt;
+              } else if (diff < -0.01) {
+                await this.accountService.unfreezeBalance(
+                  sub.accountId,
+                  Math.abs(diff),
+                );
+                frozenAmount = order.marginUsdt;
+              } else {
+                frozenAmount = order.marginUsdt;
+              }
+            }
+            // Exchange notional for ops message (ledger freeze stays margin).
+            const exchangeNotional =
+              order.notionalUsdt > 0
+                ? order.notionalUsdt
+                : marginUsdt * lev;
+            this.logger.log(
+              `Auto-sub #${sub.id}: Toobit fill margin=$${marginUsdt} notional≈$${exchangeNotional} lev=${lev}x`,
+            );
+          } catch (err) {
+            await this.accountService.unfreezeBalance(
+              sub.accountId,
+              frozenAmount,
+            );
+            this.logger.error(
+              `Auto-sub #${sub.id}: Toobit open failed — ${(err as Error).message}`,
+            );
+            continue;
+          }
+        }
 
         const bet = this.betRepository.create({
           userId: sub.userId,
@@ -2733,17 +3029,52 @@ export class AutotradeService implements OnApplicationBootstrap {
           betDirection: signal.signalType,
           amount: riskUsd,
           frozenAmount,
-          entryPrice: currentPrice,
+          entryPrice,
           status: 'OPEN',
           signalId: signal.id,
           leverage: usedLeverage,
           resolution: signal.resolution,
-          message: `AUTO OPEN (demo paper) | Signal: ${signal.signalType} ${signal.resolution}m | Risk $${riskUsd.toFixed(2)} (${riskPercent || 'fixed'}%) | Notional $${frozenAmount.toFixed(2)} | Entry: $${currentPrice}`,
+          exchangeVenue,
+          exchangeOrderId,
+          exchangeContracts,
+          exchangeContractMult,
+          message: isReal
+            ? `AUTO OPEN | ${signal.signalType} | Margin $${riskUsd.toFixed(4)} | Notional $${frozenAmount.toFixed(2)} | Entry: $${entryPrice}`
+            : `AUTO OPEN | ${signal.signalType} | Risk $${riskUsd.toFixed(2)} | Notional $${frozenAmount.toFixed(2)} | Entry: $${entryPrice}`,
         });
         const saved = await this.betRepository.save(bet);
 
+        if (isReal && exchangeOrderId) {
+          try {
+            await this.exchangeOps.record({
+              venue: 'toobit',
+              op: 'futures_open',
+              accountId: account.id,
+              userId: account.userId,
+              betId: saved.id,
+              amount: riskUsd,
+              leverage: usedLeverage,
+              side: signal.signalType === 'BUY' ? 'long' : 'short',
+              notional: frozenAmount,
+              externalId: exchangeOrderId,
+              status: 'filled',
+              meta: {
+                source: 'user_real_auto_signal',
+                signalId: signal.id,
+                autoSubId: sub.id,
+                riskUsd,
+                riskPercent,
+              },
+            });
+          } catch (err) {
+            this.logger.warn(
+              `exchange_ops futures_open log failed: ${(err as Error).message}`,
+            );
+          }
+        }
+
         this.logger.log(
-          `Auto-sub #${sub.id} → Bet #${saved.id} OPEN (demo paper) | ${sub.userId} | ${signal.signalType} ${signal.resolution}m | risk $${riskUsd.toFixed(2)} notional $${frozenAmount.toFixed(2)} (~${usedLeverage}x) @ $${currentPrice}`,
+          `Auto-sub #${sub.id} → Bet #${saved.id} OPEN (${isReal ? 'Toobit live' : 'demo paper'}) | ${sub.userId} | ${signal.signalType} ${signal.resolution}m | risk $${riskUsd.toFixed(2)} notional $${frozenAmount.toFixed(2)} (~${usedLeverage}x) @ $${entryPrice}`,
         );
 
         this.marketGateway.emitBetOpened({
@@ -2751,7 +3082,7 @@ export class AutotradeService implements OnApplicationBootstrap {
           userId: sub.userId,
           resolution: signal.resolution,
           signalType: signal.signalType,
-          entryPrice: currentPrice,
+          entryPrice,
         });
 
         void this.notifications.onBetOpened({
@@ -2759,7 +3090,7 @@ export class AutotradeService implements OnApplicationBootstrap {
           userId: sub.userId,
           resolution: signal.resolution,
           signalType: signal.signalType,
-          entryPrice: currentPrice,
+          entryPrice,
           amount: riskUsd,
         });
 
@@ -2767,20 +3098,50 @@ export class AutotradeService implements OnApplicationBootstrap {
           betId: saved.id,
           userId: sub.userId,
           accountId: sub.accountId,
-          accountType: 'demo',
+          accountType: isReal ? 'real' : 'demo',
           resolution: signal.resolution,
           signalType: signal.signalType,
-          entryPrice: currentPrice,
+          entryPrice,
           amount: riskUsd,
           leverage: usedLeverage,
           auto: true,
-          simulated: true,
-          paper: true,
+          simulated: !isReal,
+          paper: !isReal,
+          exchangeVenue,
+          exchangeOrderId,
         });
       } catch (err) {
         this.logger.error(
           `Auto-sub #${sub.id} failed for ${sub.userId}: ${(err as Error).message}`,
         );
+      }
+    }
+  }
+
+  /** Serialize live Toobit open/close across users (shared master wallet). */
+  private async withToobitTradeLock<T>(fn: () => Promise<T>): Promise<T> {
+    const token = randomUUID();
+    const deadline = Date.now() + 90_000;
+    let acquired = false;
+    while (Date.now() < deadline) {
+      acquired = await this.redisService.setNx(
+        TOOBIT_TRADE_LOCK,
+        token,
+        TOOBIT_TRADE_LOCK_TTL_SEC,
+      );
+      if (acquired) break;
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    if (!acquired) {
+      throw new Error('Timed out waiting for Toobit trade lock');
+    }
+    try {
+      return await fn();
+    } finally {
+      try {
+        await this.redisService.releaseLock(TOOBIT_TRADE_LOCK, token);
+      } catch {
+        /* ignore */
       }
     }
   }
@@ -2800,30 +3161,42 @@ export class AutotradeService implements OnApplicationBootstrap {
     const currentPrice = parseFloat(ticker.price);
 
     for (const bet of pendingBets) {
+      // Real / live exchange orders are disabled until the algorithm is ready.
+      // Never call placeMarketOrder from this path.
+      if (bet.accountId != null) {
+        try {
+          const account = await this.accountService.findById(bet.accountId);
+          if (account.type === 'real') {
+            this.logger.warn(
+              `blocked live order — real trading disabled (pending bet #${bet.id}, account #${account.id})`,
+            );
+            continue;
+          }
+        } catch (err) {
+          this.logger.warn(
+            `blocked live order — account lookup failed for bet #${bet.id}: ${(err as Error).message}`,
+          );
+          continue;
+        }
+      }
+
       bet.betDirection = signal.signalType;
       bet.signalId = signal.id;
       bet.entryPrice = currentPrice;
 
-      const orderResult = await this.lbankService.placeMarketOrder(
-        'btc_usdt',
-        signal.signalType === 'BUY' ? 'buy' : 'sell',
-        Number(bet.amount) / currentPrice,
+      // Hard kill-switch: no LBank/Toobit orders from auto/pending resolution.
+      this.logger.log(
+        `blocked live order — exchange trading disabled (pending bet #${bet.id} opens as paper)`,
       );
 
       bet.status = 'OPEN';
-      bet.message = orderResult
-        ? `OPEN | Signal: ${signal.signalType} ${signal.resolution}m | LBank orderId: ${orderResult.orderId} | Entry: $${currentPrice}`
-        : `OPEN (simulated) | Signal: ${signal.signalType} ${signal.resolution}m | Entry: $${currentPrice}`;
+      bet.message = `OPEN (simulated) | Signal: ${signal.signalType} ${signal.resolution}m | Entry: $${currentPrice}`;
 
       await this.betRepository.save(bet);
 
-      if (orderResult) {
-        this.logger.log(`Bet #${bet.id} → ${bet.status}: ${bet.message}`);
-      } else {
-        this.logger.log(
-          `[DEMO] Bet #${bet.id} → OPEN (simulated) | User: ${bet.userId} | ${signal.signalType} ${signal.resolution}m | Amount: $${Number(bet.amount)} x${bet.leverage ?? 1} | Entry: $${currentPrice}`,
-        );
-      }
+      this.logger.log(
+        `[DEMO] Bet #${bet.id} → OPEN (simulated) | User: ${bet.userId} | ${signal.signalType} ${signal.resolution}m | Amount: $${Number(bet.amount)} x${bet.leverage ?? 1} | Entry: $${currentPrice}`,
+      );
 
       // Emit bet-opened event
       this.marketGateway.emitBetOpened({
@@ -2847,12 +3220,14 @@ export class AutotradeService implements OnApplicationBootstrap {
       await this.sendWebhook('bet-opened', {
         betId: bet.id,
         userId: bet.userId,
+        accountId: bet.accountId,
         resolution: signal.resolution,
         signalType: signal.signalType,
         entryPrice: currentPrice,
         amount: Number(bet.amount),
         leverage: bet.leverage ?? 1,
-        simulated: !orderResult,
+        simulated: true,
+        paper: true,
       });
     }
 

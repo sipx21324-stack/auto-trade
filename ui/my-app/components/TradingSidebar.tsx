@@ -4,13 +4,16 @@ import { useState, useCallback, useMemo, useEffect } from "react";
 import AccountSelector from "./AccountSelector";
 import BetPanel from "./BetPanel";
 import type { Account } from "@/lib/types";
+import { readStoredTradingAccountId } from "@/lib/trading-account-storage";
 
 export default function TradingSidebar({
   accounts,
   userId,
+  onAccountChange,
 }: {
   accounts: Account[];
   userId?: string | null;
+  onAccountChange?: (account: Account | null) => void;
 }) {
   /** Dashboard is personal: never list other users' accounts (even for staff). */
   const ownAccounts = useMemo(() => {
@@ -29,13 +32,30 @@ export default function TradingSidebar({
       if (prev && ownAccounts.some((a) => a.id === prev.id)) {
         return ownAccounts.find((a) => a.id === prev.id) ?? prev;
       }
+      const ownerKey =
+        typeof userId === "string" && userId.startsWith("u:")
+          ? Number(userId.slice(2))
+          : ownAccounts[0]?.userId;
+      const stored = readStoredTradingAccountId(ownerKey);
+      if (stored != null) {
+        const hit = ownAccounts.find((a) => a.id === stored);
+        if (hit) return hit;
+      }
       return ownAccounts.find((a) => a.isActive) ?? ownAccounts[0] ?? null;
     });
-  }, [ownAccounts]);
+  }, [ownAccounts, userId]);
 
-  const handleAccountChange = useCallback((acc: Account | null) => {
-    setSelectedAccount(acc);
-  }, []);
+  const handleAccountChange = useCallback(
+    (acc: Account | null) => {
+      setSelectedAccount(acc);
+      onAccountChange?.(acc);
+    },
+    [onAccountChange],
+  );
+
+  useEffect(() => {
+    onAccountChange?.(selectedAccount);
+  }, [selectedAccount?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <div className="flex flex-col gap-2.5">
@@ -43,6 +63,7 @@ export default function TradingSidebar({
         accounts={ownAccounts}
         onAccountChange={handleAccountChange}
       />
+
       <BetPanel account={selectedAccount} externalUserId={userId} compact />
     </div>
   );

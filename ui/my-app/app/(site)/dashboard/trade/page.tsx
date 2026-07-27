@@ -1,7 +1,7 @@
 import { getUserToken } from "@/lib/session";
 import { getUserAccounts } from "@/lib/accounts";
 import DashboardSidebar from "@/components/DashboardSidebar";
-import DashboardTradeTitle from "@/components/dashboard/DashboardTradeTitle";
+import MobileAppScaffold from "@/components/dashboard/MobileAppScaffold";
 import { redirect } from "next/navigation";
 import type { ProfileUser } from "@/lib/types";
 
@@ -31,11 +31,10 @@ export default async function DashboardTradePage() {
   const accounts = (await getUserAccounts()).filter((a) => a.userId === user.id);
 
   return (
-    <main className="flex h-full min-h-0 flex-col overflow-y-auto scroll-thin bg-background px-3 py-3">
-      <DashboardTradeTitle />
+    <MobileAppScaffold titleKey="dashNav.tradeFull" loggedIn>
       <div className="rounded-2xl border border-border-subtle bg-surface p-3">
         <DashboardSidebar user={user} accounts={accounts} embedded />
       </div>
-    </main>
+    </MobileAppScaffold>
   );
 }

@@ -15,8 +15,8 @@ interface ForecastItem {
 
 const RESOLUTIONS: { value: Resolution; label: string; minutes: number }[] = [
   { value: "1", label: "1m", minutes: 1 },
-  { value: "5", label: "5m", minutes: 5 },
-  { value: "30", label: "30m", minutes: 30 },
+  { value: "5", label: "A", minutes: 5 },
+  { value: "30", label: "B", minutes: 30 },
 ];
 
 export default function SignalForecast() {

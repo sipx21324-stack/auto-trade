@@ -6,7 +6,7 @@ import {
   OnModuleInit,
   forwardRef,
 } from '@nestjs/common';
-import { Bot, InlineKeyboard } from 'grammy';
+import { Bot, InlineKeyboard, InputFile } from 'grammy';
 import { createHmac, createHash } from 'crypto';
 import { AuthService } from '../auth/auth.service';
 
@@ -113,6 +113,10 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  private get channelChatId(): string {
+    return (process.env.TELEGRAM_CHAT_ID ?? '').trim();
+  }
+
   async sendMessage(telegramId: string, text: string): Promise<boolean> {
     if (!this.bot || !telegramId) return false;
     try {
@@ -127,6 +131,40 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
       );
       return false;
     }
+  }
+
+  async sendPhoto(
+    chatId: string,
+    image: Buffer,
+    caption?: string,
+    filename = 'signal.png',
+  ): Promise<boolean> {
+    if (!this.bot || !chatId || !image?.length) return false;
+    try {
+      await this.bot.api.sendPhoto(chatId, new InputFile(image, filename), {
+        caption: caption || undefined,
+        parse_mode: caption ? 'HTML' : undefined,
+      });
+      return true;
+    } catch (err) {
+      this.logger.warn(
+        `TG photo to ${chatId} failed: ${(err as Error).message}`,
+      );
+      return false;
+    }
+  }
+
+  async sendPhotoToChannel(
+    image: Buffer,
+    caption?: string,
+    filename = 'signal.png',
+  ): Promise<boolean> {
+    const chatId = this.channelChatId;
+    if (!chatId) {
+      this.logger.warn('TELEGRAM_CHAT_ID not set — channel photo skipped');
+      return false;
+    }
+    return this.sendPhoto(chatId, image, caption, filename);
   }
 
   /**

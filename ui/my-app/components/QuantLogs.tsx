@@ -11,8 +11,8 @@ type Resolution = "1" | "5" | "30";
 
 const RESOLUTIONS: { value: Resolution; label: string }[] = [
   { value: "1", label: "1m" },
-  { value: "5", label: "5m" },
-  { value: "30", label: "30m" },
+  { value: "5", label: "A" },
+  { value: "30", label: "B" },
 ];
 
 export default function QuantLogs() {
@@ -175,9 +175,9 @@ function DepartureView({ data }: { data: QuantSnapshot }) {
         </div>
       </div>
 
-      {/* HA */}
+      {/* trend */}
       <div className="rounded-lg bg-surface-sunken p-3">
-        <p className="text-[10px] text-muted uppercase tracking-wider mb-2">Heikin-Ashi</p>
+        <p className="text-[10px] text-muted uppercase tracking-wider mb-2">Trend filter</p>
         <div className="flex items-center gap-2">
           <span className={`h-3 w-3 rounded-full ${data.heikinAshi.currentColor === "green" ? "bg-green-500" : "bg-red-500"}`} />
           <span className="text-xs text-foreground">

@@ -518,6 +518,8 @@ export class WalletService {
     accountId: number;
     network?: EvmNetwork;
     amount: number;
+    /** Merged into exchange_ops / ledger meta (e.g. source: user_prepare_real_auto). */
+    meta?: Record<string, unknown>;
   }) {
     const network: EvmNetwork =
       params.network === 'erc20' ? 'erc20' : 'bep20';
@@ -596,6 +598,7 @@ export class WalletService {
           chainType: deposit.chainType,
           explorerTx: EXPLORER_TX_URL[network](sent.txId),
           gasTopup: gasTopup ?? null,
+          ...(params.meta ?? {}),
         },
       });
       await this.ledger.post({
@@ -613,6 +616,7 @@ export class WalletService {
           network,
           custody: 'hd_to_exchange',
           note: 'On-chain HD → Toobit; platform ledger balance unchanged',
+          ...(params.meta ?? {}),
         },
       });
     } catch (err) {

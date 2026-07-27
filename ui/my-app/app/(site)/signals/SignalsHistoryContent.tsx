@@ -282,7 +282,15 @@ function exitLabel(s: AutotradeSignal): {
   const reason = s.exitReason ?? inferReason(s.message);
   if (reason === "SL")
     return { text: "via SL (−1R)", className: "text-loss-500" };
-  return { text: "via HA flip", className: "text-muted" };
+  return { text: "via signal exit", className: "text-muted" };
+}
+
+/** Hide strategy / venue details from stored signal notes. */
+function sanitizeSignalMessage(message?: string | null): string {
+  if (!message) return "—";
+  const m = message;
+  if (/HA|Heikin|Toobit|color change/i.test(m)) return "Signal confirmed";
+  return m;
 }
 
 function inferReason(message?: string | null): string {
@@ -503,7 +511,7 @@ export default function SignalsHistoryContent({
               Signal history
             </h1>
             <p className="text-sm text-muted">
-              {rangeTitle(range)} · BTC · 30m · exits SL / HA flip · max R =
+              {rangeTitle(range)} · BTC · exits SL / signal · max R =
               peak profit · Sat/Sun closed
             </p>
           </div>
@@ -532,7 +540,7 @@ export default function SignalsHistoryContent({
               ))}
             </div>
             <span className="rounded-lg bg-brand-500/15 px-3 py-1.5 text-xs font-semibold text-brand-400 ring-1 ring-brand-500/25">
-              BTC · 30m
+              BTCUSDT
             </span>
           </div>
         </header>
@@ -565,7 +573,7 @@ export default function SignalsHistoryContent({
           <StatChip
             label="Exits"
             value={`${br?.SL ?? 0} / ${br?.FLIP ?? 0}`}
-            hint="SL · HA flip"
+            hint="SL · signal exit"
           />
         </div>
 
@@ -905,7 +913,7 @@ export default function SignalsHistoryContent({
                                     : ""}
                                 </p>
                                 <p className="leading-relaxed">
-                                  {s.message || "—"}
+                                  {sanitizeSignalMessage(s.message)}
                                 </p>
                               </div>
                               {seq.length >= 2 ? (

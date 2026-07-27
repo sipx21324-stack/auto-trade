@@ -21,9 +21,11 @@
     "reseed:autotrade": "TS_NODE_COMPILER_OPTIONS='{\"module\":\"commonjs\",\"moduleResolution\":\"node\"}' ts-node -r tsconfig-paths/register scripts/reseed-autotrade-history.ts",
     "seed:autotrade:year": "TS_NODE_COMPILER_OPTIONS='{\"module\":\"commonjs\",\"moduleResolution\":\"node\"}' ts-node -r tsconfig-paths/register scripts/seed-autotrade-year.ts",
     "audit:autotrade": "TS_NODE_COMPILER_OPTIONS='{\"module\":\"commonjs\",\"moduleResolution\":\"node\"}' ts-node -r tsconfig-paths/register scripts/audit-autotrade-history.ts",
-    "test:lbank:live": "TS_NODE_COMPILER_OPTIONS='{\"module\":\"commonjs\",\"moduleResolution\":\"node\"}' ts-node -r tsconfig-paths/register scripts/lbank-live-smoke.ts"
+    "test:lbank:live": "TS_NODE_COMPILER_OPTIONS='{\"module\":\"commonjs\",\"moduleResolution\":\"node\"}' ts-node -r tsconfig-paths/register scripts/lbank-live-smoke.ts",
+    "banner:signal": "TS_NODE_COMPILER_OPTIONS='{\"module\":\"commonjs\",\"moduleResolution\":\"node\"}' ts-node -r tsconfig-paths/register scripts/send-signal-banner.ts"
   },
   "dependencies": {
+    "@napi-rs/canvas": "^1.0.2",
     "@nestjs/common": "^11.0.1",
     "@nestjs/config": "^4.0.4",
     "@nestjs/core": "^11.0.1",

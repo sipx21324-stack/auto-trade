@@ -54,6 +54,7 @@ export class AuthService {
   ) {}
 
   private async tokenFor(user: { id: number; email: string }) {
+    await this.users.touchLastLogin(user.id).catch(() => undefined);
     const payload = { sub: user.id, email: user.email };
     return this.jwt.signAsync(payload);
   }

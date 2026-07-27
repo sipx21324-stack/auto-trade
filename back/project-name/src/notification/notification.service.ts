@@ -10,6 +10,7 @@ import {
   betOpenedEmail,
   signalConfirmedEmail,
 } from './trade-email.templates';
+import { renderSignalBanner } from './signal-banner';
 
 @Injectable()
 export class NotificationService {
@@ -39,19 +40,39 @@ export class NotificationService {
     return this.users.findOne({ where: { id } });
   }
 
-  private async broadcastTelegram(text: string): Promise<void> {
-    const list = await this.users.find({
+  private async listTelegramRecipients(): Promise<User[]> {
+    return this.users.find({
       where: {
         telegramId: Not(IsNull()),
         notifyTelegram: true,
         isActive: true,
       },
     });
+  }
+
+  private async broadcastTelegram(text: string): Promise<void> {
+    const list = await this.listTelegramRecipients();
     await Promise.all(
       list
         .filter((u) => u.telegramId)
         .map((u) => this.telegram.sendMessage(u.telegramId!, text)),
     );
+  }
+
+  private async broadcastTelegramPhoto(
+    image: Buffer,
+    caption: string,
+    filename: string,
+  ): Promise<void> {
+    const list = await this.listTelegramRecipients();
+    await Promise.all([
+      this.telegram.sendPhotoToChannel(image, caption, filename),
+      ...list
+        .filter((u) => u.telegramId)
+        .map((u) =>
+          this.telegram.sendPhoto(u.telegramId!, image, caption, filename),
+        ),
+    ]);
   }
 
   private async broadcastEmail(
@@ -87,6 +108,8 @@ export class NotificationService {
     resolution: string;
     signalType: string;
     entryPrice: number;
+    symbol?: string;
+    stopLoss?: number | null;
   }): Promise<void> {
     const text =
       `✅ <b>Signal confirmed</b>\n` +
@@ -95,12 +118,30 @@ export class NotificationService {
       `#${data.signalId}`;
     const mail = signalConfirmedEmail(data);
     try {
+      const banner = await renderSignalBanner({
+        kind: 'entry',
+        symbol: data.symbol ?? 'btc_usdt',
+        signalType: data.signalType,
+        resolution: data.resolution,
+        signalId: data.signalId,
+        entryPrice: data.entryPrice,
+        stopLoss: data.stopLoss ?? null,
+      });
       await Promise.all([
-        this.broadcastTelegram(text),
+        this.broadcastTelegramPhoto(
+          banner,
+          text,
+          `signal-entry-${data.signalId}.png`,
+        ),
         this.broadcastEmail(mail.subject, mail.html),
       ]);
     } catch (err) {
       this.logger.warn(`confirmed notify: ${(err as Error).message}`);
+      try {
+        await this.broadcastTelegram(text);
+      } catch {
+        /* ignore fallback failure */
+      }
     }
   }
 
@@ -112,6 +153,8 @@ export class NotificationService {
     exitPrice: number;
     exitReason: string;
     pnlPercentage?: number | null;
+    symbol?: string;
+    pnlR?: number | null;
   }): Promise<void> {
     this.marketGateway.emitSignalExited(data);
     const pct =
@@ -123,9 +166,30 @@ export class NotificationService {
       `${data.signalType} · ${data.resolution}m\n` +
       `$${Number(data.entryPrice).toLocaleString()} → $${Number(data.exitPrice).toLocaleString()}${pct}`;
     try {
-      await this.broadcastTelegram(text);
+      const banner = await renderSignalBanner({
+        kind: 'exit',
+        symbol: data.symbol ?? 'btc_usdt',
+        signalType: data.signalType,
+        resolution: data.resolution,
+        signalId: data.signalId,
+        entryPrice: data.entryPrice,
+        exitPrice: data.exitPrice,
+        exitReason: data.exitReason,
+        pnlPercentage: data.pnlPercentage ?? null,
+        pnlR: data.pnlR ?? null,
+      });
+      await this.broadcastTelegramPhoto(
+        banner,
+        text,
+        `signal-exit-${data.signalId}.png`,
+      );
     } catch (err) {
       this.logger.warn(`signal-exit notify: ${(err as Error).message}`);
+      try {
+        await this.broadcastTelegram(text);
+      } catch {
+        /* ignore fallback failure */
+      }
     }
   }
 

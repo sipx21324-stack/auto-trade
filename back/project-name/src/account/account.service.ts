@@ -19,6 +19,11 @@ export type BalanceLedgerOpts = {
   refId?: number | null;
   externalTxId?: string | null;
   meta?: Record<string, unknown> | null;
+  /**
+   * System/auto path after real prepare is ready — ledger freeze must not
+   * re-block on KYC (prepare already moved funds to Toobit).
+   */
+  skipRealTradingGate?: boolean;
 };
 
 @Injectable()
@@ -210,7 +215,7 @@ export class AccountService {
   ): Promise<boolean> {
     if (!(amount > 0)) return false;
     const account = await this.findById(id);
-    if (account.type === 'real') {
+    if (account.type === 'real' && !opts?.skipRealTradingGate) {
       await this.assertRealTradingAllowed(account.userId);
     }
     const available = Number(account.balance);
@@ -330,20 +335,23 @@ export class AccountService {
   ): Promise<Account> {
     const account = await this.findOwned(id, requester);
 
-    if (dto.isActive) {
+    if (dto.isActive === true) {
       await this.repo.update(
         { userId: account.userId },
         { isActive: false },
       );
+      account.isActive = true;
+    } else if (dto.isActive === false) {
+      account.isActive = false;
     }
 
-    Object.assign(account, {
-      label: dto.label ?? account.label,
-      type: dto.type ?? account.type,
-      balance: dto.balance ?? account.balance,
-      currency: dto.currency ?? account.currency,
-      isActive: dto.isActive ?? account.isActive,
-    });
+    // Only apply fields explicitly sent — never clobber balance on isActive switch.
+    if (dto.label !== undefined) account.label = dto.label;
+    if (dto.type !== undefined) account.type = dto.type;
+    if (dto.currency !== undefined) account.currency = dto.currency;
+    if (dto.balance !== undefined && dto.balance !== null) {
+      account.balance = dto.balance;
+    }
 
     return this.repo.save(account);
   }

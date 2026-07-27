@@ -12,22 +12,22 @@
   "dir": "rtl",
   "icons": [
     {
-      "src": "/icon.jpg",
+      "src": "/icon.jpg?v=3",
       "sizes": "192x192",
       "type": "image/jpeg",
       "purpose": "any"
     },
     {
-      "src": "/apple-icon.jpg",
+      "src": "/apple-icon.jpg?v=3",
       "sizes": "512x512",
       "type": "image/jpeg",
-      "purpose": "any maskable"
+      "purpose": "any"
     },
     {
-      "src": "/brand/celorax-mascot.jpg",
-      "sizes": "231x237",
+      "src": "/apple-icon.jpg?v=3",
+      "sizes": "512x512",
       "type": "image/jpeg",
-      "purpose": "any"
+      "purpose": "maskable"
     }
   ]
 }

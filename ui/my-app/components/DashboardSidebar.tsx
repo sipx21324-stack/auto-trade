@@ -19,6 +19,7 @@ interface DashboardSidebarProps {
   accounts: Account[];
   /** Inside dashboard rail / mobile — compact chrome */
   embedded?: boolean;
+  onAccountChange?: (account: Account | null) => void;
 }
 
 /**
@@ -28,6 +29,7 @@ export default function DashboardSidebar({
   user,
   accounts,
   embedded = false,
+  onAccountChange,
 }: DashboardSidebarProps) {
   const { lang } = useLanguage();
   const dir = langMeta[lang].dir;
@@ -81,6 +83,7 @@ export default function DashboardSidebar({
             <TradingSidebar
               accounts={accounts.filter((a) => a.userId === user.id)}
               userId={userId}
+              onAccountChange={onAccountChange}
             />
           </>
         )}
