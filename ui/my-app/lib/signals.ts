@@ -3,7 +3,7 @@
 import { api } from "./api-client";
 
 export type SignalType = "BUY" | "SELL";
-export type SignalResolution = "1" | "5" | "30";
+export type SignalResolution = "30";
 
 export type AutotradeSignal = {
   id: number;

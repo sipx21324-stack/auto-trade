@@ -91,6 +91,8 @@ export default function TradingSidebar({
 
   const handleAccountChange = useCallback(
     (acc: Account | null) => {
+      // Ignore null from selector during transient empty lists.
+      if (acc == null) return;
       setSelectedAccount(acc);
       onAccountChange?.(acc);
     },

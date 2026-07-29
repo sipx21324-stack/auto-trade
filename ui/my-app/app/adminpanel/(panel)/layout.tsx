@@ -43,7 +43,7 @@ const nav: NavItem[] = [
   },
   {
     href: "/adminpanel/trades",
-    label: "Open Trades",
+    label: "Trades",
     roles: ["super_admin", "admin"],
   },
   {

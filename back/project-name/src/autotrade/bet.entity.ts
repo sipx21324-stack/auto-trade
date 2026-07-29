@@ -29,7 +29,7 @@ export class Bet {
   @Column({ default: 'PENDING' })
   status: string;
 
-  /** Which resolution (candle timeframe) this bet is waiting for: '5' or '30'. */
+  /** Which resolution (candle timeframe) this bet is waiting for: '30'. */
   @Column({ type: 'varchar', length: 5, default: '30' })
   resolution: string;
 

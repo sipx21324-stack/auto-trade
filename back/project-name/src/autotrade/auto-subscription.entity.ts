@@ -34,7 +34,7 @@ export class AutoSubscription {
   accountId: number;
 
   @Column({ type: 'varchar', length: 5, default: '30' })
-  resolution: string; // '5' | '30'
+  resolution: string; // '30'
 
   @Column({ type: 'decimal', precision: 18, scale: 2 })
   amount: number;

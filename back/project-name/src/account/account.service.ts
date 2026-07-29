@@ -21,7 +21,7 @@ export type BalanceLedgerOpts = {
   meta?: Record<string, unknown> | null;
   /**
    * System/auto path after real prepare is ready — ledger freeze must not
-   * re-block on KYC (prepare already moved funds to Toobit).
+   * re-block on 2FA gate (prepare already moved funds to Toobit).
    */
   skipRealTradingGate?: boolean;
 };
@@ -163,8 +163,9 @@ export class AccountService {
   }
 
   /**
-   * Real accounts require KYC approved + Google Authenticator enabled.
+   * Real accounts require Google Authenticator enabled.
    * Admins bypass when managing other users.
+   * KYC is not required to create or trade on real accounts.
    */
   async assertRealTradingAllowed(
     ownerId: number,
@@ -177,11 +178,6 @@ export class AccountService {
 
     const owner = await this.users.findOne(ownerId);
     if (!owner) throw new NotFoundException(`User #${ownerId} not found`);
-    if (owner.kycStatus !== 'approved') {
-      throw new ForbiddenException(
-        'Real accounts require KYC approval. Complete KYC in your profile.',
-      );
-    }
     if (!owner.totpEnabled) {
       throw new ForbiddenException(
         'Real accounts require Google Authenticator. Enable 2FA in your profile.',

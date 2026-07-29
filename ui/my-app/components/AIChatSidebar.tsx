@@ -55,8 +55,8 @@ export default function AIChatSidebar({
 
 function pickAlarm(alarms: SignalAlarm[]): SignalAlarm | null {
   if (alarms.length === 0) return null;
-  // Product TF first (30m), then legacy TFs if present
-  const order = ["30", "5", "1"];
+  // Product TF only
+  const order = ["30"];
   const sorted = [...alarms].sort(
     (a, b) => order.indexOf(a.resolution) - order.indexOf(b.resolution),
   );
@@ -96,7 +96,7 @@ function AiSignalAnalysisPanel({
         return;
       }
 
-      const order: SignalResolution[] = ["30", "5", "1"];
+      const order: SignalResolution[] = ["30"];
       for (const res of order) {
         const sig = await fetchActiveSignalByResolution(res);
         if (cancelled) return;

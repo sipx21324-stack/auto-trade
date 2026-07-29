@@ -190,16 +190,26 @@ export default function AccountSelector({
   const [, startTransition] = useTransition();
   const expectNewId = useRef(false);
 
-  const active = useMemo(
-    () => accounts.find((a) => a.id === selectedId) ?? accounts[0],
-    [accounts, selectedId],
-  );
+  // Keep last known account across transient empty polls so BetPanel does not
+  // reset (green ready flicker / stuck "Start Auto").
+  const lastActiveRef = useRef<Account | null>(null);
+
+  const active = useMemo(() => {
+    if (!accounts.length) return lastActiveRef.current;
+    const hit =
+      (selectedId != null
+        ? accounts.find((a) => a.id === selectedId)
+        : undefined) ??
+      accounts.find((a) => a.isActive) ??
+      accounts[0] ??
+      null;
+    if (hit) lastActiveRef.current = hit;
+    return hit;
+  }, [accounts, selectedId]);
 
   useEffect(() => {
-    if (!accounts.length) {
-      setSelectedId(null);
-      return;
-    }
+    // Transient empty list (filter miss / poll) — keep prior selectedId.
+    if (!accounts.length) return;
     if (expectNewId.current) {
       const newest = accounts.reduce((a, b) => (a.id > b.id ? a : b));
       setSelectedId(newest.id);
@@ -224,7 +234,9 @@ export default function AccountSelector({
   }, [accounts, selectedId]);
 
   useEffect(() => {
-    onAccountChange?.(active ?? null);
+    // Never push null up just because the list briefly emptied.
+    if (!active) return;
+    onAccountChange?.(active);
   }, [
     active?.id,
     active?.balance,

@@ -52,7 +52,7 @@ export default function TodayPnlCard({
   title?: string;
   source?: "bets" | "signals";
   /** When set, locks signal P&L to this TF. Otherwise follows shared timeframe store. */
-  resolution?: "5" | "30";
+  resolution?: "30";
   /** Single-row strip for trade rails */
   compact?: boolean;
 }) {
@@ -74,11 +74,11 @@ function AutotradeSignalsPnl({
   resolution: resolutionProp,
 }: {
   title: string;
-  resolution?: "5" | "30";
+  resolution?: "30";
 }) {
   const { lang } = useLanguage();
   const dir = langMeta[lang].dir;
-  const tf: "5" | "30" = resolutionProp ?? "30";
+  const tf: "30" = resolutionProp ?? "30";
 
   const [signals, setSignals] = useState<AutotradeSignal[]>([]);
   const mark = useLivePrice();

@@ -562,10 +562,17 @@ export class ToobitService {
     const markPrice = await this.getMarkPrice(symbol);
     const notionalUsdt = marginUsdt * leverage;
     const btcQty = notionalUsdt / markPrice;
-    const contracts = Math.max(
-      1,
-      Math.round(btcQty / this.defaultContractMultiplier),
-    );
+    // Prefer not undersizing: if round() would cut >10% of target notional, ceil.
+    let contracts = Math.round(btcQty / this.defaultContractMultiplier);
+    if (contracts < 1) contracts = 1;
+    const roundNotional =
+      contracts * this.defaultContractMultiplier * markPrice;
+    if (roundNotional < notionalUsdt * 0.9) {
+      contracts = Math.max(
+        1,
+        Math.ceil(btcQty / this.defaultContractMultiplier),
+      );
+    }
     const orderSide = params.side === 'short' ? 'SELL_OPEN' : 'BUY_OPEN';
     const wantSide = params.side === 'short' ? 'SHORT' : 'LONG';
     const clientOrderId = `at_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;

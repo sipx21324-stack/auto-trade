@@ -143,3 +143,49 @@ export async function fetchPrepareRealStatus(params: {
   );
   return res.data;
 }
+
+/** On-chain HD deposit wallet balances (user hot wallet before Toobit transfer). */
+export type DepositWalletStatus = {
+  accountBalance: number;
+  onChainUsdt: number;
+  onChainTrx: number;
+  address: string | null;
+  networks?: Array<{
+    network: string;
+    address: string | null;
+    onChainUsdt: number;
+  }>;
+};
+
+export async function fetchAccountDepositStatus(
+  accountId: number,
+): Promise<DepositWalletStatus | null> {
+  try {
+    const res = await api.get<DepositWalletStatus>(
+      `/wallet/accounts/${accountId}/deposit-status`,
+    );
+    return res.data;
+  } catch {
+    return null;
+  }
+}
+
+/** Shared platform Toobit futures USDT (admin-only; null for normal users). */
+export async function fetchToobitFuturesUsdt(): Promise<{
+  available: number;
+  balance: number;
+  positionMargin: number;
+  unrealizedPnl: number;
+} | null> {
+  try {
+    const res = await api.get<{
+      available: number;
+      balance: number;
+      positionMargin: number;
+      unrealizedPnl: number;
+    }>("/toobit/admin/futures");
+    return res.data;
+  } catch {
+    return null;
+  }
+}

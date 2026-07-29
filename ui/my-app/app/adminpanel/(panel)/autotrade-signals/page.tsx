@@ -36,8 +36,8 @@ interface ProfitSequenceItem {
   sequencePnlValues: number[];
 }
 
-const RESOLUTIONS = ['1', '5', '30'] as const;
-const RESOLUTION_LABELS: Record<string, string> = { '1': '1m', '5': '5m', '30': '30m' };
+const RESOLUTIONS = ['30'] as const;
+const RESOLUTION_LABELS: Record<string, string> = { '30': '30m' };
 const STATUS_FILTERS = ['ALL', 'ACTIVE', 'EXITED'] as const;
 const SIGNAL_TYPES = ['ALL', 'BUY', 'SELL'] as const;
 
@@ -46,7 +46,7 @@ export default function AutotradeSignalsPage() {
   const [profitData, setProfitData] = useState<ProfitSequenceItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [activeResolution, setActiveResolution] = useState<string>('5');
+  const activeResolution = '30';
   const [activeSignalType, setActiveSignalType] = useState<string>('ALL');
   const [activeStatus, setActiveStatus] = useState<string>('ALL');
   const [expandedSignal, setExpandedSignal] = useState<number | null>(null);
@@ -189,20 +189,8 @@ export default function AutotradeSignalsPage() {
 
       {/* Filters */}
       <section className="flex flex-wrap items-center gap-3">
-        <div className="flex items-center rounded-xl border border-white/[.08] bg-white/[.03] p-1">
-          {RESOLUTIONS.map((res) => (
-            <button
-              key={res}
-              onClick={() => setActiveResolution(res)}
-              className={`rounded-lg px-4 py-1.5 text-sm font-medium transition-all ${
-                activeResolution === res
-                  ? 'bg-gradient-to-r from-amber-400 to-orange-600 text-white shadow-sm'
-                  : 'text-zinc-400 hover:bg-white/[.06] hover:text-zinc-200'
-              }`}
-            >
-              {RESOLUTION_LABELS[res]}
-            </button>
-          ))}
+        <div className="rounded-xl border border-white/[.08] bg-white/[.03] px-4 py-1.5 text-sm font-medium text-amber-300">
+          30m
         </div>
 
         <div className="h-6 w-px bg-white/[.08]" />

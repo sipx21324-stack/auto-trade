@@ -8,7 +8,6 @@ import {
   Headphones,
   Home,
   Radio,
-  Settings2,
 } from "lucide-react";
 import { useLanguage } from "@/lib/i18n/context";
 import { t } from "@/lib/i18n/register";
@@ -27,11 +26,6 @@ const tabs = [
     labelKey: "dashNav.positions" as const,
     icon: ChartCandlestick,
     badge: "positions" as const,
-  },
-  {
-    href: "/dashboard/trade",
-    labelKey: "dashNav.trade" as const,
-    icon: Settings2,
   },
   { href: "/dashboard/ai", labelKey: "dashNav.ai" as const, icon: Bot },
   {

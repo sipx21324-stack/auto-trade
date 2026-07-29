@@ -10,10 +10,18 @@ import {
   fetchMyAutoSubscriptions,
   prepareRealAuto,
   fetchPrepareRealStatus,
+  fetchAccountDepositStatus,
+  fetchToobitFuturesUsdt,
+  type DepositWalletStatus,
 } from "@/lib/bets";
 import { fetchActiveSignals, type AutotradeSignal } from "@/lib/signals";
 import { Button } from "@/components/ui";
-import type { Account, Bet, PrepareRealStatus } from "@/lib/types";
+import type {
+  Account,
+  AutoSubscription,
+  Bet,
+  PrepareRealStatus,
+} from "@/lib/types";
 import { useLanguage } from "@/lib/i18n/context";
 import { langMeta, t } from "@/lib/i18n/register";
 import { useLivePrice } from "@/lib/useLivePrice";
@@ -21,6 +29,39 @@ import { computePositionPnl } from "@/components/TradingTerminal";
 
 const RISK_PRESETS = [0.5, 1, 1.5, 2, 3];
 const TF = "30" as const;
+
+/** Debug snapshot: ledger + DB auto-sub + hot wallet / Toobit allocate. */
+type BetPanelStatusLog = {
+  at: string;
+  accountId: number | null;
+  accountType: string | null;
+  ledger: { balance: number | null; frozen: number };
+  auto: {
+    started: boolean;
+    riskPercent: number | null;
+    resolution: string;
+    status: string | null;
+    prepareStatus: string | null;
+  };
+  /** User funds credited onto Toobit futures (from auto_subscriptions DB). */
+  toobitUser: {
+    allocateUsd: number | null;
+    creditedUsd: number | null;
+    feeUsd: number | null;
+    preparedAt: string | null;
+  };
+  /** On-chain HD deposit wallet (before sweep to Toobit). */
+  hotWalletOnChain: DepositWalletStatus | null;
+  /** Shared Toobit futures wallet — only if caller is admin. */
+  toobitPlatformFutures: {
+    available: number;
+    balance: number;
+    positionMargin: number;
+    unrealizedPnl: number;
+  } | null;
+  /** Raw DB row(s) for this account from /auto-subscriptions/mine. */
+  dbRows: AutoSubscription[];
+};
 
 /**
  * Compact auto-trade ticket: timeframe + risk% (crypto lot sizing).
@@ -47,16 +88,32 @@ export default function BetPanel({
   const [autoOn, setAutoOn] = useState<Record<string, boolean>>({});
   const [autoLoading, setAutoLoading] = useState(false);
   const [prepare, setPrepare] = useState<PrepareRealStatus | null>(null);
+  /** Frozen snapshot for the debug panel — only updates on first load / manual refresh. */
+  const [statusLog, setStatusLog] = useState<BetPanelStatusLog | null>(null);
+  const [statusLogOpen, setStatusLogOpen] = useState(false);
+  const [statusLogJson, setStatusLogJson] = useState("");
   const preparePollRef = useRef(0);
   const autoLoadingRef = useRef(false);
   const syncGenRef = useRef(0);
   const accountKeyRef = useRef<string | null>(null);
+  const walletFetchAtRef = useRef(0);
+  const hotWalletRef = useRef<DepositWalletStatus | null>(null);
+  const toobitPlatformRef = useRef<BetPanelStatusLog["toobitPlatformFutures"]>(
+    null,
+  );
+  const latestStatusRef = useRef<BetPanelStatusLog | null>(null);
+  const statusLogOpenRef = useRef(false);
+  const statusPinnedRef = useRef(false);
 
   const tf = TF;
   const accountId = account?.id ?? null;
   const accountType = account?.type ?? null;
   const balance = account ? Number(account.balance) : null;
   const frozen = account ? Number(account.frozenBalance ?? 0) : 0;
+  const balanceRef = useRef(balance);
+  const frozenRef = useRef(frozen);
+  balanceRef.current = balance;
+  frozenRef.current = frozen;
 
   const userId = useMemo(
     () => externalUserId ?? getAnonymousUserId(),
@@ -133,14 +190,18 @@ export default function BetPanel({
       let riskForTf: number | null = null;
       let preparingThisTf = false;
       let matchedTf = false;
+      const accountSubs: AutoSubscription[] = [];
+      let matchedRow: AutoSubscription | null = null;
 
       for (const s of subs) {
         if (Number(s.accountId) !== Number(accountId)) continue;
+        accountSubs.push(s);
         const active = String(s.status).toUpperCase() === "ACTIVE";
 
         if (accountType === "real") {
           if (String(s.resolution) === tf) {
             matchedTf = true;
+            matchedRow = s;
             setPrepare({
               status: s.prepareStatus ?? "idle",
               allocateUsd:
@@ -159,6 +220,7 @@ export default function BetPanel({
           if (active) map[String(s.resolution)] = true;
         } else if (active) {
           map[String(s.resolution)] = true;
+          if (String(s.resolution) === tf) matchedRow = s;
         }
 
         if (String(s.resolution) === tf && s.riskPercent != null) {
@@ -168,12 +230,21 @@ export default function BetPanel({
 
       if (gen !== syncGenRef.current) return;
 
-      // Real TF row missing → idle prepare (do not leave stale green box from another account).
+      // Only clear prepare when we got a definitive response for this account
+      // that has no TF row — never on empty list flakes (that caused green flicker).
       if (accountType === "real" && !matchedTf) {
-        setPrepare(null);
+        const sawThisAccount = subs.some(
+          (s) => Number(s.accountId) === Number(accountId),
+        );
+        if (sawThisAccount || subs.length > 0) {
+          setPrepare(null);
+        }
       }
 
-      setAutoOn(map);
+      // Empty map + empty payload is ambiguous (network/auth blip) — keep UI.
+      if (Object.keys(map).length > 0 || subs.length > 0 || matchedTf) {
+        setAutoOn(map);
+      }
 
       if (!autoLoadingRef.current && riskForTf != null && riskForTf > 0) {
         setRiskPercent(riskForTf);
@@ -186,6 +257,98 @@ export default function BetPanel({
       ) {
         void pollPrepareUntilDone(accountId, tf);
       }
+
+      // Hot wallet / Toobit platform — throttle on-chain + admin calls (~20s).
+      const now = Date.now();
+      if (now - walletFetchAtRef.current > 20_000) {
+        walletFetchAtRef.current = now;
+        if (accountType === "real") {
+          const [dep, fut] = await Promise.all([
+            fetchAccountDepositStatus(accountId),
+            fetchToobitFuturesUsdt(),
+          ]);
+          if (gen !== syncGenRef.current) return;
+          hotWalletRef.current = dep;
+          toobitPlatformRef.current = fut;
+        } else {
+          hotWalletRef.current = null;
+          toobitPlatformRef.current = null;
+        }
+      }
+
+      const rowRisk =
+        matchedRow?.riskPercent != null
+          ? Number(matchedRow.riskPercent)
+          : riskForTf;
+      const started =
+        !!map[tf] ||
+        String(matchedRow?.status ?? "").toUpperCase() === "ACTIVE";
+
+      const snap: BetPanelStatusLog = {
+        at: new Date().toISOString(),
+        accountId,
+        accountType,
+        ledger: {
+          balance: balanceRef.current,
+          frozen: frozenRef.current ?? 0,
+        },
+        auto: {
+          started,
+          riskPercent: rowRisk,
+          resolution: tf,
+          status: matchedRow?.status ?? null,
+          prepareStatus: matchedRow?.prepareStatus ?? null,
+        },
+        toobitUser: {
+          allocateUsd:
+            matchedRow?.allocateUsd != null
+              ? Number(matchedRow.allocateUsd)
+              : null,
+          creditedUsd:
+            matchedRow?.creditedUsd != null
+              ? Number(matchedRow.creditedUsd)
+              : null,
+          feeUsd:
+            matchedRow?.feeUsd != null ? Number(matchedRow.feeUsd) : null,
+          preparedAt: matchedRow?.preparedAt ?? null,
+        },
+        hotWalletOnChain: hotWalletRef.current,
+        toobitPlatformFutures: toobitPlatformRef.current,
+        dbRows: accountSubs,
+      };
+      latestStatusRef.current = snap;
+      // Don't thrash the readable panel — only seed once until user hits Refresh.
+      if (!statusPinnedRef.current && !statusLogOpenRef.current) {
+        statusPinnedRef.current = true;
+        setStatusLog(snap);
+        setStatusLogJson(
+          JSON.stringify(
+            {
+              auto: snap.auto,
+              ledger: snap.ledger,
+              toobitUser: snap.toobitUser,
+              hotWalletOnChain: snap.hotWalletOnChain
+                ? {
+                    onChainUsdt: snap.hotWalletOnChain.onChainUsdt,
+                    onChainTrx: snap.hotWalletOnChain.onChainTrx,
+                    address: snap.hotWalletOnChain.address,
+                    networks: snap.hotWalletOnChain.networks?.map((n) => ({
+                      network: n.network,
+                      onChainUsdt: n.onChainUsdt,
+                      address: n.address,
+                    })),
+                  }
+                : null,
+              toobitPlatformFutures: snap.toobitPlatformFutures,
+              dbRows: snap.dbRows,
+              at: snap.at,
+            },
+            null,
+            2,
+          ),
+        );
+        console.log("[BetPanel/status]", snap);
+      }
     } catch {
       /* silent — keep last known UI */
     }
@@ -193,6 +356,53 @@ export default function BetPanel({
 
   const syncAutoStateRef = useRef(syncAutoState);
   syncAutoStateRef.current = syncAutoState;
+
+  const publishStatusLog = useCallback((snap: BetPanelStatusLog) => {
+    statusPinnedRef.current = true;
+    setStatusLog(snap);
+    const json = JSON.stringify(
+      {
+        auto: snap.auto,
+        ledger: snap.ledger,
+        toobitUser: snap.toobitUser,
+        hotWalletOnChain: snap.hotWalletOnChain
+          ? {
+              onChainUsdt: snap.hotWalletOnChain.onChainUsdt,
+              onChainTrx: snap.hotWalletOnChain.onChainTrx,
+              address: snap.hotWalletOnChain.address,
+              networks: snap.hotWalletOnChain.networks?.map((n) => ({
+                network: n.network,
+                onChainUsdt: n.onChainUsdt,
+                address: n.address,
+              })),
+            }
+          : null,
+        toobitPlatformFutures: snap.toobitPlatformFutures,
+        dbRows: snap.dbRows,
+        at: snap.at,
+      },
+      null,
+      2,
+    );
+    setStatusLogJson(json);
+    console.log("[BetPanel/status]", snap);
+  }, []);
+
+  const refreshStatusLog = useCallback(async () => {
+    walletFetchAtRef.current = 0;
+    await syncAutoStateRef.current();
+    const snap = latestStatusRef.current;
+    if (snap) publishStatusLog({ ...snap, at: new Date().toISOString() });
+  }, [publishStatusLog]);
+
+  const copyStatusLog = useCallback(async () => {
+    if (!statusLogJson) return;
+    try {
+      await navigator.clipboard.writeText(statusLogJson);
+    } catch {
+      /* ignore */
+    }
+  }, [statusLogJson]);
 
   useEffect(() => {
     autoLoadingRef.current = autoLoading;
@@ -217,25 +427,39 @@ export default function BetPanel({
     return () => clearInterval(id);
   }, []);
 
-  // Reset ticket UI only when the account identity changes — never on sync
-  // callback identity churn (that caused the green "ready" box to flicker).
+  // Reset ticket UI only when switching to a *different* account — not when
+  // account briefly becomes null (AccountSelector empty-list flicker).
   useEffect(() => {
     const key =
       accountId == null || accountType == null
         ? null
         : `${accountId}:${accountType}`;
 
-    if (key !== accountKeyRef.current) {
+    const prev = accountKeyRef.current;
+    if (key != null && key !== prev) {
       accountKeyRef.current = key;
-      syncGenRef.current += 1;
-      preparePollRef.current += 1;
-      setAutoOn({});
-      setRiskPercent(1);
-      setError(null);
-      setSuccess(null);
-      setPrepare(null);
-      setAutoLoading(false);
+      // Only wipe when leaving a real previous account (A→B), not null→A mount.
+      if (prev != null) {
+        syncGenRef.current += 1;
+        preparePollRef.current += 1;
+        walletFetchAtRef.current = 0;
+        hotWalletRef.current = null;
+        toobitPlatformRef.current = null;
+        latestStatusRef.current = null;
+        statusPinnedRef.current = false;
+        setAutoOn({});
+        setRiskPercent(1);
+        setError(null);
+        setSuccess(null);
+        setPrepare(null);
+        setStatusLog(null);
+        setStatusLogJson("");
+        setAutoLoading(false);
+      }
+    } else if (key != null) {
+      accountKeyRef.current = key;
     }
+    // key == null: keep prev key + UI; parent may re-supply the same account.
 
     if (accountId == null || accountType == null) return;
 
@@ -666,6 +890,55 @@ export default function BetPanel({
         <p className="text-[11px] text-profit-500" dir={dir}>
           {success}
         </p>
+      )}
+
+      {statusLog && (
+        <details
+          className="rounded-lg border border-border/50 bg-surface-sunken/40 px-2 py-1.5 text-[9px] text-muted"
+          dir="ltr"
+          open={statusLogOpen}
+          onToggle={(e) => {
+            const open = (e.currentTarget as HTMLDetailsElement).open;
+            statusLogOpenRef.current = open;
+            setStatusLogOpen(open);
+          }}
+        >
+          <summary className="cursor-pointer font-semibold text-foreground/80">
+            status log (frozen) · auto{" "}
+            {statusLog.auto.started ? "ON" : "OFF"}
+            {statusLog.auto.riskPercent != null
+              ? ` · ${statusLog.auto.riskPercent}%`
+              : ""}
+            {statusLog.toobitUser.creditedUsd != null
+              ? ` · toobit $${Number(statusLog.toobitUser.creditedUsd).toFixed(2)}`
+              : ""}
+            {statusLog.hotWalletOnChain
+              ? ` · hot $${Number(statusLog.hotWalletOnChain.onChainUsdt).toFixed(2)}`
+              : ""}
+          </summary>
+          <div className="mt-1 flex gap-1">
+            <button
+              type="button"
+              onClick={() => void refreshStatusLog()}
+              className="rounded bg-surface px-1.5 py-0.5 text-[9px] font-semibold text-foreground hover:bg-brand-500/20"
+            >
+              Refresh
+            </button>
+            <button
+              type="button"
+              onClick={() => void copyStatusLog()}
+              className="rounded bg-surface px-1.5 py-0.5 text-[9px] font-semibold text-foreground hover:bg-brand-500/20"
+            >
+              Copy
+            </button>
+            <span className="ms-auto tabular-nums text-muted/70">
+              {statusLog.at}
+            </span>
+          </div>
+          <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap break-all scroll-thin">
+            {statusLogJson}
+          </pre>
+        </details>
       )}
 
       {pendingBets.length > 0 && (

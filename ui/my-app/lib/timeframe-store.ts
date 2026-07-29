@@ -2,8 +2,8 @@
 
 import { useSyncExternalStore } from "react";
 
-/** Product is locked to 30m autotrade; "1"/"5" kept for type compat only. */
-export type Timeframe = "1" | "5" | "30";
+/** Product is locked to 30m autotrade. */
+export type Timeframe = "30";
 
 /** Site product TF — Bitcoin autotrade runs on 30m only. */
 export const PRODUCT_TIMEFRAME: Timeframe = "30";
@@ -19,12 +19,10 @@ export function getTimeframe(): Timeframe {
   return activeTimeframe;
 }
 
-export function setTimeframe(tf: Timeframe) {
-  // Product lock: always 30m on the public site
-  const next: Timeframe = PRODUCT_TIMEFRAME;
-  void tf;
-  if (activeTimeframe === next) return;
-  activeTimeframe = next;
+export function setTimeframe(_tf: Timeframe) {
+  // Product lock: always 30m
+  if (activeTimeframe === PRODUCT_TIMEFRAME) return;
+  activeTimeframe = PRODUCT_TIMEFRAME;
   emit();
 }
 

@@ -113,7 +113,7 @@ export default function ChartWithSignals({
   }, []);
 
   const activeSignal = signals[0] ?? null;
-  const chartTf = "5" as const;
+  const chartTf = "30" as const;
   const signalDirection = activeSignal?.signalType;
 
   const renderSignalColumn = () => (

@@ -3,7 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, Repository } from 'typeorm';
 import { AutoSubscription, PrepareStatus } from './auto-subscription.entity';
 
-const VALID_RESOLUTIONS = ['5', '30'];
+const VALID_RESOLUTIONS = ['30'];
 
 const PREPARE_RANK: Record<string, number> = {
   ready: 4,

@@ -38,7 +38,7 @@ function userIdFor(user: { id: number } | undefined, anonymousId?: string): stri
   throw new UnauthorizedException('No identity available');
 }
 
-const VALID_RESOLUTIONS = ['5', '30'];
+const VALID_RESOLUTIONS = ['30'];
 
 @Controller('bets')
 export class BetController {
@@ -198,11 +198,12 @@ export class BetController {
 
     const where: Record<string, string> = {};
     if (userId) where.userId = userId;
-    return this.betRepository.find({
+    const bets = await this.betRepository.find({
       where,
       order: { createdAt: 'DESC' },
       take: 500,
     });
+    return this.withUserEmails(bets);
   }
 
   @Get('admin/pnl-summary')
