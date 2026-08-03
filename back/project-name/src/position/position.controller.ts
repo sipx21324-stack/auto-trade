@@ -1,12 +1,11 @@
 import {
   Body,
   Controller,
-  Delete,
   Get,
   Param,
   ParseIntPipe,
+  Patch,
   Post,
-  Query,
   Request,
   UseGuards,
 } from '@nestjs/common';
@@ -15,6 +14,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { Position } from './position.entity';
 import { PositionService } from './position.service';
 import { OpenPositionDto, ClosePositionDto } from './dto/open-position.dto';
+import { UpdatePositionDto } from './dto/update-position.dto';
 
 @ApiTags('positions')
 @ApiBearerAuth()
@@ -54,6 +54,17 @@ export class PositionController {
   findOne(@Request() req: any, @Param('id', ParseIntPipe) id: number) {
     const all = this.service.findAll(req.user);
     return all.then((list) => list.find((p) => p.id === id));
+  }
+
+  @Patch(':id')
+  @ApiOperation({ summary: 'Update stop-loss / take-profit on an open position' })
+  @ApiResponse({ status: 200, type: Position })
+  updateLevels(
+    @Request() req: any,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: UpdatePositionDto,
+  ) {
+    return this.service.updateLevels(id, dto, req.user);
   }
 
   @Post(':id/close')

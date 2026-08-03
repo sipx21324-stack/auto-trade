@@ -1,13 +1,12 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { verifyAdminSession } from "@/lib/dal";
-import { LogoutButton } from "../logout-button";
+import AdminSidebar, { type AdminNavItem } from "./AdminSidebar";
 
-type NavItem = {
-  href: string;
-  label: string;
-  /** Roles that can see this nav item */
-  roles: Array<"super_admin" | "admin" | "support">;
+type RoleSlug = "super_admin" | "admin" | "support";
+
+type NavItem = AdminNavItem & {
+  roles: RoleSlug[];
 };
 
 const nav: NavItem[] = [
@@ -20,6 +19,7 @@ const nav: NavItem[] = [
     href: "/adminpanel/support",
     label: "Support",
     roles: ["super_admin", "admin", "support"],
+    badgeKey: "support",
   },
   {
     href: "/adminpanel/users",
@@ -42,8 +42,39 @@ const nav: NavItem[] = [
     roles: ["super_admin", "admin"],
   },
   {
+    href: "/adminpanel/wallet-charges",
+    label: "شارژ تومانی",
+    roles: ["super_admin", "admin"],
+  },
+  {
+    href: "/adminpanel/withdrawals",
+    label: "Withdrawals",
+    roles: ["super_admin", "admin"],
+  },
+  {
+    href: "/adminpanel/funding",
+    label: "Funding",
+    roles: ["super_admin", "admin"],
+    badgeKey: "funding",
+  },
+  {
+    href: "/adminpanel/staking",
+    label: "Staking",
+    roles: ["super_admin", "admin"],
+  },
+  {
+    href: "/adminpanel/copy-trade",
+    label: "Copy trade",
+    roles: ["super_admin", "admin"],
+  },
+  {
     href: "/adminpanel/trades",
     label: "Trades",
+    roles: ["super_admin", "admin"],
+  },
+  {
+    href: "/adminpanel/user-trades",
+    label: "User trades",
     roles: ["super_admin", "admin"],
   },
   {
@@ -61,6 +92,16 @@ const nav: NavItem[] = [
     label: "Auto Subscriptions",
     roles: ["super_admin", "admin"],
   },
+  {
+    href: "/adminpanel/toobit-spot",
+    label: "Toobit Spot",
+    roles: ["super_admin", "admin"],
+  },
+  {
+    href: "/adminpanel/toobit-futures",
+    label: "Toobit Futures",
+    roles: ["super_admin", "admin"],
+  },
 ];
 
 export default async function PanelLayout({
@@ -73,47 +114,22 @@ export default async function PanelLayout({
     redirect("/adminpanel/login");
   }
 
-  const slug = (admin.role?.slug ?? "") as NavItem["roles"][number];
-  const visibleNav = nav.filter((item) =>
-    item.roles.includes(slug as NavItem["roles"][number]),
-  );
+  const slug = (admin.role?.slug ?? "") as RoleSlug;
+  const visibleNav = nav
+    .filter((item) => item.roles.includes(slug))
+    .map(({ href, label, badgeKey }) => ({ href, label, badgeKey }));
 
   return (
     <div className="flex min-h-screen bg-[#0a0a0a]">
-      <aside className="flex w-60 flex-col border-r border-white/[.08] bg-white/[.02] p-4">
-        <Link
-          href="/adminpanel"
-          className="mb-8 flex items-center gap-2 px-2 text-lg font-bold text-zinc-50"
-        >
-          <span className="grid h-8 w-8 place-items-center rounded-lg bg-gradient-to-br from-amber-400 to-orange-600 text-sm font-black text-white">
-            A
-          </span>
-          Admin
-        </Link>
-
-        <nav className="flex flex-col gap-1">
-          {visibleNav.map((item) => (
-            <Link
-              key={item.href}
-              href={item.href}
-              className="rounded-lg px-3 py-2 text-sm font-medium text-zinc-400 transition-colors hover:bg-white/[.06] hover:text-zinc-50"
-            >
-              {item.label}
-            </Link>
-          ))}
-        </nav>
-
-        <div className="mt-auto pt-4">
-          <p className="px-3 text-xs text-zinc-500">{admin.email}</p>
-          <p className="mt-0.5 px-3 text-[11px] text-zinc-600">
-            {admin.role?.name ?? slug}
-          </p>
-          <div className="mt-3 px-1">
-            <LogoutButton />
-          </div>
-        </div>
-      </aside>
-
+      <AdminSidebar
+        items={visibleNav}
+        email={admin.email}
+        roleLabel={admin.role?.name ?? slug}
+        canSeeFunding={slug === "super_admin" || slug === "admin"}
+        canSeeSupport={
+          slug === "super_admin" || slug === "admin" || slug === "support"
+        }
+      />
       <div className="flex flex-1 flex-col overflow-y-auto">{children}</div>
     </div>
   );

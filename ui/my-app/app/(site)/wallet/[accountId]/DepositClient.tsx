@@ -3,8 +3,17 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { QRCodeSVG } from "qrcode.react";
-import { ArrowLeft, Check, Copy, ExternalLink, RefreshCw, Wallet } from "lucide-react";
-import { Button } from "@/components/ui";
+import {
+  ArrowDownLeft,
+  ArrowLeftRight,
+  ArrowUpRight,
+  Check,
+  ChevronDown,
+  Copy,
+  ExternalLink,
+  RefreshCw,
+  X,
+} from "lucide-react";
 import {
   fetchDepositStatus,
   type DepositNetwork,
@@ -21,40 +30,44 @@ const NETWORK_ORDER: DepositNetwork[] = ["trc20", "bep20", "erc20"];
 
 const NETWORK_META: Record<
   DepositNetwork,
-  {
-    code: string;
-    chain: string;
-    hint: string;
-    /** Approximate sender network fee (not a platform fee). */
-    fee: string;
-    feeNote: string;
-  }
+  { code: string; chain: string; hint: string; fee: string; feeNote: string; tone: string }
 > = {
   trc20: {
     code: "TRC20",
     chain: "TRON",
-    fee: "~۱–۲ USDT",
-    feeNote: "کارمزد شبکه TRON (تقریبی؛ وابسته به انرژی/پهنای‌باند کیف‌پول)",
+    fee: "~1–2 USDT",
+    feeNote: "TRON network fee (approx.)",
     hint: "فقط USDT روی شبکه TRON بفرستید. شبکه اشتباه قابل برگشت نیست.",
+    tone: "#ef4444",
   },
   bep20: {
     code: "BEP20",
     chain: "BNB Smart Chain",
-    fee: "~۰٫۰۵–۰٫۳۰ USD",
-    feeNote: "کارمزد گاز BSC با BNB پرداخت می‌شود (تقریبی)",
+    fee: "~0.05–0.30 USD",
+    feeNote: "BSC gas paid in BNB",
     hint: "فقط USDT روی شبکه BSC (BEP20) بفرستید. شبکه اشتباه قابل برگشت نیست.",
+    tone: "#f59e0b",
   },
   erc20: {
     code: "ERC20",
     chain: "Ethereum",
-    fee: "~۳–۲۵+ USD",
-    feeNote: "کارمزد گاز Ethereum با ETH پرداخت می‌شود (متغیر با شلوغی شبکه)",
+    fee: "~3–25+ USD",
+    feeNote: "Ethereum gas paid in ETH",
     hint: "فقط USDT روی شبکه Ethereum بفرستید. کارمزد گاز ETH لازم است.",
+    tone: "#627eea",
   },
 };
 
 function formatUsdt(n: number) {
-  return n.toLocaleString(undefined, { maximumFractionDigits: 6 });
+  return n.toLocaleString(undefined, {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 6,
+  });
+}
+
+function shortAddr(addr: string) {
+  if (addr.length < 16) return addr;
+  return `${addr.slice(0, 8)}…${addr.slice(-6)}`;
 }
 
 export default function DepositClient({ accountId, initial }: Props) {
@@ -64,7 +77,9 @@ export default function DepositClient({ accountId, initial }: Props) {
   const [loading, startRefresh] = useTransition();
   const [error, setError] = useState<string | null>(initial.error ?? null);
   const [success, setSuccess] = useState<string | null>(null);
+  const [receiveOpen, setReceiveOpen] = useState(true);
   const firstBalances = useRef<Partial<Record<DepositNetwork, number>>>({});
+  const receiveRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!initial.data?.networks) return;
@@ -79,6 +94,7 @@ export default function DepositClient({ accountId, initial }: Props) {
   }, [status, network]);
 
   const meta = NETWORK_META[network];
+  const balance = Number(status?.accountBalance ?? 0);
 
   const load = useCallback(async () => {
     setError(null);
@@ -103,7 +119,7 @@ export default function DepositClient({ accountId, initial }: Props) {
   }, [accountId]);
 
   useEffect(() => {
-    const interval = setInterval(() => startRefresh(load), 15000);
+    const interval = setInterval(() => startRefresh(load), 15_000);
     return () => clearInterval(interval);
   }, [load, startRefresh]);
 
@@ -119,303 +135,370 @@ export default function DepositClient({ accountId, initial }: Props) {
     setCopied(true);
   };
 
+  const openReceive = (net?: DepositNetwork) => {
+    if (net) setNetwork(net);
+    setReceiveOpen(true);
+    requestAnimationFrame(() => {
+      receiveRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  };
+
   const tabs = status?.networks?.length
     ? NETWORK_ORDER.filter((id) => status.networks.some((n) => n.network === id))
     : NETWORK_ORDER;
 
+  const actions = [
+    {
+      id: "receive",
+      label: "دریافت",
+      icon: ArrowDownLeft,
+      onClick: () => openReceive(),
+      tone: "brand" as const,
+    },
+    {
+      id: "send",
+      label: "ارسال",
+      icon: ArrowUpRight,
+      href: "/withdraw",
+      tone: "neutral" as const,
+    },
+    {
+      id: "trade",
+      label: "معامله",
+      icon: ArrowLeftRight,
+      href: "/futures",
+      tone: "neutral" as const,
+    },
+    {
+      id: "refresh",
+      label: "بروزرسانی",
+      icon: RefreshCw,
+      onClick: () => startRefresh(load),
+      tone: "neutral" as const,
+      spin: loading,
+    },
+  ];
+
   return (
-    <div
-      className="min-h-full bg-background"
-      dir="rtl"
-    >
-      <div className="mx-auto w-full max-w-6xl px-4 py-6 sm:px-6 sm:py-8 lg:px-8 lg:py-10">
-        {/* Header */}
-        <header className="mb-6 flex flex-wrap items-start justify-between gap-4 sm:mb-8">
-          <div className="min-w-0">
-            <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-brand-400">
-              Deposit · Account #{accountId}
+    <div className="min-h-full bg-[#09090b] text-zinc-200" dir="rtl">
+      <div className="mx-auto w-full max-w-lg px-4 pb-16 pt-6 sm:px-6 sm:pt-10">
+        {/* Top bar */}
+        <div className="mb-8 flex items-center justify-between">
+          <div>
+            <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-brand-400">
+              CELORAX Wallet
             </p>
-            <h1 className="mt-1 text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
-              شارژ حساب واقعی
-            </h1>
-            <p className="mt-1 max-w-xl text-sm text-muted">
-              شبکه را انتخاب کنید، QR را اسکن کنید یا آدرس را کپی کنید؛ فقط USDT همان شبکه را بفرستید.
+            <p className="mt-0.5 text-[12px] text-zinc-500">
+              حساب #{accountId}
             </p>
           </div>
-          <div className="flex shrink-0 items-center gap-2">
-            <button
-              type="button"
-              onClick={() => startRefresh(load)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-border-subtle bg-surface px-3 py-2 text-xs font-medium text-muted transition hover:bg-surface-sunken hover:text-foreground"
-            >
-              <RefreshCw size={14} className={loading ? "animate-spin" : ""} />
-              بروزرسانی
-            </button>
-            <Link
-              href="/dashboard"
-              className="inline-flex items-center gap-1.5 rounded-lg bg-foreground px-3 py-2 text-xs font-semibold text-background transition hover:opacity-90"
-            >
-              <ArrowLeft size={14} />
-              معامله
-            </Link>
-          </div>
-        </header>
+          <Link
+            href="/futures"
+            className="inline-flex h-9 items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.03] px-3 text-[12px] font-medium text-zinc-300 transition hover:border-white/16 hover:text-white"
+          >
+            میز معامله
+          </Link>
+        </div>
 
         {error && (
-          <div className="mb-5 rounded-xl border border-loss-500/30 bg-loss-500/10 px-4 py-3 text-sm text-loss-500">
+          <div className="mb-5 rounded-2xl border border-loss-500/30 bg-loss-500/10 px-4 py-3 text-sm text-loss-500">
             {error}
           </div>
         )}
         {success && (
-          <div className="mb-5 rounded-xl border border-profit-500/30 bg-profit-500/10 px-4 py-3 text-sm text-profit-500">
+          <div className="mb-5 rounded-2xl border border-brand-500/30 bg-brand-500/10 px-4 py-3 text-sm text-brand-300">
             {success}
           </div>
         )}
 
-        {/* Desktop: 2 columns | Mobile: stack */}
-        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 lg:gap-6">
-          {/* Left — balances + how-to */}
-          <aside className="flex flex-col gap-5 lg:col-span-4">
-            <section className="rounded-2xl border border-border-subtle bg-surface p-5 sm:p-6">
-              <div className="mb-4 flex items-center gap-2">
-                <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-brand-500/15 text-brand-400">
-                  <Wallet size={18} />
-                </span>
-                <div>
-                  <p className="text-sm font-semibold text-foreground">موجودی</p>
-                  <p className="text-[11px] text-muted">حساب معاملاتی</p>
-                </div>
-              </div>
+        {/* Hero balance — Trust Wallet style */}
+        <section className="relative overflow-hidden rounded-[28px] border border-white/[0.06] bg-[#0c0c0e] px-6 pb-7 pt-8 text-center">
+          <div
+            className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_70%_60%_at_50%_0%,rgba(4,172,121,0.16),transparent_60%)]"
+            aria-hidden
+          />
+          <p className="relative text-[12px] font-medium text-zinc-500">
+            موجودی کل
+          </p>
+          <p className="relative mt-2 font-[family-name:var(--font-display)] text-[clamp(2.4rem,10vw,3.25rem)] font-semibold leading-none tracking-tight text-white tabular-nums">
+            {status ? formatUsdt(balance) : "—"}
+          </p>
+          <p className="relative mt-2 text-[13px] font-medium text-zinc-400">
+            USDT
+          </p>
 
-              <div className="space-y-3">
-                <div className="rounded-xl bg-surface-sunken px-4 py-3.5">
-                  <p className="text-[11px] text-muted">قابل معامله</p>
-                  <p className="mt-1 text-2xl font-bold tabular-nums text-foreground">
-                    {status ? formatUsdt(Number(status.accountBalance)) : "—"}
-                    <span className="ms-1.5 text-sm font-medium text-muted">USDT</span>
-                  </p>
-                </div>
-                <div className="rounded-xl bg-surface-sunken px-4 py-3.5">
-                  <p className="text-[11px] text-muted">
-                    آن‌چین · {meta.code}
-                  </p>
-                  <p className="mt-1 text-xl font-bold tabular-nums text-foreground">
-                    {active ? formatUsdt(Number(active.onChainUsdt)) : "—"}
-                    <span className="ms-1.5 text-sm font-medium text-muted">USDT</span>
-                  </p>
-                </div>
-              </div>
-            </section>
-
-            <section className="rounded-2xl border border-border-subtle bg-surface p-5 sm:p-6">
-              <p className="text-sm font-semibold text-foreground">راهنما</p>
-              <ol className="mt-3 space-y-2.5 text-sm leading-relaxed text-muted">
-                <li className="flex gap-2">
-                  <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-brand-500/20 text-[10px] font-bold text-brand-300">
-                    1
-                  </span>
-                  شبکه TRC20 / BEP20 / ERC20 را انتخاب کنید.
-                </li>
-                <li className="flex gap-2">
-                  <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-brand-500/20 text-[10px] font-bold text-brand-300">
-                    2
-                  </span>
-                  آدرس را اسکن یا کپی کنید و فقط USDT همان شبکه را بفرستید.
-                </li>
-                <li className="flex gap-2">
-                  <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-brand-500/20 text-[10px] font-bold text-brand-300">
-                    3
-                  </span>
-                  بعد از تأیید زنجیره، موجودی خودکار افزایش می‌یابد.
-                </li>
-              </ol>
-            </section>
-          </aside>
-
-          {/* Right — deposit wire form */}
-          <section className="rounded-2xl border border-border-subtle bg-surface p-5 sm:p-6 lg:col-span-8 lg:p-7">
-            <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
-              <div>
-                <h2 className="text-base font-semibold text-foreground">فرم واریز</h2>
-                <p className="mt-0.5 text-xs text-muted">ارز و شبکه را مشخص کنید</p>
-              </div>
-              <div className="flex items-center gap-2 rounded-lg border border-border-subtle bg-surface-sunken px-3 py-1.5 text-xs">
-                <span className="text-muted">ارز</span>
-                <span className="font-semibold text-foreground">USDT</span>
-                <span className="text-border-subtle">|</span>
-                <span className="text-muted">شبکه</span>
-                <span className="font-semibold text-brand-300">{meta.code}</span>
-              </div>
-            </div>
-
-            {/* Network picker */}
-            <div className="mb-5 grid grid-cols-3 gap-2 sm:gap-3">
-              {tabs.map((id) => {
-                const row = status?.networks.find((n) => n.network === id);
-                const selected = network === id;
-                const m = NETWORK_META[id];
-                return (
-                  <button
-                    key={id}
-                    type="button"
-                    onClick={() => setNetwork(id)}
-                    className={`rounded-xl border px-2 py-3 text-center transition sm:px-3 sm:py-3.5 ${
-                      selected
-                        ? "border-brand-500/50 bg-brand-500/15 shadow-[0_0_0_1px_rgb(4_172_121_/_0.2)]"
-                        : "border-border-subtle bg-surface-sunken/40 text-muted hover:border-border-subtle hover:bg-surface-sunken hover:text-foreground"
+          {/* Quick actions */}
+          <div className="relative mt-8 flex items-start justify-center gap-5 sm:gap-7">
+            {actions.map((a) => {
+              const Icon = a.icon;
+              const className = `group flex w-[4.25rem] flex-col items-center gap-2`;
+              const btn = (
+                <>
+                  <span
+                    className={`grid h-14 w-14 place-items-center rounded-full transition ${
+                      a.tone === "brand"
+                        ? "bg-brand-500 text-[#09090b] shadow-[0_0_24px_-6px_rgb(4_172_121_/_0.55)] hover:bg-brand-400"
+                        : "border border-white/[0.1] bg-white/[0.05] text-white hover:border-white/20 hover:bg-white/[0.09]"
                     }`}
                   >
-                    <span
-                      className={`block text-xs font-bold tracking-wide sm:text-sm ${
-                        selected ? "text-brand-300" : "text-foreground"
+                    <Icon
+                      size={22}
+                      strokeWidth={2}
+                      className={a.spin ? "animate-spin" : undefined}
+                    />
+                  </span>
+                  <span className="text-[11px] font-medium text-zinc-400 group-hover:text-zinc-200">
+                    {a.label}
+                  </span>
+                </>
+              );
+              if (a.href) {
+                return (
+                  <Link key={a.id} href={a.href} className={className}>
+                    {btn}
+                  </Link>
+                );
+              }
+              return (
+                <button
+                  key={a.id}
+                  type="button"
+                  onClick={a.onClick}
+                  className={className}
+                >
+                  {btn}
+                </button>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* Assets list */}
+        <section className="mt-8">
+          <div className="mb-3 flex items-center justify-between px-1">
+            <h2 className="text-[13px] font-semibold tracking-wide text-white">
+              دارایی‌ها
+            </h2>
+            <span className="text-[11px] text-zinc-600">
+              {tabs.length + 1} مورد
+            </span>
+          </div>
+
+          <ul className="overflow-hidden rounded-[22px] border border-white/[0.06] bg-[#0c0c0e]">
+            <li>
+              <button
+                type="button"
+                onClick={() => openReceive("trc20")}
+                className="flex w-full items-center gap-3 px-4 py-3.5 text-start transition hover:bg-white/[0.03]"
+              >
+                <span className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-[#26a17b] text-[11px] font-bold text-white">
+                  ₮
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[14px] font-semibold text-white">
+                    USDT
+                  </span>
+                  <span className="block text-[11px] text-zinc-500">
+                    موجودی معاملاتی
+                  </span>
+                </span>
+                <span className="text-end">
+                  <span className="block font-mono text-[14px] font-semibold tabular-nums text-white">
+                    {status ? formatUsdt(balance) : "—"}
+                  </span>
+                  <span className="block text-[10px] text-zinc-600">USDT</span>
+                </span>
+              </button>
+            </li>
+
+            {tabs.map((id) => {
+              const row = status?.networks.find((n) => n.network === id);
+              const m = NETWORK_META[id];
+              const onChain = Number(row?.onChainUsdt ?? 0);
+              return (
+                <li key={id} className="border-t border-white/[0.04]">
+                  <button
+                    type="button"
+                    onClick={() => openReceive(id)}
+                    className="flex w-full items-center gap-3 px-4 py-3.5 text-start transition hover:bg-white/[0.03]"
+                  >
+                    <span className="relative grid h-11 w-11 shrink-0 place-items-center">
+                      <span className="grid h-11 w-11 place-items-center rounded-full bg-[#26a17b]/90 text-[10px] font-bold text-white">
+                        ₮
+                      </span>
+                      <span
+                        className="absolute -bottom-0.5 -end-0.5 grid h-4 w-4 place-items-center rounded-full text-[7px] font-bold text-[#09090b] ring-2 ring-[#0c0c0e]"
+                        style={{ backgroundColor: m.tone }}
+                      >
+                        {m.code.slice(0, 1)}
+                      </span>
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-[14px] font-semibold text-white">
+                        USDT
+                      </span>
+                      <span className="block text-[11px] text-zinc-500">
+                        {m.code} · {m.chain}
+                      </span>
+                    </span>
+                    <span className="text-end">
+                      <span className="block font-mono text-[14px] font-semibold tabular-nums text-white">
+                        {formatUsdt(onChain)}
+                      </span>
+                      <span className="block text-[10px] text-zinc-600">
+                        آن‌چین
+                      </span>
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+
+        {/* Receive sheet */}
+        <section ref={receiveRef} className="mt-6 scroll-mt-20">
+          <button
+            type="button"
+            onClick={() => setReceiveOpen((v) => !v)}
+            className="flex w-full items-center justify-between rounded-[22px] border border-white/[0.06] bg-[#0c0c0e] px-4 py-3.5 transition hover:bg-white/[0.03]"
+          >
+            <span className="flex items-center gap-2.5">
+              <span className="grid h-9 w-9 place-items-center rounded-full bg-brand-500/15 text-brand-400">
+                <ArrowDownLeft size={18} />
+              </span>
+              <span>
+                <span className="block text-[14px] font-semibold text-white">
+                  دریافت USDT
+                </span>
+                <span className="block text-[11px] text-zinc-500">
+                  شبکه · QR · کپی آدرس
+                </span>
+              </span>
+            </span>
+            {receiveOpen ? (
+              <X size={18} className="text-zinc-500" />
+            ) : (
+              <ChevronDown size={18} className="text-zinc-500" />
+            )}
+          </button>
+
+          {receiveOpen && (
+            <div className="mt-3 overflow-hidden rounded-[22px] border border-white/[0.06] bg-[#0c0c0e] p-4 sm:p-5">
+              {/* Network chips */}
+              <div className="flex flex-wrap gap-2">
+                {tabs.map((id) => {
+                  const m = NETWORK_META[id];
+                  const on = network === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setNetwork(id)}
+                      className={`rounded-full px-3.5 py-1.5 text-[12px] font-semibold transition ${
+                        on
+                          ? "bg-brand-500 text-[#09090b]"
+                          : "border border-white/[0.1] bg-white/[0.03] text-zinc-400 hover:text-white"
                       }`}
                     >
                       {m.code}
-                    </span>
-                    <span className="mt-0.5 block text-[10px] opacity-70 sm:text-[11px]">
-                      {m.chain}
-                    </span>
-                    <span
-                      className={`mt-1.5 block text-[10px] font-semibold tabular-nums sm:text-[11px] ${
-                        selected ? "text-brand-300" : "text-muted"
-                      }`}
-                    >
-                      کارمزد {m.fee}
-                    </span>
-                    {row && (
-                      <span className="mt-1 block text-[10px] tabular-nums opacity-60">
-                        موجودی {formatUsdt(Number(row.onChainUsdt))}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="mb-4 space-y-2">
-              <p className="rounded-lg border border-brand-500/20 bg-brand-500/5 px-3 py-2.5 text-xs leading-relaxed text-muted">
-                {meta.hint}
-              </p>
-              <p className="rounded-lg border border-border-subtle bg-surface-sunken/60 px-3 py-2.5 text-xs leading-relaxed text-muted">
-                <span className="font-semibold text-foreground">
-                  کارمزد شبکه ({meta.code}): {meta.fee}
-                </span>
-                <span className="mx-1.5 text-border-subtle">·</span>
-                {meta.feeNote}. این مبلغ به پلتفرم تعلق ندارد و هنگام ارسال از کیف‌پول شما کسر می‌شود.
-              </p>
-            </div>
-
-            {/* Address + QR */}
-            <label className="mb-1.5 block text-xs font-medium text-muted">
-              آدرس واریز ({meta.code})
-            </label>
-            <div className="flex flex-col gap-4 sm:flex-row sm:items-stretch">
-              <div className="flex shrink-0 flex-col items-center justify-center gap-2 rounded-xl border border-border-subtle bg-white p-3 sm:w-[168px]">
-                {active?.address ? (
-                  <QRCodeSVG
-                    value={active.address}
-                    size={136}
-                    level="M"
-                    marginSize={0}
-                    bgColor="#ffffff"
-                    fgColor="#0a0a0a"
-                    title={`Deposit address ${meta.code}`}
-                  />
-                ) : (
-                  <div className="flex h-[136px] w-[136px] items-center justify-center rounded-lg bg-surface-sunken text-[11px] text-muted">
-                    …
-                  </div>
-                )}
-                <p className="text-[10px] font-medium text-neutral-600">
-                  اسکن با کیف‌پول · {meta.code}
-                </p>
+                    </button>
+                  );
+                })}
               </div>
 
-              <div className="flex min-w-0 flex-1 flex-col gap-3">
-                <div className="flex-1 rounded-xl border border-border-subtle bg-surface-sunken p-3 sm:p-4">
-                  <p
-                    className="break-all font-mono text-[13px] leading-relaxed text-foreground sm:text-sm"
-                    dir="ltr"
-                  >
-                    {active?.address ?? "در حال ساخت آدرس…"}
+              <p className="mt-4 text-[12px] leading-relaxed text-zinc-500">
+                {meta.hint}
+              </p>
+              <p className="mt-2 text-[11px] text-zinc-600">
+                کارمزد شبکه ({meta.code}): {meta.fee} · {meta.feeNote}
+              </p>
+
+              <div className="mt-5 flex flex-col items-center gap-5 sm:flex-row sm:items-start">
+                <div className="flex shrink-0 flex-col items-center gap-2 rounded-2xl bg-white p-3">
+                  {active?.address ? (
+                    <QRCodeSVG
+                      value={active.address}
+                      size={148}
+                      level="M"
+                      marginSize={0}
+                      bgColor="#ffffff"
+                      fgColor="#0a0a0a"
+                      title={`Deposit ${meta.code}`}
+                    />
+                  ) : (
+                    <div className="flex h-[148px] w-[148px] items-center justify-center rounded-lg bg-zinc-100 text-[11px] text-zinc-400">
+                      …
+                    </div>
+                  )}
+                  <p className="text-[10px] font-medium text-neutral-600">
+                    اسکن · {meta.code}
                   </p>
                 </div>
 
-                <div className="flex flex-col gap-2 sm:flex-row sm:gap-3">
-                  <Button
-                    fullWidth
-                    size="md"
-                    onClick={copyAddress}
-                    disabled={!active?.address}
-                    className="gap-2"
-                  >
-                    {copied ? <Check size={16} /> : <Copy size={16} />}
-                    {copied ? "کپی شد" : "کپی آدرس"}
-                  </Button>
-                  <Button
-                    fullWidth
-                    size="md"
-                    variant="secondary"
-                    onClick={() => startRefresh(load)}
-                    loading={loading}
-                  >
-                    بررسی موجودی
-                  </Button>
+                <div className="min-w-0 flex-1 space-y-3">
+                  <div>
+                    <p className="text-[11px] font-medium text-zinc-500">
+                      آدرس واریز
+                    </p>
+                    <p
+                      className="mt-1.5 break-all font-mono text-[13px] leading-relaxed text-white"
+                      dir="ltr"
+                    >
+                      {active?.address ?? "در حال ساخت آدرس…"}
+                    </p>
+                    {active?.address && (
+                      <p className="mt-1 font-mono text-[11px] text-zinc-600" dir="ltr">
+                        {shortAddr(active.address)}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex flex-col gap-2 sm:flex-row">
+                    <button
+                      type="button"
+                      onClick={copyAddress}
+                      disabled={!active?.address}
+                      className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-xl bg-brand-500 text-[13px] font-semibold text-[#09090b] transition hover:bg-brand-400 disabled:opacity-50"
+                    >
+                      {copied ? <Check size={16} /> : <Copy size={16} />}
+                      {copied ? "کپی شد" : "کپی آدرس"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => startRefresh(load)}
+                      className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-xl border border-white/[0.1] bg-white/[0.04] text-[13px] font-semibold text-white transition hover:bg-white/[0.08]"
+                    >
+                      <RefreshCw
+                        size={15}
+                        className={loading ? "animate-spin" : undefined}
+                      />
+                      بررسی موجودی
+                    </button>
+                  </div>
+
                   {active?.explorerUrl && (
                     <a
                       href={active.explorerUrl}
                       target="_blank"
                       rel="noreferrer"
-                      className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-lg border border-border-subtle bg-transparent px-4 text-sm font-medium text-muted transition hover:bg-surface-sunken hover:text-foreground sm:w-auto sm:shrink-0"
+                      className="inline-flex items-center gap-1.5 text-[12px] font-medium text-brand-400 transition hover:text-brand-300"
                     >
-                      <ExternalLink size={15} />
-                      Explorer
+                      <ExternalLink size={13} />
+                      مشاهده در Explorer
                     </a>
                   )}
                 </div>
               </div>
-            </div>
 
-            {/* Spec table */}
-            <div className="mt-6 overflow-hidden rounded-xl border border-border-subtle">
-              <table className="w-full text-sm">
-                <thead className="bg-surface-sunken/80 text-[11px] uppercase tracking-wide text-muted">
-                  <tr>
-                    <th className="px-4 py-2.5 text-start font-medium">ارز</th>
-                    <th className="px-4 py-2.5 text-start font-medium">شبکه</th>
-                    <th className="hidden px-4 py-2.5 text-start font-medium sm:table-cell">
-                      زنجیره
-                    </th>
-                    <th className="px-4 py-2.5 text-start font-medium">کارمزد شبکه</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {NETWORK_ORDER.map((id) => {
-                    const m = NETWORK_META[id];
-                    const on = network === id;
-                    return (
-                      <tr
-                        key={id}
-                        className={`border-t border-border-subtle ${
-                          on ? "bg-brand-500/10" : ""
-                        }`}
-                      >
-                        <td className="px-4 py-2.5 font-semibold text-foreground">USDT</td>
-                        <td className="px-4 py-2.5 text-foreground">{m.code}</td>
-                        <td className="hidden px-4 py-2.5 text-muted sm:table-cell">
-                          {m.chain}
-                        </td>
-                        <td className="px-4 py-2.5 text-sm font-semibold tabular-nums text-foreground">
-                          {m.fee}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+              <ol className="mt-6 space-y-2 border-t border-white/[0.06] pt-4 text-[12px] leading-relaxed text-zinc-500">
+                <li>۱. شبکه {meta.code} را در کیف‌پول مبدأ انتخاب کنید.</li>
+                <li>۲. فقط USDT بفرستید — توکن دیگر پشتیبانی نمی‌شود.</li>
+                <li>۳. بعد از تأیید زنجیره، موجودی معاملاتی به‌روز می‌شود.</li>
+              </ol>
             </div>
-          </section>
-        </div>
+          )}
+        </section>
       </div>
     </div>
   );

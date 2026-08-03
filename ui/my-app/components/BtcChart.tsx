@@ -1,6 +1,16 @@
 "use client";
 
 import { useEffect, useRef, useCallback, useState } from "react";
+import ChartToolbar, {
+  chartStyleToTv,
+  normalizeChartInterval,
+  resolutionMinutes,
+  type ChartInterval,
+  type ChartStyle,
+} from "@/components/ChartToolbar";
+import ChartModeMenu, {
+  type DeskChartMode,
+} from "@/components/desk-chart/ChartModeMenu";
 import { createToobitDatafeed } from "@/lib/toobit-datafeed";
 import type { AutotradeSignal } from "@/lib/signals";
 
@@ -23,11 +33,14 @@ interface ChartApi {
   setBarSpacing?: (spacing: number) => void;
   applyOverrides?: (overrides: Record<string, unknown>) => void;
   getSeries?: () => { setChartStyleType?: (style: number) => void };
+  setChartType?: (type: number) => void;
+  executeActionById?: (actionId: string) => void;
 }
 
 interface ChartWidget {
   remove?: () => void;
   chart?: () => ChartApi;
+  activeChart?: () => ChartApi;
   onChartReady?: (cb: () => void) => void;
   applyOverrides?: (overrides: Record<string, unknown>) => void;
 }
@@ -166,6 +179,178 @@ function drawSignalOnChart(chartApi: ChartApi, signal: AutotradeSignal) {
   return { shapes };
 }
 
+export type ChartPositionLine = {
+  id: number;
+  side: "long" | "short";
+  entryPrice: number | string;
+  leverage?: number;
+  stopLoss?: number | null;
+  takeProfit?: number | null;
+  createdAt?: string;
+};
+
+/** Open position entry / SL / TP lines on the chart. */
+function drawPositionsOnChart(
+  chartApi: ChartApi,
+  positions: ChartPositionLine[],
+) {
+  const shapes: unknown[] = [];
+
+  for (const pos of positions) {
+    const entry = Number(pos.entryPrice);
+    if (!(entry > 0)) continue;
+
+    const isLong = pos.side === "long";
+    const color = isLong
+      ? "rgba(4, 172, 121, 0.9)"
+      : "rgba(244, 63, 94, 0.9)";
+    const soft = isLong
+      ? "rgba(4, 172, 121, 0.65)"
+      : "rgba(244, 63, 94, 0.65)";
+    const ts = pos.createdAt
+      ? Math.floor(new Date(pos.createdAt).getTime() / 1000)
+      : Math.floor(Date.now() / 1000);
+    const lev = pos.leverage && pos.leverage > 0 ? ` ${pos.leverage}x` : "";
+    const label = `${isLong ? "Long" : "Short"}${lev}  ${fmtPx(entry)}`;
+
+    try {
+      const marker = chartApi.createShape(
+        { time: ts, price: entry },
+        {
+          shape: isLong ? "arrow_up" : "arrow_down",
+          lock: true,
+          disableSelection: true,
+          disableSave: true,
+          disableUndo: true,
+          showLabel: false,
+          overrides: {
+            color,
+            backgroundColor: color,
+            transparency: 20,
+            size: "small",
+            fontsize: 10,
+          },
+        },
+      );
+      if (marker) shapes.push(marker);
+    } catch {
+      /* optional marker */
+    }
+
+    try {
+      const line = chartApi.createShape(
+        { time: ts, price: entry },
+        {
+          shape: "horizontal_line",
+          lock: true,
+          disableSelection: true,
+          disableSave: true,
+          disableUndo: true,
+          showLabel: true,
+          showPrice: true,
+          text: label,
+          overrides: {
+            linecolor: soft,
+            color: soft,
+            linewidth: 2,
+            linestyle: 0,
+            showLabel: true,
+            showPrice: true,
+            fontsize: 11,
+            bold: true,
+            textcolor: color,
+            horzLabelsAlign: "right",
+            vertLabelsAlign: "middle",
+          },
+        },
+      );
+      if (line) shapes.push(line);
+    } catch (e) {
+      console.warn("Failed to draw position line:", e);
+    }
+
+    if (pos.stopLoss != null && Number(pos.stopLoss) > 0) {
+      const sl = Number(pos.stopLoss);
+      try {
+        const slShape = chartApi.createShape(
+          { time: ts, price: sl },
+          {
+            shape: "horizontal_line",
+            lock: true,
+            disableSelection: true,
+            disableSave: true,
+            disableUndo: true,
+            showLabel: true,
+            showPrice: true,
+            text: `SL  ${fmtPx(sl)}`,
+            overrides: {
+              linecolor: "rgba(248, 113, 113, 0.55)",
+              color: "rgba(248, 113, 113, 0.55)",
+              linewidth: 1,
+              linestyle: 2,
+              showLabel: true,
+              showPrice: true,
+              fontsize: 10,
+              textcolor: "rgba(252, 165, 165, 0.9)",
+              horzLabelsAlign: "right",
+              vertLabelsAlign: "middle",
+            },
+          },
+        );
+        if (slShape) shapes.push(slShape);
+      } catch {
+        /* optional */
+      }
+    }
+
+    if (pos.takeProfit != null && Number(pos.takeProfit) > 0) {
+      const tp = Number(pos.takeProfit);
+      try {
+        const tpShape = chartApi.createShape(
+          { time: ts, price: tp },
+          {
+            shape: "horizontal_line",
+            lock: true,
+            disableSelection: true,
+            disableSave: true,
+            disableUndo: true,
+            showLabel: true,
+            showPrice: true,
+            text: `TP  ${fmtPx(tp)}`,
+            overrides: {
+              linecolor: "rgba(4, 172, 121, 0.5)",
+              color: "rgba(4, 172, 121, 0.5)",
+              linewidth: 1,
+              linestyle: 2,
+              showLabel: true,
+              showPrice: true,
+              fontsize: 10,
+              textcolor: "rgba(110, 231, 183, 0.95)",
+              horzLabelsAlign: "right",
+              vertLabelsAlign: "middle",
+            },
+          },
+        );
+        if (tpShape) shapes.push(tpShape);
+      } catch {
+        /* optional */
+      }
+    }
+  }
+
+  return { shapes };
+}
+
+function positionsKey(positions: ChartPositionLine[] | undefined) {
+  if (!positions?.length) return "";
+  return positions
+    .map(
+      (p) =>
+        `${p.id}:${p.side}:${Number(p.entryPrice)}:${p.leverage ?? ""}:${p.stopLoss ?? ""}:${p.takeProfit ?? ""}`,
+    )
+    .join("|");
+}
+
 /** ~90–120 five-minute bars visible → modest zoom-out. */
 function applyZoomOut(chartApi: ChartApi, resolutionMin: number) {
   const bars = 110;
@@ -192,14 +377,32 @@ function applyZoomOut(chartApi: ChartApi, resolutionMin: number) {
 
 export default function BtcChart({
   signal,
+  positions,
   timeframe = "5",
+  futuresSymbol = "BTC-SWAP-USDT",
   symbolId: _symbolId = "btc_usdt",
+  showToolbar = true,
+  chartMode,
+  onChartModeChange,
+  onTradeSide,
 }: {
   signal?: AutotradeSignal | null;
-  timeframe?: "5" | "30";
-  /** @deprecated Desk chart is Toobit BTC-SWAP; kept for call-site compat. */
+  /** Open positions — draws entry (and SL/TP) horizontal lines. */
+  positions?: ChartPositionLine[];
+  /** Initial / controlled interval — "1" | "5" | "15" | "30" | "60" | "240" | "1D" */
+  timeframe?: ChartInterval | "5" | "30" | string;
+  /** Toobit USDT-M contract, e.g. BTC-SWAP-USDT */
+  futuresSymbol?: string;
+  /** @deprecated Desk chart is Toobit futures; kept for call-site compat. */
   symbolId?: string;
+  /** Custom React toolbar instead of TradingView header */
+  showToolbar?: boolean;
+  chartMode?: DeskChartMode;
+  onChartModeChange?: (mode: DeskChartMode) => void;
+  /** When Long / Sell overlay buttons are clicked */
+  onTradeSide?: (side: "long" | "short") => void;
 }) {
+  const shellRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const scriptRef = useRef<HTMLScriptElement | null>(null);
   const widgetRef = useRef<ChartWidget | null>(null);
@@ -207,14 +410,53 @@ export default function BtcChart({
   const chartReadyRef = useRef(false);
   const shapesRef = useRef<unknown[]>([]);
   const zoomAppliedRef = useRef(false);
-  const lastSignalIdRef = useRef<number | null>(null);
+  const lastOverlayKeyRef = useRef<string>("");
   const signalRef = useRef<AutotradeSignal | null | undefined>(signal);
+  const positionsRef = useRef<ChartPositionLine[] | undefined>(positions);
   const [chartReady, setChartReady] = useState(false);
+  const [chartInterval, setChartInterval] = useState<ChartInterval>(() =>
+    normalizeChartInterval(timeframe),
+  );
+  const [chartStyle, setChartStyle] = useState<ChartStyle>("candles");
+  const [fullscreen, setFullscreen] = useState(false);
+  const [tradeButtons, setTradeButtons] = useState(true);
   signalRef.current = signal ?? null;
+  positionsRef.current = positions;
   void _symbolId;
-  // Always 5m candlesticks for the desk (user request); 30 kept for API compat.
-  const interval = timeframe === "30" ? "30" : "5";
-  const resMinutes = timeframe === "30" ? 30 : 5;
+  const contract =
+    futuresSymbol.trim().toUpperCase() || "BTC-SWAP-USDT";
+  const tvTicker =
+    contract.replace(/-SWAP-USDT$/i, "").replace(/USDT$/i, "") + "USDT";
+  const resMinutes = resolutionMinutes(chartInterval);
+  const posKey = positionsKey(positions);
+
+  useEffect(() => {
+    setChartInterval(normalizeChartInterval(timeframe));
+  }, [timeframe]);
+
+  useEffect(() => {
+    const onFs = () => {
+      setFullscreen(document.fullscreenElement === shellRef.current);
+    };
+    document.addEventListener("fullscreenchange", onFs);
+    return () => document.removeEventListener("fullscreenchange", onFs);
+  }, []);
+
+  const getApi = useCallback((): ChartApi | null => {
+    const w = widgetRef.current;
+    return w?.activeChart?.() ?? w?.chart?.() ?? chartApiRef.current;
+  }, []);
+
+  const runAction = useCallback(
+    (actionId: string) => {
+      try {
+        getApi()?.executeActionById?.(actionId);
+      } catch {
+        /* noop */
+      }
+    },
+    [getApi],
+  );
 
   const clearDrawings = useCallback(() => {
     const chartApi = chartApiRef.current;
@@ -229,40 +471,47 @@ export default function BtcChart({
     shapesRef.current = [];
   }, []);
 
-  const drawSignal = useCallback(
-    (sig: AutotradeSignal) => {
-      const chartApi = chartApiRef.current;
-      if (!chartApi) return;
-      clearDrawings();
-      const result = drawSignalOnChart(chartApi, sig);
-      for (const shape of result.shapes) {
-        shapesRef.current.push(shape);
-      }
-    },
-    [clearDrawings],
-  );
+  const redrawOverlays = useCallback(() => {
+    const chartApi = chartApiRef.current;
+    if (!chartApi || !chartReadyRef.current) return;
+    clearDrawings();
 
-  // Redraw overlays when signal changes OR chart becomes ready (fixes race
-  // where signal HTTP returned before TradingView onChartReady).
+    const sig = signalRef.current;
+    if (sig) {
+      const result = drawSignalOnChart(chartApi, sig);
+      for (const shape of result.shapes) shapesRef.current.push(shape);
+    }
+
+    const pos = positionsRef.current;
+    if (pos?.length) {
+      const result = drawPositionsOnChart(chartApi, pos);
+      for (const shape of result.shapes) shapesRef.current.push(shape);
+    }
+  }, [clearDrawings]);
+
+  // Redraw overlays when signal / positions change OR chart becomes ready.
   useEffect(() => {
     if (!chartReadyRef.current) return;
-    if (!signal) {
-      clearDrawings();
-      lastSignalIdRef.current = null;
+    const key = `${signal?.id ?? "none"}::${posKey}`;
+    if (key === lastOverlayKeyRef.current && shapesRef.current.length > 0) {
       return;
     }
-    if (lastSignalIdRef.current === signal.id) return;
-    lastSignalIdRef.current = signal.id;
-    drawSignal(signal);
-  }, [signal, drawSignal, clearDrawings, chartReady]);
+    if (!signal && !posKey) {
+      clearDrawings();
+      lastOverlayKeyRef.current = key;
+      return;
+    }
+    redrawOverlays();
+    lastOverlayKeyRef.current = key;
+  }, [signal, posKey, redrawOverlays, clearDrawings, chartReady]);
 
-  // Resolution change only — signal polls must NOT call setResolution/zoom.
+  // Resolution change only — do not remount the widget.
   useEffect(() => {
     const chartApi = chartApiRef.current;
     if (!chartApi || !chartReadyRef.current) return;
     zoomAppliedRef.current = false;
     try {
-      chartApi.setResolution(interval, () => {
+      chartApi.setResolution(chartInterval, () => {
         if (!zoomAppliedRef.current) {
           applyZoomOut(chartApi, resMinutes);
           zoomAppliedRef.current = true;
@@ -271,14 +520,28 @@ export default function BtcChart({
     } catch (e) {
       console.warn("Failed to switch resolution:", e);
     }
-  }, [interval, resMinutes]);
+  }, [chartInterval, resMinutes]);
+
+  useEffect(() => {
+    if (!chartReadyRef.current) return;
+    const api = getApi();
+    if (!api) return;
+    const style = chartStyleToTv(chartStyle);
+    try {
+      api.setChartType?.(style);
+      api.getSeries?.()?.setChartStyleType?.(style);
+    } catch {
+      /* noop */
+    }
+  }, [chartStyle, chartReady, getApi]);
 
   useEffect(() => {
     if (!containerRef.current) return;
 
     const SCRIPT_URL = "/charting_library/charting_library.standalone.js";
     zoomAppliedRef.current = false;
-    lastSignalIdRef.current = null;
+    lastOverlayKeyRef.current = "";
+    const initialInterval = chartInterval;
 
     function loadScript(src: string) {
       return new Promise<void>((resolve, reject) => {
@@ -310,9 +573,9 @@ export default function BtcChart({
           container: containerRef.current,
           locale: "en",
           debug: false,
-          symbol: "BTCUSDT",
-          interval,
-          datafeed: createToobitDatafeed("BTC-SWAP-USDT"),
+          symbol: tvTicker,
+          interval: initialInterval,
+          datafeed: createToobitDatafeed(contract),
           theme: "dark",
           timezone: "Etc/UTC",
           autosize: true,
@@ -324,23 +587,44 @@ export default function BtcChart({
           gridColor: "rgba(255,255,255,0.04)",
           library_path: "/charting_library/",
           disabled_features: [
+            "header_widget",
             "header_symbol_search",
             "symbol_search_hot_key",
             "header_compare",
+            "header_quick_search",
+            "header_saveload",
+            "header_screenshot",
+            "header_undo_redo",
+            "header_fullscreen_button",
+            "timeframes_toolbar",
+            "display_market_status",
+            "use_localstorage_for_settings",
           ],
-          enabled_features: ["hide_left_toolbar_by_default"],
+          // Keep drawing tools visible; buy/sell in legend when broker API present
+          enabled_features: ["buy_sell_buttons", "left_toolbar"],
           overrides: CANDLE_OVERRIDES,
-          time_frames: [
-            { text: "6h", resolution: "5", description: "6 Hours" },
-            { text: "1D", resolution: "5", description: "1 Day" },
-            { text: "3D", resolution: "15", description: "3 Days" },
-            { text: "1W", resolution: "30", description: "1 Week" },
-          ],
+          favorites: {
+            intervals: [
+              "1",
+              "3",
+              "5",
+              "15",
+              "30",
+              "60",
+              "120",
+              "240",
+              "360",
+              "720",
+              "1D",
+              "1W",
+              "1M",
+            ],
+          },
         }) as ChartWidget;
         widgetRef.current = widget;
 
         widget.onChartReady?.(() => {
-          const api = widget?.chart?.();
+          const api = widget?.activeChart?.() ?? widget?.chart?.();
           if (!api) return;
 
           chartApiRef.current = api;
@@ -350,23 +634,16 @@ export default function BtcChart({
           try {
             widget?.applyOverrides?.(CANDLE_OVERRIDES);
             api.applyOverrides?.(CANDLE_OVERRIDES);
-            api.getSeries?.()?.setChartStyleType?.(1); // candlestick
+            api.getSeries?.()?.setChartStyleType?.(1);
+            api.setChartType?.(1);
           } catch {
             /* style best-effort */
           }
 
-          // Single initial zoom — live ticks must not re-apply.
-          setTimeout(() => {
-            if (zoomAppliedRef.current) return;
-            applyZoomOut(api, resMinutes);
-            zoomAppliedRef.current = true;
-          }, 500);
-
-          const live = signalRef.current;
-          if (live) {
-            lastSignalIdRef.current = live.id;
-            setTimeout(() => drawSignal(live), 700);
-          }
+          applyZoomOut(api, resolutionMinutes(initialInterval));
+          zoomAppliedRef.current = true;
+          redrawOverlays();
+          lastOverlayKeyRef.current = `${signalRef.current?.id ?? "none"}::${positionsKey(positionsRef.current)}`;
         });
       })
       .catch(() => {
@@ -386,8 +663,74 @@ export default function BtcChart({
       } catch {
         /* noop */
       }
+      widgetRef.current = null;
+      if (containerRef.current) {
+        containerRef.current.innerHTML = "";
+      }
     };
-  }, [interval]); // eslint-disable-line react-hooks/exhaustive-deps
+    // Remount only when contract changes — interval switches via setResolution.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [contract, tvTicker]);
 
-  return <div ref={containerRef} className="h-full min-h-0 w-full" />;
+  return (
+    <div
+      ref={shellRef}
+      className="relative flex h-full min-h-0 w-full flex-col bg-[#09090b]"
+      data-futures-symbol={contract}
+    >
+      {showToolbar ? (
+        <ChartToolbar
+          interval={chartInterval}
+          onIntervalChange={setChartInterval}
+          chartStyle={chartStyle}
+          onChartStyleChange={setChartStyle}
+          onIndicators={() => runAction("insertIndicator")}
+          onUndo={() => runAction("undo")}
+          onRedo={() => runAction("redo")}
+          onSettings={() => runAction("chartProperties")}
+          fullscreen={fullscreen}
+          ready={chartReady}
+          tradeButtons={tradeButtons}
+          onToggleTradeButtons={
+            onTradeSide ? () => setTradeButtons((v) => !v) : undefined
+          }
+          modeSlot={
+            chartMode && onChartModeChange ? (
+              <ChartModeMenu value={chartMode} onChange={onChartModeChange} />
+            ) : undefined
+          }
+          onToggleFullscreen={() => {
+            const el = shellRef.current;
+            if (!el) return;
+            if (document.fullscreenElement === el) {
+              void document.exitFullscreen?.();
+            } else {
+              void el.requestFullscreen?.();
+            }
+          }}
+        />
+      ) : null}
+      <div className="relative min-h-0 w-full flex-1">
+        <div ref={containerRef} className="absolute inset-0 h-full w-full" />
+        {tradeButtons && onTradeSide ? (
+          <div className="pointer-events-none absolute end-20 top-1/2 z-20 flex -translate-y-1/2 flex-col gap-2">
+            <button
+              type="button"
+              onClick={() => onTradeSide("long")}
+              className="pointer-events-auto inline-flex h-9 min-w-[4.5rem] items-center justify-center rounded-md bg-[#04ac79] px-3 text-[12px] font-bold text-white shadow-lg transition hover:brightness-110"
+            >
+              Long
+            </button>
+            <button
+              type="button"
+              onClick={() => onTradeSide("short")}
+              className="pointer-events-auto inline-flex h-9 min-w-[4.5rem] items-center justify-center rounded-md bg-[#f43f5e] px-3 text-[12px] font-bold text-white shadow-lg transition hover:brightness-110"
+            >
+              Sell
+            </button>
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
 }

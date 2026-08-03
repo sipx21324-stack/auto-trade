@@ -1,0 +1,270 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useState, useTransition } from "react";
+import {
+  fetchSpotAssetDetail,
+  updateSpotAsset,
+  uploadSpotAssetIcon,
+  type SpotAssetDetail,
+} from "../../toobit-markets/actions";
+
+export default function SpotAssetEditClient({
+  baseAsset,
+}: {
+  baseAsset: string;
+}) {
+  const [pending, start] = useTransition();
+  const [detail, setDetail] = useState<SpotAssetDetail | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [ok, setOk] = useState<string | null>(null);
+  const [displayName, setDisplayName] = useState("");
+  const [iconUrl, setIconUrl] = useState("");
+  const [description, setDescription] = useState("");
+  const [website, setWebsite] = useState("");
+  const [visible, setVisible] = useState(true);
+  const [adminNote, setAdminNote] = useState("");
+  const [previewBroken, setPreviewBroken] = useState(false);
+
+  const load = useCallback(() => {
+    start(async () => {
+      setErr(null);
+      const res = await fetchSpotAssetDetail(baseAsset);
+      if (!res.ok) {
+        setErr(res.error);
+        setDetail(null);
+        return;
+      }
+      const d = res.data;
+      setDetail(d);
+      setDisplayName(d.displayName ?? "");
+      setIconUrl(d.iconUrl ?? "");
+      setDescription(d.description ?? "");
+      setWebsite(d.website ?? "");
+      setVisible(d.visible);
+      setAdminNote(d.adminNote ?? "");
+      setPreviewBroken(false);
+    });
+  }, [baseAsset]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const previewUrl = iconUrl.trim() || detail?.defaultIconUrl || null;
+
+  function save() {
+    start(async () => {
+      setErr(null);
+      setOk(null);
+      const res = await updateSpotAsset(baseAsset, {
+        displayName: displayName.trim() || null,
+        iconUrl: iconUrl.trim() || null,
+        description: description.trim() || null,
+        website: website.trim() || null,
+        visible,
+        adminNote: adminNote.trim() || null,
+      });
+      if (!res.ok) {
+        setErr(res.error);
+        return;
+      }
+      setOk("Saved");
+      load();
+    });
+  }
+
+  function useDefaultIcon() {
+    setIconUrl("");
+    setPreviewBroken(false);
+  }
+
+  function onUpload(file: File | null) {
+    if (!file) return;
+    start(async () => {
+      setErr(null);
+      setOk(null);
+      const fd = new FormData();
+      fd.set("file", file);
+      const res = await uploadSpotAssetIcon(baseAsset, fd);
+      if (!res.ok) {
+        setErr(res.error);
+        return;
+      }
+      const url = String(res.data?.iconUrl ?? "");
+      if (url) setIconUrl(url);
+      setOk("Logo uploaded");
+      setPreviewBroken(false);
+      load();
+    });
+  }
+
+  return (
+    <main className="mx-auto w-full max-w-3xl flex-1 px-6 py-10">
+      <div className="mb-6">
+        <Link
+          href="/adminpanel/toobit-spot"
+          className="text-sm text-zinc-400 transition hover:text-zinc-200"
+        >
+          ← Back to spot markets
+        </Link>
+        <h1 className="mt-3 text-2xl font-bold tracking-tight text-zinc-50">
+          Edit {baseAsset}
+        </h1>
+        <p className="mt-1 text-sm text-zinc-400">
+          Exchange name:{" "}
+          <span className="text-zinc-300">
+            {detail?.exchangeName ?? "…"}
+          </span>
+        </p>
+      </div>
+
+      {err ? (
+        <p className="mb-4 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-300">
+          {err}
+        </p>
+      ) : null}
+      {ok ? (
+        <p className="mb-4 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-sm text-emerald-300">
+          {ok}
+        </p>
+      ) : null}
+
+      {!detail && !err ? (
+        <p className="text-sm text-zinc-500">Loading…</p>
+      ) : detail ? (
+        <div className="space-y-5 rounded-xl border border-white/[.1] bg-white/[.02] p-5">
+          <div className="flex items-center gap-4">
+            {previewUrl && !previewBroken ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={previewUrl}
+                alt=""
+                className="h-16 w-16 rounded-full bg-white/[0.04] object-cover"
+                onError={() => setPreviewBroken(true)}
+              />
+            ) : (
+              <span className="grid h-16 w-16 place-items-center rounded-full bg-white/[0.06] text-sm font-bold text-zinc-400">
+                {baseAsset.slice(0, 2)}
+              </span>
+            )}
+            <div className="min-w-0 flex-1">
+              <p className="text-xs text-zinc-500">Logo preview</p>
+              <p className="truncate font-mono text-[11px] text-zinc-400">
+                {previewUrl ?? "no icon"}
+              </p>
+            </div>
+          </div>
+
+          <label className="block text-xs text-zinc-400">
+            Display name
+            <input
+              value={displayName}
+              onChange={(e) => setDisplayName(e.target.value)}
+              placeholder={detail.exchangeName}
+              className="mt-1 w-full rounded-lg border border-white/[.12] bg-black/40 px-3 py-2 text-sm text-zinc-100"
+            />
+          </label>
+
+          <label className="block text-xs text-zinc-400">
+            Logo URL
+            <input
+              value={iconUrl}
+              onChange={(e) => {
+                setIconUrl(e.target.value);
+                setPreviewBroken(false);
+              }}
+              placeholder={detail.defaultIconUrl ?? "https://… or /uploads/…"}
+              className="mt-1 w-full rounded-lg border border-white/[.12] bg-black/40 px-3 py-2 font-mono text-sm text-zinc-100"
+            />
+          </label>
+
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={useDefaultIcon}
+              className="rounded-lg border border-white/[.12] px-3 py-1.5 text-xs text-zinc-300 hover:bg-white/[.04]"
+            >
+              Use CDN default
+            </button>
+            <label className="cursor-pointer rounded-lg border border-white/[.12] px-3 py-1.5 text-xs text-zinc-300 hover:bg-white/[.04]">
+              Upload logo
+              <input
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                className="hidden"
+                onChange={(e) => onUpload(e.target.files?.[0] ?? null)}
+              />
+            </label>
+          </div>
+
+          <label className="block text-xs text-zinc-400">
+            Website
+            <input
+              value={website}
+              onChange={(e) => setWebsite(e.target.value)}
+              placeholder="https://"
+              className="mt-1 w-full rounded-lg border border-white/[.12] bg-black/40 px-3 py-2 text-sm text-zinc-100"
+            />
+          </label>
+
+          <label className="block text-xs text-zinc-400">
+            Description
+            <textarea
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              rows={4}
+              className="mt-1 w-full rounded-lg border border-white/[.12] bg-black/40 px-3 py-2 text-sm text-zinc-100"
+            />
+          </label>
+
+          <label className="flex items-center gap-2 text-sm text-zinc-300">
+            <input
+              type="checkbox"
+              checked={visible}
+              onChange={(e) => setVisible(e.target.checked)}
+              className="h-4 w-4 rounded border-white/20 bg-black/40"
+            />
+            Visible on public spot list
+          </label>
+
+          <label className="block text-xs text-zinc-400">
+            Admin note
+            <textarea
+              value={adminNote}
+              onChange={(e) => setAdminNote(e.target.value)}
+              rows={2}
+              className="mt-1 w-full rounded-lg border border-white/[.12] bg-black/40 px-3 py-2 text-sm text-zinc-100"
+            />
+          </label>
+
+          <div>
+            <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-zinc-500">
+              Pairs on Toobit
+            </p>
+            <ul className="divide-y divide-white/[.06] rounded-lg border border-white/[.08]">
+              {detail.pairs.map((p) => (
+                <li
+                  key={p.symbol}
+                  className="flex items-center justify-between px-3 py-2 text-sm"
+                >
+                  <span className="font-mono text-zinc-200">{p.symbol}</span>
+                  <span className="text-xs text-zinc-500">{p.status}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          <button
+            type="button"
+            disabled={pending}
+            onClick={save}
+            className="w-full rounded-lg bg-emerald-500 py-2.5 text-sm font-semibold text-black transition hover:bg-emerald-400 disabled:opacity-50"
+          >
+            {pending ? "Saving…" : "Save changes"}
+          </button>
+        </div>
+      ) : null}
+    </main>
+  );
+}

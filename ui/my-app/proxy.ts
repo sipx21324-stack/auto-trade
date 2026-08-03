@@ -11,7 +11,7 @@ const PUBLIC_ADMIN_ROUTES = ["/adminpanel/login"];
  */
 function preferAdminSession(pathname: string, method: string): boolean {
   const p = pathname.replace(/^\/api/, "") || "/";
-  // Explicit admin controllers / routes
+  // Explicit admin controllers / routes (/funding/admin, /support/admin/…)
   if (p.includes("/admin")) return true;
   // GET /auto-subscriptions (collection) is the admin report; POST is user setAuto.
   if (

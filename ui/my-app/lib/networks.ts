@@ -63,6 +63,14 @@ export function isDepositNetwork(v: string): v is DepositNetwork {
   return (DEPOSIT_NETWORKS as string[]).includes(v);
 }
 
+/** Resolve network for a deposit row that may lack `network` (legacy TRC20). */
+export function resolveDepositNetwork(
+  network: string | null | undefined,
+): DepositNetwork {
+  if (network && isDepositNetwork(network)) return network;
+  return "trc20";
+}
+
 export function truncateAddress(addr: string | null | undefined) {
   if (!addr) return "—";
   if (addr.length <= 16) return addr;

@@ -11,10 +11,12 @@ export default function TradingSidebar({
   accounts,
   userId,
   onAccountChange,
+  demoOnly = false,
 }: {
   accounts: Account[];
   userId?: string | null;
   onAccountChange?: (account: Account | null) => void;
+  demoOnly?: boolean;
 }) {
   /** Live copy — SSR props go stale; poll keeps frozen/balance in sync with admin. */
   const [liveAccounts, setLiveAccounts] = useState<Account[]>(accounts);
@@ -48,10 +50,14 @@ export default function TradingSidebar({
       typeof userId === "string" && userId.startsWith("u:")
         ? Number(userId.slice(2))
         : null;
-    if (ownerId == null || Number.isNaN(ownerId)) return liveAccounts;
-    // Coerce — API/SSR may disagree on number vs string userId.
-    return liveAccounts.filter((a) => Number(a.userId) === ownerId);
-  }, [liveAccounts, userId]);
+    let list =
+      ownerId == null || Number.isNaN(ownerId)
+        ? liveAccounts
+        : // Coerce — API/SSR may disagree on number vs string userId.
+          liveAccounts.filter((a) => Number(a.userId) === ownerId);
+    if (demoOnly) list = list.filter((a) => a.type === "demo");
+    return list;
+  }, [liveAccounts, userId, demoOnly]);
 
   const [selectedAccount, setSelectedAccount] = useState<Account | null>(null);
 
@@ -108,6 +114,7 @@ export default function TradingSidebar({
       <AccountSelector
         accounts={ownAccounts}
         onAccountChange={handleAccountChange}
+        demoOnly={demoOnly}
       />
 
       <BetPanel account={selectedAccount} externalUserId={userId} compact />

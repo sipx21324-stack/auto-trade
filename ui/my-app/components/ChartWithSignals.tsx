@@ -23,7 +23,10 @@ import DashboardSidebar from "./DashboardSidebar";
 import SupportChatWidget from "./SupportChatWidget";
 import ConnectTelegramButton from "./ConnectTelegramButton";
 import HealthStatus from "@/app/(site)/health-status";
-import type { AutotradeSignal } from "@/lib/signals";
+import {
+  fetchActiveSignalByResolution,
+  type AutotradeSignal,
+} from "@/lib/signals";
 import type { Account } from "@/lib/types";
 import {
   DEFAULT_MARKET_SYMBOL_ID,
@@ -32,22 +35,28 @@ import {
 } from "@/lib/market-symbols";
 import { closeAllBets, getAnonymousUserId } from "@/lib/bets";
 import { readStoredTradingAccountId } from "@/lib/trading-account-storage";
+import { useSignalEvents } from "@/lib/useSignalEvents";
 import { useLanguage } from "@/lib/i18n/context";
 import { langMeta, t } from "@/lib/i18n/register";
 
 /**
  * Desktop chart-first trading desk.
- * Mobile uses /dashboard routes + MobileDeskHome (no chart).
+ * Mobile uses /dashboard routes + MobileDeskHome.
  */
 export default function ChartWithSignals({
   profile,
   accounts = [],
+  demoOnly = false,
 }: {
   profile?: import("@/lib/types").ProfileUser | null;
   accounts?: Account[];
+  demoOnly?: boolean;
 }) {
   const [signals, setSignals] = useState<AutotradeSignal[]>([]);
+  /** Direct chart feed — don’t wait for AutotradePanel’s first poll. */
+  const [chartSignal, setChartSignal] = useState<AutotradeSignal | null>(null);
   const [currentPrice, setCurrentPrice] = useState<number | null>(null);
+  const { confirmedSignals, signalExiteds } = useSignalEvents();
   const chartSymbolId = DEFAULT_MARKET_SYMBOL_ID;
   const chartSymbol = resolveMarketSymbol(chartSymbolId);
   const [railOpen, setRailOpen] = useState(true);
@@ -112,8 +121,28 @@ export default function ChartWithSignals({
     return () => clearInterval(interval);
   }, []);
 
-  const activeSignal = signals[0] ?? null;
   const chartTf = "30" as const;
+
+  const loadChartSignal = useCallback(async () => {
+    try {
+      const sig = await fetchActiveSignalByResolution(chartTf);
+      setChartSignal(sig);
+    } catch {
+      /* keep last */
+    }
+  }, [chartTf]);
+
+  useEffect(() => {
+    void loadChartSignal();
+    const id = setInterval(() => void loadChartSignal(), 5_000);
+    return () => clearInterval(id);
+  }, [loadChartSignal]);
+
+  useEffect(() => {
+    void loadChartSignal();
+  }, [confirmedSignals.length, signalExiteds.length, loadChartSignal]);
+
+  const activeSignal = signals[0] ?? chartSignal;
   const signalDirection = activeSignal?.signalType;
 
   const renderSignalColumn = () => (
@@ -125,7 +154,11 @@ export default function ChartWithSignals({
         </h2>
       </div>
       <div className="min-h-[200px] flex-1">
-        <AutotradePanel onSignalsLoaded={handleSignalsLoaded} />
+        <AutotradePanel
+          onSignalsLoaded={handleSignalsLoaded}
+          accountId={deskAccountId}
+          userId={myUserId}
+        />
       </div>
       <Link
         href={`/signals?tf=${chartTf}`}
@@ -168,6 +201,7 @@ export default function ChartWithSignals({
         accounts={accounts}
         embedded
         onAccountChange={(acc) => setDeskAccountId(acc?.id ?? null)}
+        demoOnly={demoOnly}
       />
     </section>
   );
@@ -393,7 +427,11 @@ export default function ChartWithSignals({
 
         {!railOpen && (
           <div className="sr-only" aria-hidden>
-            <AutotradePanel onSignalsLoaded={handleSignalsLoaded} />
+            <AutotradePanel
+              onSignalsLoaded={handleSignalsLoaded}
+              accountId={deskAccountId}
+              userId={myUserId}
+            />
           </div>
         )}
       </div>

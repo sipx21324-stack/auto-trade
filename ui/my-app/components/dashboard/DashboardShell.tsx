@@ -3,6 +3,8 @@
 import { useEffect, useState } from "react";
 import ChartWithSignals from "@/components/ChartWithSignals";
 import MobileDeskHome from "@/components/dashboard/MobileDeskHome";
+import MobileAppScaffold from "@/components/dashboard/MobileAppScaffold";
+import PositionsDesk from "@/components/dashboard/PositionsDesk";
 import type { Account, ProfileUser } from "@/lib/types";
 
 /**
@@ -12,9 +14,11 @@ import type { Account, ProfileUser } from "@/lib/types";
 export default function DashboardShell({
   profile,
   accounts,
+  demoOnly = false,
 }: {
   profile?: ProfileUser | null;
   accounts: Account[];
+  demoOnly?: boolean;
 }) {
   const [isDesktop, setIsDesktop] = useState<boolean | null>(null);
 
@@ -39,7 +43,30 @@ export default function DashboardShell({
   if (isDesktop) {
     return (
       <main className="relative flex h-full min-h-0 flex-1 overflow-hidden bg-background">
-        <ChartWithSignals profile={profile} accounts={accounts} />
+        <ChartWithSignals
+          profile={profile}
+          accounts={accounts}
+          demoOnly={demoOnly}
+        />
+      </main>
+    );
+  }
+
+  if (demoOnly && profile) {
+    return (
+      <main className="relative flex h-full min-h-0 flex-1 overflow-hidden bg-background">
+        <MobileAppScaffold
+          titleKey="nav.practice"
+          loggedIn
+          scroll={false}
+          padded
+        >
+          <PositionsDesk
+            profile={profile}
+            accounts={accounts}
+            demoOnly
+          />
+        </MobileAppScaffold>
       </main>
     );
   }

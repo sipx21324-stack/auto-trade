@@ -91,7 +91,10 @@ export default function MiniAssetClient({
           </div>
         ) : (
           <div className="rounded-2xl bg-white/[0.04] p-3 ring-1 ring-white/10">
-            <AutotradePanel />
+            <AutotradePanel
+              userId={userId}
+              accountId={account?.id ?? null}
+            />
           </div>
         )}
       </div>

@@ -15,15 +15,23 @@ type Profile = {
   googleId?: string | null;
 };
 
+type SecuritySection = "totp" | "kyc" | "notify" | "all";
+
+const field =
+  "w-full rounded-xl border border-border-subtle bg-transparent px-3 py-2.5 text-sm text-foreground outline-none transition placeholder:text-muted/60 focus:border-brand-500/50";
+
 export default function ProfileSecurityPanel({
   profile,
+  section = "all",
 }: {
   profile: Profile;
+  section?: SecuritySection;
 }) {
   const [p, setP] = useState(profile);
-  const [setup, setSetup] = useState<{ secret: string; otpauthUrl: string } | null>(
-    null,
-  );
+  const [setup, setSetup] = useState<{
+    secret: string;
+    otpauthUrl: string;
+  } | null>(null);
   const [code, setCode] = useState("");
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
@@ -40,9 +48,11 @@ export default function ProfileSecurityPanel({
     try {
       const res = await api.post("/auth/totp/setup");
       setSetup(res.data);
-      setMsg("Scan the QR / secret in Google Authenticator, then enter a code.");
+      setMsg(
+        "کد QR را در Google Authenticator اسکن کنید، سپس کد ۶ رقمی را وارد کنید.",
+      );
     } catch {
-      setErr("Failed to start Authenticator setup");
+      setErr("راه‌اندازی Authenticator ناموفق بود");
     } finally {
       setBusy(false);
     }
@@ -55,10 +65,10 @@ export default function ProfileSecurityPanel({
       await api.post("/auth/totp/enable", { code });
       setSetup(null);
       setCode("");
-      setMsg("Google Authenticator enabled");
+      setMsg("Google Authenticator فعال شد");
       await refresh();
     } catch {
-      setErr("Invalid code");
+      setErr("کد نامعتبر است");
     } finally {
       setBusy(false);
     }
@@ -70,10 +80,10 @@ export default function ProfileSecurityPanel({
     try {
       await api.post("/auth/totp/disable", { code });
       setCode("");
-      setMsg("Authenticator disabled");
+      setMsg("Authenticator غیرفعال شد");
       await refresh();
     } catch {
-      setErr("Could not disable — check code");
+      setErr("غیرفعال‌سازی ناموفق — کد را بررسی کنید");
     } finally {
       setBusy(false);
     }
@@ -88,10 +98,10 @@ export default function ProfileSecurityPanel({
       await api.post("/auth/kyc", fd, {
         headers: { "Content-Type": "multipart/form-data" },
       });
-      setMsg("KYC submitted — waiting for review");
+      setMsg("مدارک ارسال شد — در انتظار بررسی");
       await refresh();
     } catch {
-      setErr("KYC upload failed");
+      setErr("آپلود KYC ناموفق بود");
     } finally {
       setBusy(false);
     }
@@ -104,9 +114,9 @@ export default function ProfileSecurityPanel({
     try {
       const res = await api.patch("/auth/notify-prefs", patch);
       setP((prev) => ({ ...prev, ...res.data }));
-      setMsg("Notification prefs saved");
+      setMsg("تنظیمات اعلان ذخیره شد");
     } catch {
-      setErr("Failed to save prefs");
+      setErr("ذخیره تنظیمات ناموفق بود");
     }
   }
 
@@ -114,149 +124,191 @@ export default function ProfileSecurityPanel({
     ? `https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${encodeURIComponent(setup.otpauthUrl)}`
     : null;
 
+  const showTotp = section === "all" || section === "totp";
+  const showKyc = section === "all" || section === "kyc";
+  const showNotify = section === "all" || section === "notify";
+
   return (
-    <div className="grid gap-4 lg:grid-cols-2">
-      <section className="rounded-2xl border border-border-subtle bg-surface">
-        <header className="flex items-start gap-3 border-b border-border-subtle px-5 py-4">
-          <span className="mt-0.5 flex h-8 w-8 items-center justify-center rounded-lg bg-surface-sunken text-brand-400">
-            <KeyRound size={16} />
-          </span>
-          <div>
-            <h2 className="text-sm font-semibold">Google Authenticator</h2>
-            <p className="mt-0.5 text-[11px] text-muted">
-              Required for real-account trading. Status:{" "}
-              <strong>{p.totpEnabled ? "Enabled" : "Off"}</strong>
-            </p>
-          </div>
-        </header>
-        <div className="space-y-3 px-5 py-5">
-          {!p.totpEnabled && !setup && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={setupTotp}
-              className="rounded-lg bg-brand-500 px-3 py-2 text-xs font-semibold text-[#09090b]"
-            >
-              Set up Authenticator
-            </button>
-          )}
-          {setup && (
-            <div className="space-y-2">
-              {qrUrl && (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img src={qrUrl} alt="TOTP QR" className="rounded-lg" width={180} height={180} />
-              )}
-              <p className="break-all font-mono text-[11px] text-muted">{setup.secret}</p>
-              <input
-                value={code}
-                onChange={(e) => setCode(e.target.value)}
-                placeholder="6-digit code"
-                className="w-full rounded-lg border border-border-strong bg-transparent px-3 py-2 text-sm"
-              />
+    <div className="space-y-5">
+      {showTotp ? (
+        <section className="rounded-2xl border border-border-subtle bg-surface">
+          <header className="flex items-start gap-3 border-b border-border-subtle px-5 py-4 sm:px-6">
+            <span className="mt-0.5 flex h-9 w-9 items-center justify-center rounded-xl bg-surface-sunken text-brand-400">
+              <KeyRound size={16} />
+            </span>
+            <div>
+              <h2 className="text-sm font-semibold text-foreground">
+                Google Authenticator
+              </h2>
+              <p className="mt-0.5 text-[12px] text-muted">
+                برای معامله با حساب واقعی لازم است. وضعیت:{" "}
+                <strong className="text-foreground">
+                  {p.totpEnabled ? "فعال" : "غیرفعال"}
+                </strong>
+              </p>
+            </div>
+          </header>
+          <div className="space-y-3 px-5 py-5 sm:px-6">
+            {!p.totpEnabled && !setup && (
               <button
                 type="button"
                 disabled={busy}
-                onClick={enableTotp}
-                className="rounded-lg bg-brand-500 px-3 py-2 text-xs font-semibold text-[#09090b]"
+                onClick={setupTotp}
+                className="rounded-xl bg-brand-500 px-4 py-2.5 text-sm font-semibold text-[#09090b] transition hover:bg-brand-400 disabled:opacity-50"
               >
-                Enable
+                راه‌اندازی Authenticator
               </button>
+            )}
+            {setup && (
+              <div className="space-y-3">
+                {qrUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={qrUrl}
+                    alt="TOTP QR"
+                    className="rounded-xl border border-border-subtle"
+                    width={180}
+                    height={180}
+                  />
+                ) : null}
+                <p className="break-all font-mono text-[11px] text-muted">
+                  {setup.secret}
+                </p>
+                <input
+                  value={code}
+                  onChange={(e) => setCode(e.target.value)}
+                  placeholder="کد ۶ رقمی"
+                  dir="ltr"
+                  className={field}
+                />
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={enableTotp}
+                  className="rounded-xl bg-brand-500 px-4 py-2.5 text-sm font-semibold text-[#09090b] disabled:opacity-50"
+                >
+                  فعال‌سازی
+                </button>
+              </div>
+            )}
+            {p.totpEnabled ? (
+              <div className="space-y-3">
+                <input
+                  value={code}
+                  onChange={(e) => setCode(e.target.value)}
+                  placeholder="کد برای غیرفعال‌سازی"
+                  dir="ltr"
+                  className={field}
+                />
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={disableTotp}
+                  className="rounded-xl border border-loss-500/40 px-4 py-2.5 text-sm font-semibold text-loss-500 disabled:opacity-50"
+                >
+                  غیرفعال‌سازی
+                </button>
+              </div>
+            ) : null}
+          </div>
+        </section>
+      ) : null}
+
+      {showKyc ? (
+        <section className="rounded-2xl border border-border-subtle bg-surface">
+          <header className="flex items-start gap-3 border-b border-border-subtle px-5 py-4 sm:px-6">
+            <span className="mt-0.5 flex h-9 w-9 items-center justify-center rounded-xl bg-surface-sunken text-brand-400">
+              <ShieldCheck size={16} />
+            </span>
+            <div>
+              <h2 className="text-sm font-semibold text-foreground">
+                احراز هویت (KYC)
+              </h2>
+              <p className="mt-0.5 text-[12px] text-muted">
+                برای حساب واقعی لازم است. وضعیت:{" "}
+                <strong className="capitalize text-foreground">
+                  {p.kycStatus ?? "none"}
+                </strong>
+              </p>
             </div>
-          )}
-          {p.totpEnabled && (
-            <div className="space-y-2">
+          </header>
+          <div className="space-y-3 px-5 py-5 sm:px-6">
+            <p className="text-[12px] leading-relaxed text-muted">
+              تصویر واضح کارت شناسایی یا پاسپورت را آپلود کنید. پس از بررسی توسط
+              ادمین، وضعیت به‌روز می‌شود.
+            </p>
+            <input
+              type="file"
+              accept="image/*,.pdf"
+              disabled={busy || p.kycStatus === "approved"}
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void uploadKyc(f);
+              }}
+              className="block w-full text-xs text-muted file:me-3 file:rounded-lg file:border-0 file:bg-brand-500/20 file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-brand-400"
+            />
+            <div className="rounded-xl border border-dashed border-border-subtle px-3 py-2.5 text-[12px] text-muted">
+              تلگرام: {p.telegramId ? "متصل" : "متصل نیست"} · گوگل:{" "}
+              {p.googleId ? "متصل" : "متصل نیست"}
+            </div>
+          </div>
+        </section>
+      ) : null}
+
+      {showNotify ? (
+        <section className="rounded-2xl border border-border-subtle bg-surface">
+          <header className="flex items-start gap-3 border-b border-border-subtle px-5 py-4 sm:px-6">
+            <span className="mt-0.5 flex h-9 w-9 items-center justify-center rounded-xl bg-surface-sunken text-brand-400">
+              <Bell size={16} />
+            </span>
+            <div>
+              <h2 className="text-sm font-semibold text-foreground">
+                کانال‌های اعلان
+              </h2>
+              <p className="mt-0.5 text-[12px] text-muted">
+                اعلان سیگنال و باز/بسته شدن معاملات.
+              </p>
+            </div>
+          </header>
+          <div className="flex flex-wrap gap-5 px-5 py-5 text-sm sm:px-6">
+            <label className="flex items-center gap-2.5 text-foreground">
               <input
-                value={code}
-                onChange={(e) => setCode(e.target.value)}
-                placeholder="Code to disable"
-                className="w-full rounded-lg border border-border-strong bg-transparent px-3 py-2 text-sm"
+                type="checkbox"
+                checked={!!p.notifyTelegram}
+                onChange={(e) =>
+                  void savePrefs({ notifyTelegram: e.target.checked })
+                }
+                className="h-4 w-4 rounded border-border-subtle"
               />
-              <button
-                type="button"
-                disabled={busy}
-                onClick={disableTotp}
-                className="rounded-lg border border-loss-500/40 px-3 py-2 text-xs font-semibold text-loss-500"
-              >
-                Disable
-              </button>
-            </div>
-          )}
-        </div>
-      </section>
-
-      <section className="rounded-2xl border border-border-subtle bg-surface">
-        <header className="flex items-start gap-3 border-b border-border-subtle px-5 py-4">
-          <span className="mt-0.5 flex h-8 w-8 items-center justify-center rounded-lg bg-surface-sunken text-brand-400">
-            <ShieldCheck size={16} />
-          </span>
-          <div>
-            <h2 className="text-sm font-semibold">KYC</h2>
-            <p className="mt-0.5 text-[11px] text-muted">
-              Required for real accounts. Status:{" "}
-              <strong className="capitalize">{p.kycStatus ?? "none"}</strong>
-            </p>
+              تلگرام
+            </label>
+            <label className="flex items-center gap-2.5 text-foreground">
+              <input
+                type="checkbox"
+                checked={!!p.notifyEmail}
+                onChange={(e) =>
+                  void savePrefs({ notifyEmail: e.target.checked })
+                }
+                className="h-4 w-4 rounded border-border-subtle"
+              />
+              ایمیل
+            </label>
           </div>
-        </header>
-        <div className="space-y-3 px-5 py-5">
-          <p className="text-[11px] text-muted">
-            Upload a clear photo of your ID / passport. An admin will review it.
-          </p>
-          <input
-            type="file"
-            accept="image/*,.pdf"
-            disabled={busy || p.kycStatus === "approved"}
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) void uploadKyc(f);
-            }}
-            className="block w-full text-xs text-muted file:mr-3 file:rounded-lg file:border-0 file:bg-brand-500/20 file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-brand-400"
-          />
-          <div className="text-[11px] text-muted">
-            Telegram: {p.telegramId ? "linked" : "not linked"} · Google:{" "}
-            {p.googleId ? "linked" : "not linked"}
-          </div>
-        </div>
-      </section>
+        </section>
+      ) : null}
 
-      <section className="rounded-2xl border border-border-subtle bg-surface lg:col-span-2">
-        <header className="flex items-start gap-3 border-b border-border-subtle px-5 py-4">
-          <span className="mt-0.5 flex h-8 w-8 items-center justify-center rounded-lg bg-surface-sunken text-brand-400">
-            <Bell size={16} />
-          </span>
-          <div>
-            <h2 className="text-sm font-semibold">Alert channels</h2>
-            <p className="mt-0.5 text-[11px] text-muted">
-              Telegram bot + email for signals and trade open/close.
-            </p>
-          </div>
-        </header>
-        <div className="flex flex-wrap gap-4 px-5 py-5 text-sm">
-          <label className="flex items-center gap-2">
-            <input
-              type="checkbox"
-              checked={!!p.notifyTelegram}
-              onChange={(e) => savePrefs({ notifyTelegram: e.target.checked })}
-            />
-            Telegram
-          </label>
-          <label className="flex items-center gap-2">
-            <input
-              type="checkbox"
-              checked={!!p.notifyEmail}
-              onChange={(e) => savePrefs({ notifyEmail: e.target.checked })}
-            />
-            Email
-          </label>
-        </div>
-      </section>
-
-      {(msg || err) && (
+      {msg || err ? (
         <p
-          className={`text-xs lg:col-span-2 ${err ? "text-loss-500" : "text-profit-500"}`}
+          role="status"
+          className={`rounded-xl px-3 py-2 text-xs ${
+            err
+              ? "bg-loss-500/10 text-loss-500"
+              : "bg-profit-500/10 text-profit-500"
+          }`}
         >
           {err || msg}
         </p>
-      )}
+      ) : null}
     </div>
   );
 }

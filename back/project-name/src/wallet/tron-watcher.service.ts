@@ -68,7 +68,7 @@ export class TronWatcherService implements OnModuleInit {
         if (!txId) continue;
 
         const exists = await this.depositRepo.findOne({
-          where: { network: 'trc20', txId },
+          where: { network: 'trc20', txId, asset: 'USDT' },
         });
         if (exists) continue;
 
@@ -78,6 +78,7 @@ export class TronWatcherService implements OnModuleInit {
         const deposit = await this.depositRepo.save(
           this.depositRepo.create({
             network: 'trc20',
+            asset: 'USDT',
             txId,
             address: addr.address,
             accountId: addr.accountId,

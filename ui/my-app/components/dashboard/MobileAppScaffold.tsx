@@ -13,7 +13,8 @@ type TitleKey =
   | "dashNav.trade"
   | "dashNav.tradeFull"
   | "dashNav.ai"
-  | "dashNav.support";
+  | "dashNav.support"
+  | "nav.practice";
 
 /**
  * Standard mobile app bar — title + optional actions.
@@ -40,17 +41,17 @@ export function MobileAppBar({
   const heading = title ?? (titleKey ? t(lang, titleKey) : null);
 
   return (
-    <header className="relative z-40 flex w-full min-w-0 shrink-0 items-center gap-2 border-b border-border-subtle bg-background/90 px-3 py-2.5 backdrop-blur lg:hidden">
+    <header className="relative z-40 flex w-full min-w-0 max-w-full shrink-0 items-center gap-1.5 overflow-x-clip border-b border-border-subtle bg-background/90 px-3 py-2.5 pe-[max(0.75rem,env(safe-area-inset-right))] ps-[max(0.75rem,env(safe-area-inset-left))] backdrop-blur lg:hidden">
       <div className="min-w-0 flex-1 overflow-hidden">
         {brand && (
-          <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted">
+          <p className="truncate text-[10px] font-semibold uppercase tracking-[0.14em] text-muted">
             CELORAX
           </p>
         )}
         {heading != null && (
           <h1
-            className={`min-w-0 font-semibold text-foreground ${
-              brand ? "mt-0.5 text-sm" : "truncate text-[15px]"
+            className={`min-w-0 truncate font-semibold text-foreground ${
+              brand ? "mt-0.5 text-sm" : "text-[15px]"
             }`}
           >
             {heading}
@@ -62,8 +63,13 @@ export function MobileAppBar({
           </div>
         )}
       </div>
-      <div className="flex shrink-0 items-center gap-0.5">
-        {actions}
+      {/* Actions may shrink/clip; ⋯ stays outside so it never leaves the viewport */}
+      {actions != null && (
+        <div className="flex min-w-0 max-w-[42%] shrink items-center justify-end gap-0.5 overflow-hidden">
+          {actions}
+        </div>
+      )}
+      <div className="shrink-0">
         <MobileAppBarMenu loggedIn={loggedIn} />
       </div>
     </header>

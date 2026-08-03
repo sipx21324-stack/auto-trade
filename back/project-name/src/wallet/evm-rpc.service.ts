@@ -19,6 +19,7 @@ export interface EvmTransfer {
   to: string;
   valueRaw: string;
   blockNumber: number;
+  contract?: string;
 }
 
 @Injectable()
@@ -112,8 +113,21 @@ export class EvmRpcService {
   }
 
   async getUsdtBalance(network: EvmNetwork, address: string): Promise<number> {
+    return this.getErc20Balance(
+      network,
+      address,
+      USDT_CONTRACT[network],
+      USDT_DECIMALS[network],
+    );
+  }
+
+  async getErc20Balance(
+    network: EvmNetwork,
+    address: string,
+    contract: string,
+    decimals: number,
+  ): Promise<number> {
     try {
-      const contract = USDT_CONTRACT[network];
       const data =
         '0x70a08231' +
         address.toLowerCase().replace(/^0x/, '').padStart(64, '0');
@@ -123,11 +137,30 @@ export class EvmRpcService {
       ]);
       if (!raw || raw === '0x') return 0;
       const value = BigInt(raw);
-      const decimals = USDT_DECIMALS[network];
       return Number(value) / 10 ** decimals;
     } catch (err) {
       this.logger.error(
-        `${network} balance failed for ${address}: ${(err as Error).message}`,
+        `${network} token balance failed for ${address}: ${(err as Error).message}`,
+      );
+      return 0;
+    }
+  }
+
+  /** Native ETH / BNB balance in human units. */
+  async getNativeBalance(
+    network: EvmNetwork,
+    address: string,
+  ): Promise<number> {
+    try {
+      const hex = await this.rpc<string>(network, 'eth_getBalance', [
+        address,
+        'latest',
+      ]);
+      if (!hex || hex === '0x') return 0;
+      return Number(BigInt(hex)) / 1e18;
+    } catch (err) {
+      this.logger.error(
+        `${network} native balance failed for ${address}: ${(err as Error).message}`,
       );
       return 0;
     }
@@ -232,12 +265,14 @@ export class EvmRpcService {
   }
 
   /**
-   * Incoming USDT Transfer logs for `address`.
-   * Prefers eth_getLogs; falls back to explorer + receipts when RPCs rate-limit.
+   * Incoming ERC-20 Transfer logs for `address` and token `contract`.
+   * Prefers eth_getLogs; falls back to explorer + receipts when RPCs rate-limit
+   * (USDT / known tokens only for explorer scrape).
    */
-  async fetchIncomingTransfers(
+  async fetchIncomingTokenTransfers(
     network: EvmNetwork,
     address: string,
+    contract: string,
     fromBlockHint?: number,
     lookback = 2500,
     chunkSize = 80,
@@ -249,10 +284,10 @@ export class EvmRpcService {
         : Math.max(0, latest - lookback);
     const fromBlock = Math.max(0, Math.min(hinted, latest - lookback));
 
-    const contract = USDT_CONTRACT[network];
     const toTopic = this.addressTopic(address);
     const out: EvmTransfer[] = [];
     let logsOk = true;
+    const contractLc = contract.toLowerCase();
 
     for (let start = fromBlock; start <= latest; start += chunkSize) {
       const end = Math.min(latest, start + chunkSize - 1);
@@ -263,6 +298,7 @@ export class EvmRpcService {
             topics: string[];
             data: string;
             blockNumber: string;
+            address?: string;
           }>
         >(network, 'eth_getLogs', [
           {
@@ -282,6 +318,7 @@ export class EvmRpcService {
             to: to.toLowerCase(),
             valueRaw: BigInt(log.data || '0x0').toString(),
             blockNumber: Number.parseInt(log.blockNumber, 16),
+            contract: contractLc,
           });
         }
       } catch {
@@ -292,27 +329,58 @@ export class EvmRpcService {
 
     if (logsOk) return out;
 
-    this.logger.warn(
-      `${network} eth_getLogs rate-limited for ${address} — using explorer/receipt fallback`,
-    );
-    const viaExplorer = await this.fetchViaExplorer(network, address);
-    if (viaExplorer.length === 0 && out.length === 0) {
-      throw new Error(`${network} could not fetch transfers for ${address}`);
-    }
-    // Merge unique by txId+valueRaw
-    const seen = new Set(out.map((t) => `${t.txId}:${t.valueRaw}`));
-    for (const t of viaExplorer) {
-      const k = `${t.txId}:${t.valueRaw}`;
-      if (!seen.has(k)) {
-        seen.add(k);
-        out.push(t);
+    // Explorer fallback is USDT-oriented; only use when watching USDT contract
+    if (contractLc === USDT_CONTRACT[network].toLowerCase()) {
+      this.logger.warn(
+        `${network} eth_getLogs rate-limited for ${address} — using explorer/receipt fallback`,
+      );
+      const viaExplorer = await this.fetchViaExplorer(network, address);
+      const seen = new Set(out.map((t) => `${t.txId}:${t.valueRaw}`));
+      for (const t of viaExplorer) {
+        const k = `${t.txId}:${t.valueRaw}`;
+        if (!seen.has(k)) {
+          seen.add(k);
+          out.push({ ...t, contract: contractLc });
+        }
       }
+      if (out.length === 0) {
+        throw new Error(`${network} could not fetch transfers for ${address}`);
+      }
+    } else if (out.length === 0) {
+      throw new Error(
+        `${network} could not fetch ${contract} transfers for ${address}`,
+      );
     }
     return out;
   }
 
+  /**
+   * Incoming USDT Transfer logs for `address`.
+   * @deprecated Prefer fetchIncomingTokenTransfers
+   */
+  async fetchIncomingTransfers(
+    network: EvmNetwork,
+    address: string,
+    fromBlockHint?: number,
+    lookback = 2500,
+    chunkSize = 80,
+  ): Promise<EvmTransfer[]> {
+    return this.fetchIncomingTokenTransfers(
+      network,
+      address,
+      USDT_CONTRACT[network],
+      fromBlockHint,
+      lookback,
+      chunkSize,
+    );
+  }
+
   rawToUsdt(network: EvmNetwork, valueRaw: string): number {
     const decimals = USDT_DECIMALS[network];
+    return Number(BigInt(valueRaw)) / 10 ** decimals;
+  }
+
+  rawToHuman(valueRaw: string, decimals: number): number {
     return Number(BigInt(valueRaw)) / 10 ** decimals;
   }
 }

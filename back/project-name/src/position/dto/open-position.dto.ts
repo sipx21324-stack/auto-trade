@@ -51,10 +51,10 @@ export class OpenPositionDto {
   @Min(0)
   entryPrice?: number;
 
-  @ApiProperty({ example: 20, minimum: 1, maximum: 50 })
+  @ApiProperty({ example: 20, minimum: 1, maximum: 200 })
   @IsNumber()
   @Min(1)
-  @Max(50)
+  @Max(200)
   leverage: number;
 
   @ApiPropertyOptional({ example: 61000 })

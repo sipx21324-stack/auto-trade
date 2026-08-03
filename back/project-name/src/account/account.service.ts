@@ -4,21 +4,25 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  OnModuleInit,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { In, Repository } from 'typeorm';
 import { Account, AccountType } from './account.entity';
 import { CreateAccountDto } from './dto/create-account.dto';
 import { UpdateAccountDto } from './dto/update-account.dto';
 import { User } from '../user/user.entity';
 import { UserService } from '../user/user.service';
 import { LedgerService } from './ledger.service';
+import { FundingChallenge } from '../funding/funding-challenge.entity';
 
 export type BalanceLedgerOpts = {
   refTable?: string | null;
   refId?: number | null;
   externalTxId?: string | null;
   meta?: Record<string, unknown> | null;
+  /** Override ledger type (default bet_freeze / bet_unfreeze). */
+  ledgerType?: import('./ledger-entry.entity').LedgerType;
   /**
    * System/auto path after real prepare is ready — ledger freeze must not
    * re-block on 2FA gate (prepare already moved funds to Toobit).
@@ -27,15 +31,32 @@ export type BalanceLedgerOpts = {
 };
 
 @Injectable()
-export class AccountService {
+export class AccountService implements OnModuleInit {
   private readonly logger = new Logger(AccountService.name);
 
   constructor(
     @InjectRepository(Account)
     private readonly repo: Repository<Account>,
+    @InjectRepository(FundingChallenge)
+    private readonly fundingChallenges: Repository<FundingChallenge>,
     private readonly users: UserService,
     private readonly ledger: LedgerService,
   ) {}
+
+  async onModuleInit() {
+    // Rename legacy funding desks challenge → prop
+    try {
+      const res = await this.repo.update(
+        { type: 'challenge' as AccountType },
+        { type: 'prop' as AccountType },
+      );
+      if (res.affected && res.affected > 0) {
+        this.logger.log(`Migrated ${res.affected} account(s) challenge → prop`);
+      }
+    } catch (err) {
+      this.logger.warn(`challenge→prop migrate: ${String(err)}`);
+    }
+  }
 
   /**
    * Resolves the effective owner of an account: admins may pass `userId`
@@ -65,17 +86,34 @@ export class AccountService {
       if (!owner) throw new NotFoundException(`User #${ownerId} not found`);
     }
 
-    // One demo and one real account per user (admins included).
+    // Public create: demo/real only (one each). Prop / autotrade / copy are system-created.
     const type = (dto.type ?? 'demo') as AccountType;
-    const existingSameType = await this.repo.findOne({
-      where: { userId: ownerId, type },
-    });
-    if (existingSameType) {
-      throw new ConflictException(
-        type === 'demo'
-          ? 'شما قبلاً یک حساب دمو دارید. از همان حساب استفاده کنید.'
-          : 'شما قبلاً یک حساب واقعی دارید. از همان حساب استفاده کنید.',
+    if (
+      type === 'prop' ||
+      type === 'autotrade' ||
+      type === 'challenge' ||
+      type === 'copy'
+    ) {
+      const isAdmin = ['super_admin', 'admin'].includes(
+        requester.role?.slug ?? '',
       );
+      if (!isAdmin) {
+        throw new ForbiddenException(
+          'Prop / autotrade / copy accounts are created by the system',
+        );
+      }
+    }
+    if (type === 'demo' || type === 'real') {
+      const existingSameType = await this.repo.findOne({
+        where: { userId: ownerId, type },
+      });
+      if (existingSameType) {
+        throw new ConflictException(
+          type === 'demo'
+            ? 'شما قبلاً یک حساب دمو دارید. از همان حساب استفاده کنید.'
+            : 'شما قبلاً یک حساب واقعی دارید. از همان حساب استفاده کنید.',
+        );
+      }
     }
 
     if (type === 'real') {
@@ -92,10 +130,144 @@ export class AccountService {
     });
 
     // First account for a user becomes the active one automatically.
+    // Challenge accounts are activated by funding flow when appropriate.
     const existing = await this.repo.count({ where: { userId: ownerId } });
     if (existing === 0) account.isActive = true;
 
     return this.repo.save(account);
+  }
+
+  /**
+   * System helper: create a funding prop trading account (simulates like demo).
+   * Always owns to `opts.userId` (does not depend on admin role on the JWT).
+   * Activates it so the trader can use the prop desk immediately.
+   */
+  async createChallengeAccount(opts: {
+    userId: number;
+    label: string;
+    capital: number;
+    requester: User;
+  }): Promise<Account> {
+    const owner = await this.users.findOne(opts.userId);
+    if (!owner) throw new NotFoundException(`User #${opts.userId} not found`);
+
+    const account = this.repo.create({
+      label: opts.label,
+      type: 'prop' as AccountType,
+      balance: opts.capital,
+      currency: 'USDT',
+      isActive: false,
+      userId: opts.userId,
+    });
+
+    // Deactivate other desks, then activate this prop account.
+    await this.repo.update({ userId: opts.userId }, { isActive: false });
+    account.isActive = true;
+    const saved = await this.repo.save(account);
+    this.logger.log(
+      `Created prop account #${saved.id} for user #${opts.userId} capital=${opts.capital} (by #${opts.requester.id})`,
+    );
+    return saved;
+  }
+
+  /**
+   * System helper: create a copy-trade master desk funded from real wallet.
+   * Activates it so the trader can open futures on this account.
+   */
+  async createCopyAccount(opts: {
+    userId: number;
+    label: string;
+    capital: number;
+    requester: User;
+    /** When false, do not switch the user's active desk (follower allocate). */
+    activate?: boolean;
+  }): Promise<Account> {
+    const owner = await this.users.findOne(opts.userId);
+    if (!owner) throw new NotFoundException(`User #${opts.userId} not found`);
+    if (!(opts.capital > 0)) {
+      throw new ConflictException('Copy account capital must be > 0');
+    }
+
+    const activate = opts.activate !== false;
+
+    const account = this.repo.create({
+      label: opts.label,
+      type: 'copy' as AccountType,
+      balance: opts.capital,
+      currency: 'USDT',
+      isActive: false,
+      userId: opts.userId,
+    });
+
+    if (activate) {
+      await this.repo.update({ userId: opts.userId }, { isActive: false });
+      account.isActive = true;
+    }
+    const saved = await this.repo.save(account);
+    this.logger.log(
+      `Created copy account #${saved.id} for user #${opts.userId} capital=${opts.capital} activate=${activate} (by #${opts.requester.id})`,
+    );
+    return saved;
+  }
+
+  async findCopyAccounts(): Promise<Account[]> {
+    return this.repo.find({
+      where: { type: 'copy' as AccountType },
+      order: { createdAt: 'DESC' },
+      relations: { user: true },
+    });
+  }
+
+  /** Debit USDT from a real account; throws if insufficient. Posts ledger. */
+  async debitUsdtStrict(
+    accountId: number,
+    amount: number,
+    opts?: BalanceLedgerOpts & { reason?: string },
+  ): Promise<Account> {
+    if (!(amount > 0)) throw new ConflictException('Invalid debit amount');
+    const account = await this.findById(accountId);
+    const bal = Number(account.balance);
+    if (bal + 1e-9 < amount) {
+      throw new ConflictException(
+        `Insufficient USDT balance (need ${amount}, have ${bal})`,
+      );
+    }
+    account.balance = bal - amount;
+    await this.repo.save(account);
+    try {
+      await this.ledger.post({
+        type: opts?.ledgerType ?? 'adjustment',
+        direction: 'debit',
+        amount,
+        accountId: account.id,
+        userId: account.userId,
+        currency: 'USDT',
+        balanceAfter: Number(account.balance),
+        refTable: opts?.refTable ?? null,
+        refId: opts?.refId ?? null,
+        meta: {
+          ...(opts?.meta ?? {}),
+          reason: opts?.reason ?? 'debit',
+        },
+      });
+    } catch (err) {
+      this.logger.warn(`ledger debit failed: ${String(err)}`);
+    }
+    return account;
+  }
+
+  /** Prefer active real account with enough USDT; else any real with enough. */
+  async findPayerRealAccount(
+    userId: number,
+    minUsdt: number,
+  ): Promise<Account | null> {
+    const reals = await this.repo.find({
+      where: { userId, type: 'real' },
+      order: { isActive: 'DESC', id: 'ASC' },
+    });
+    return (
+      reals.find((a) => Number(a.balance) + 1e-9 >= minUsdt) ?? null
+    );
   }
 
   /**
@@ -111,7 +283,10 @@ export class AccountService {
 
   /** Admin panel: every account across all users. */
   async findAllAdmin(): Promise<Account[]> {
-    return this.repo.find({ order: { createdAt: 'DESC' } });
+    return this.repo.find({
+      relations: { user: true },
+      order: { createdAt: 'DESC' },
+    });
   }
 
   async findAllByUser(userId: number): Promise<Account[]> {
@@ -185,11 +360,43 @@ export class AccountService {
     }
   }
 
+  /** True when this desk is tied to a failed funding challenge. */
+  async isFundingFailedAccount(accountId: number): Promise<boolean> {
+    const hit = await this.fundingChallenges.findOne({
+      where: { accountId, status: 'failed' },
+      select: { id: true },
+    });
+    return Boolean(hit);
+  }
+
+  /**
+   * Block opens (and reactivation) on failed funding desks.
+   * `isActive` alone is not enough — the futures UI re-activates on select.
+   */
+  async assertAccountTradable(account: Account): Promise<void> {
+    if (await this.isFundingFailedAccount(account.id)) {
+      throw new ForbiddenException(
+        'This funding account has failed. Trading is permanently disabled on this desk.',
+      );
+    }
+    if (!account.isActive) {
+      throw new ForbiddenException(
+        'This trading account is inactive. Trading is disabled.',
+      );
+    }
+  }
+
   /** Loads an account without any ownership check (system context). */
   async findById(id: number): Promise<Account> {
     const account = await this.repo.findOne({ where: { id } });
     if (!account) throw new NotFoundException(`Account #${id} not found`);
     return account;
+  }
+
+  /** Batch load by ids (system/admin context). Missing ids are skipped. */
+  async findByIds(ids: number[]): Promise<Account[]> {
+    if (ids.length === 0) return [];
+    return this.repo.find({ where: { id: In(ids) } });
   }
 
   /** Adjusts an account balance without an ownership check (system context). */
@@ -198,6 +405,54 @@ export class AccountService {
     account.balance = Number(account.balance) + delta;
     if (account.balance < 0) account.balance = 0;
     await this.repo.save(account);
+  }
+
+  /** Credit/debit a currency wallet: USDT | EUR | GBP | ETH | BTC | GOLD. */
+  async addAssetBalance(
+    id: number,
+    asset: 'USDT' | 'EUR' | 'GBP' | 'ETH' | 'BTC' | 'GOLD',
+    delta: number,
+  ): Promise<void> {
+    if (!(Number.isFinite(delta) && delta !== 0)) return;
+    const account = await this.findById(id);
+    if (asset === 'EUR') {
+      account.balanceEur = Math.max(0, Number(account.balanceEur ?? 0) + delta);
+    } else if (asset === 'GBP') {
+      account.balanceGbp = Math.max(0, Number(account.balanceGbp ?? 0) + delta);
+    } else if (asset === 'ETH') {
+      account.balanceEth = Math.max(0, Number(account.balanceEth ?? 0) + delta);
+    } else if (asset === 'BTC') {
+      account.balanceBtc = Math.max(0, Number(account.balanceBtc ?? 0) + delta);
+    } else if (asset === 'GOLD') {
+      account.balanceGold = Math.max(
+        0,
+        Number(account.balanceGold ?? 0) + delta,
+      );
+    } else {
+      account.balance = Math.max(0, Number(account.balance) + delta);
+    }
+    await this.repo.save(account);
+  }
+
+  /** Read a single asset balance. */
+  getAssetBalance(
+    account: {
+      balance: unknown;
+      balanceEur?: unknown;
+      balanceGbp?: unknown;
+      balanceEth?: unknown;
+      balanceBtc?: unknown;
+      balanceGold?: unknown;
+    },
+    asset: string,
+  ): number {
+    const a = asset.toUpperCase();
+    if (a === 'EUR') return Number(account.balanceEur ?? 0);
+    if (a === 'GBP') return Number(account.balanceGbp ?? 0);
+    if (a === 'ETH') return Number(account.balanceEth ?? 0);
+    if (a === 'BTC' || a === 'WBTC') return Number(account.balanceBtc ?? 0);
+    if (a === 'GOLD' || a === 'PAXG') return Number(account.balanceGold ?? 0);
+    return Number(account.balance ?? 0);
   }
 
   /**
@@ -221,7 +476,7 @@ export class AccountService {
     await this.repo.save(account);
     try {
       await this.ledger.post({
-        type: 'bet_freeze',
+        type: opts?.ledgerType ?? 'bet_freeze',
         direction: 'debit',
         amount,
         accountId: account.id,
@@ -234,7 +489,7 @@ export class AccountService {
         meta: opts?.meta ?? null,
       });
     } catch (err) {
-      this.logger.warn(`ledger bet_freeze failed: ${String(err)}`);
+      this.logger.warn(`ledger freeze failed: ${String(err)}`);
     }
     return true;
   }
@@ -254,7 +509,7 @@ export class AccountService {
     if (unfreeze > 0) {
       try {
         await this.ledger.post({
-          type: 'bet_unfreeze',
+          type: opts?.ledgerType ?? 'bet_unfreeze',
           direction: 'credit',
           amount: unfreeze,
           accountId: account.id,
@@ -267,7 +522,7 @@ export class AccountService {
           meta: opts?.meta ?? null,
         });
       } catch (err) {
-        this.logger.warn(`ledger bet_unfreeze failed: ${String(err)}`);
+        this.logger.warn(`ledger unfreeze failed: ${String(err)}`);
       }
     }
   }
@@ -332,6 +587,11 @@ export class AccountService {
     const account = await this.findOwned(id, requester);
 
     if (dto.isActive === true) {
+      if (await this.isFundingFailedAccount(account.id)) {
+        throw new ForbiddenException(
+          'Cannot activate a failed funding account. Trading on this desk is disabled.',
+        );
+      }
       await this.repo.update(
         { userId: account.userId },
         { isActive: false },

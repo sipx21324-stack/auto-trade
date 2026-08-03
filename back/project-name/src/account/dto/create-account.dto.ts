@@ -15,10 +15,13 @@ export class CreateAccountDto {
   @IsString()
   label: string;
 
-  @ApiPropertyOptional({ enum: ['demo', 'real'], example: 'demo' })
+  @ApiPropertyOptional({
+    enum: ['demo', 'real', 'prop', 'autotrade', 'copy'],
+    example: 'demo',
+  })
   @IsOptional()
-  @IsIn(['demo', 'real'])
-  type?: 'demo' | 'real';
+  @IsIn(['demo', 'real', 'prop', 'autotrade', 'copy'])
+  type?: 'demo' | 'real' | 'prop' | 'autotrade' | 'copy';
 
   @ApiPropertyOptional({ example: 10000 })
   @IsOptional()

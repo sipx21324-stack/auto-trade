@@ -8,10 +8,18 @@ import { TransactionService } from './transaction.service';
 import { LedgerEntry } from './ledger-entry.entity';
 import { LedgerService } from './ledger.service';
 import { UserModule } from '../user/user.module';
+import { User } from '../user/user.entity';
+import { FundingChallenge } from '../funding/funding-challenge.entity';
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([Account, Transaction, LedgerEntry]),
+    TypeOrmModule.forFeature([
+      Account,
+      Transaction,
+      LedgerEntry,
+      User,
+      FundingChallenge,
+    ]),
     UserModule,
   ],
   controllers: [AccountController],

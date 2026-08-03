@@ -20,24 +20,41 @@ import { ToobitService } from '../toobit/toobit.service';
 import { ExchangeOpsService } from './exchange-ops.service';
 import {
   DEPOSIT_NETWORKS,
+  DepositAsset,
   DepositNetwork,
+  ERC20_EXTRA_TOKENS,
   EXPLORER_ADDRESS_URL,
   EXPLORER_TX_URL,
+  NETWORK_ASSETS,
   NETWORK_LABELS,
   creditNote,
   isDepositNetwork,
 } from './networks';
+
+export type AssetOnChainBalances = Partial<Record<DepositAsset, number>>;
 
 export type NetworkDepositStatus = {
   network: DepositNetwork;
   label: string;
   address: string | null;
   onChainUsdt: number;
+  /** Per-asset on-chain balances for this deposit address. */
+  onChainAssets: AssetOnChainBalances;
+  /** Assets accepted on this network. */
+  assets: DepositAsset[];
   explorerUrl: string | null;
 };
 
 export type AccountDepositStatus = {
+  /** USDT trading wallet */
   accountBalance: number;
+  /** Separate EUR wallet */
+  balanceEur: number;
+  /** Separate GBP wallet */
+  balanceGbp: number;
+  balanceEth: number;
+  balanceBtc: number;
+  balanceGold: number;
   networks: NetworkDepositStatus[];
   /** @deprecated Prefer networks[]. Kept for older clients (TRC20). */
   address: string | null;
@@ -77,7 +94,7 @@ export class WalletService {
     private readonly config: ConfigService,
   ) {
     const raw = (this.config.get<string>('WALLET_NETWORKS') ??
-      'trc20,bep20,erc20')
+      'trc20,bep20,erc20,solana')
       .split(',')
       .map((s) => s.trim().toLowerCase())
       .filter(isDepositNetwork);
@@ -125,15 +142,27 @@ export class WalletService {
   ): Promise<AccountDepositStatus> {
     const account = await this.accounts.findById(accountId);
     const accountBalance = Number(account.balance ?? 0);
+    const balanceEur = Number(account.balanceEur ?? 0);
+    const balanceGbp = Number(account.balanceGbp ?? 0);
+    const balanceEth = Number(account.balanceEth ?? 0);
+    const balanceBtc = Number(account.balanceBtc ?? 0);
+    const balanceGold = Number(account.balanceGold ?? 0);
 
     if (account.type !== 'real') {
       return {
         accountBalance,
+        balanceEur,
+        balanceGbp,
+        balanceEth,
+        balanceBtc,
+        balanceGold,
         networks: this.enabledNetworks.map((n) => ({
           network: n,
           label: NETWORK_LABELS[n],
           address: null,
           onChainUsdt: 0,
+          onChainAssets: {},
+          assets: NETWORK_ASSETS[n],
           explorerUrl: null,
         })),
         address: null,
@@ -148,27 +177,49 @@ export class WalletService {
     let trc20Trx = 0;
 
     for (const network of this.enabledNetworks) {
-      const row = await this.getOrAssignAddress(accountId, network);
-      const onChainUsdt = await this.getOnChainUsdt(network, row.address);
-      let onChainTrx = 0;
-      if (network === 'trc20') {
-        const bal = await this.tron.getBalance(row.address);
-        onChainTrx = bal.trx;
-        trc20Address = row.address;
-        trc20Usdt = onChainUsdt;
-        trc20Trx = onChainTrx;
+      try {
+        const row = await this.getOrAssignAddress(accountId, network);
+        const onChainAssets = await this.getOnChainAssets(network, row.address);
+        let onChainTrx = 0;
+        if (network === 'trc20') {
+          const bal = await this.tron.getBalance(row.address);
+          onChainTrx = bal.trx;
+          trc20Address = row.address;
+          trc20Usdt = onChainAssets.USDT ?? 0;
+          trc20Trx = onChainTrx;
+        }
+        networks.push({
+          network,
+          label: NETWORK_LABELS[network],
+          address: row.address,
+          onChainUsdt: onChainAssets.USDT ?? 0,
+          onChainAssets,
+          assets: NETWORK_ASSETS[network],
+          explorerUrl: EXPLORER_ADDRESS_URL[network](row.address),
+        });
+      } catch (err) {
+        this.logger.error(
+          `deposit-status ${network} account#${accountId}: ${(err as Error).message}`,
+        );
+        networks.push({
+          network,
+          label: NETWORK_LABELS[network],
+          address: null,
+          onChainUsdt: 0,
+          onChainAssets: {},
+          assets: NETWORK_ASSETS[network],
+          explorerUrl: null,
+        });
       }
-      networks.push({
-        network,
-        label: NETWORK_LABELS[network],
-        address: row.address,
-        onChainUsdt,
-        explorerUrl: EXPLORER_ADDRESS_URL[network](row.address),
-      });
     }
 
     return {
       accountBalance,
+      balanceEur,
+      balanceGbp,
+      balanceEth,
+      balanceBtc,
+      balanceGold,
       networks,
       address: trc20Address,
       onChainUsdt: trc20Usdt,
@@ -176,10 +227,68 @@ export class WalletService {
     };
   }
 
+  private async getOnChainAssets(
+    network: DepositNetwork,
+    address: string,
+  ): Promise<AssetOnChainBalances> {
+    const out: AssetOnChainBalances = {};
+    if (network === 'solana') {
+      out.SOL = await this.getSolanaBalance(address);
+      return out;
+    }
+    if (network === 'trc20') {
+      out.USDT = (await this.tron.getBalance(address)).usdt;
+      return out;
+    }
+    const evmNet = network as EvmNetwork;
+    out.USDT = await this.evm.getUsdtBalance(evmNet, address);
+    if (network === 'erc20') {
+      out.ETH = await this.evm.getNativeBalance(evmNet, address);
+      for (const t of ERC20_EXTRA_TOKENS) {
+        out[t.asset] = await this.evm.getErc20Balance(
+          evmNet,
+          address,
+          t.contract,
+          t.decimals,
+        );
+      }
+    }
+    return out;
+  }
+
+  private async getSolanaBalance(address: string): Promise<number> {
+    const rpc =
+      this.config.get<string>('SOL_RPC_URL') ??
+      'https://api.mainnet-beta.solana.com';
+    try {
+      const res = await fetch(rpc, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'getBalance',
+          params: [address],
+        }),
+      });
+      const json = (await res.json()) as {
+        result?: { value?: number };
+      };
+      const lamports = Number(json.result?.value ?? 0);
+      return lamports / 1e9;
+    } catch (err) {
+      this.logger.warn(
+        `SOL balance failed for ${address}: ${(err as Error).message}`,
+      );
+      return 0;
+    }
+  }
+
   private async getOnChainUsdt(
     network: DepositNetwork,
     address: string,
   ): Promise<number> {
+    if (network === 'solana') return 0;
     if (network === 'trc20') {
       return (await this.tron.getBalance(address)).usdt;
     }
@@ -334,23 +443,43 @@ export class WalletService {
     if (deposit.status === 'credited') return;
 
     const network = (deposit.network ?? 'trc20') as DepositNetwork;
+    const asset = (
+      (deposit.asset ?? 'USDT') as string
+    ).toUpperCase() as DepositAsset;
     const account = await this.accounts.findById(deposit.accountId);
+
+    if (asset === 'SOL') {
+      // SOL ledger column not yet on Account — mark credited for history only
+      this.logger.warn(
+        `SOL deposit #${deposit.id} recorded but SOL ledger not live yet`,
+      );
+      deposit.status = 'credited';
+      await this.depositRepo.save(deposit);
+      return;
+    }
+
+    const currency =
+      asset === 'ETH' || asset === 'BTC' || asset === 'GOLD' || asset === 'USDT'
+        ? asset
+        : 'USDT';
+
     await this.transactions.systemDeposit(
       account.id,
       Number(deposit.amount),
-      creditNote(network, deposit.txId),
+      creditNote(network, currency, deposit.txId),
       {
         refTable: 'wallet_deposits',
         refId: deposit.id,
         externalTxId: deposit.txId,
-        meta: { network },
+        currency,
+        meta: { network, asset: currency },
       },
     );
 
     deposit.status = 'credited';
     await this.depositRepo.save(deposit);
     this.logger.log(
-      `Credited ${deposit.amount} USDT (${network}) to account #${account.id} (tx ${deposit.txId})`,
+      `Credited ${deposit.amount} ${currency} (${network}) to account #${account.id} (tx ${deposit.txId})`,
     );
   }
 
@@ -389,7 +518,7 @@ export class WalletService {
       }
 
       let deposit = await this.depositRepo.findOne({
-        where: { network, txId: t.txId },
+        where: { network, txId: t.txId, asset: 'USDT' },
       });
       if (!deposit) {
         const amount = this.evm.rawToUsdt(network, t.valueRaw);
@@ -397,6 +526,7 @@ export class WalletService {
         deposit = await this.depositRepo.save(
           this.depositRepo.create({
             network,
+            asset: 'USDT',
             txId: t.txId,
             address: row.address.toLowerCase(),
             accountId: row.accountId,

@@ -3,21 +3,20 @@
 import { useEffect, useState } from "react";
 
 /**
- * Live BTC mark for PnL / terminal.
- * Prefer Toobit futures mark (same book as live Auto fills) so user PnL
- * tracks the exchange instead of LBank spot basis.
+ * Live futures mark for PnL / terminal.
+ * Prefer Toobit futures mark so user PnL tracks the exchange.
  */
 const REST_BASE =
   process.env.NEXT_PUBLIC_API_URL ??
   (typeof window !== "undefined" ? "" : "http://localhost:5000");
 
-const MARK_PATH = "/toobit/market/mark-price?symbol=BTC-SWAP-USDT";
-
-export function useLivePrice(): number | null {
+export function useLivePrice(symbol = "BTC-SWAP-USDT"): number | null {
   const [price, setPrice] = useState<number | null>(null);
+  const contract = symbol.trim().toUpperCase() || "BTC-SWAP-USDT";
 
   useEffect(() => {
     let active = true;
+    setPrice(null);
 
     const apply = (p: number | null) => {
       if (active && p != null && Number.isFinite(p) && p > 0) setPrice(p);
@@ -25,11 +24,11 @@ export function useLivePrice(): number | null {
 
     const poll = async () => {
       try {
-        // Prefer same-origin /api rewrite when in browser.
+        const path = `/toobit/market/mark-price?symbol=${encodeURIComponent(contract)}`;
         const url =
           typeof window !== "undefined"
-            ? `/api${MARK_PATH}`
-            : `${REST_BASE}${MARK_PATH}`;
+            ? `/api${path}`
+            : `${REST_BASE}${path}`;
         const res = await fetch(url, { cache: "no-store" });
         if (!res.ok) return;
         const data = (await res.json()) as { price?: string | number };
@@ -46,7 +45,7 @@ export function useLivePrice(): number | null {
       active = false;
       clearInterval(pollTimer);
     };
-  }, []);
+  }, [contract]);
 
   return price;
 }

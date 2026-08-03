@@ -53,6 +53,73 @@
   font-display: swap;
 }
 
+@font-face {
+  font-family: "Kalameh";
+  src: url("/fonts/kalame/KalamehWeb-Black.woff2") format("woff2"),
+       url("/fonts/kalame/KalamehWeb-Black.woff") format("woff"),
+       url("/fonts/kalame/KalamehWeb-Black.ttf") format("truetype");
+  font-weight: 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* ============================================================
+ * IRANSansX — UI body for Persian / Arabic (and Latin fallback)
+ * ============================================================ */
+@font-face {
+  font-family: "IRANSansX";
+  src: url("/fonts/iransans/woff2/IRANSansX-Light.woff2") format("woff2"),
+       url("/fonts/iransans/woff/IRANSansX-Light.woff") format("woff");
+  font-weight: 300;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "IRANSansX";
+  src: url("/fonts/iransans/woff2/IRANSansX-Regular.woff2") format("woff2"),
+       url("/fonts/iransans/woff/IRANSansX-Regular.woff") format("woff");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "IRANSansX";
+  src: url("/fonts/iransans/woff2/IRANSansX-Medium.woff2") format("woff2"),
+       url("/fonts/iransans/woff/IRANSansX-Medium.woff") format("woff");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "IRANSansX";
+  src: url("/fonts/iransans/woff2/IRANSansX-DemiBold.woff2") format("woff2"),
+       url("/fonts/iransans/woff/IRANSansX-DemiBold.woff") format("woff");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "IRANSansX";
+  src: url("/fonts/iransans/woff2/IRANSansX-Bold.woff2") format("woff2"),
+       url("/fonts/iransans/woff/IRANSansX-Bold.woff") format("woff");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "IRANSansX";
+  src: url("/fonts/iransans/woff2/IRANSansX-ExtraBold.woff2") format("woff2"),
+       url("/fonts/iransans/woff/IRANSansX-ExtraBold.woff") format("woff");
+  font-weight: 800;
+  font-style: normal;
+  font-display: swap;
+}
+
 /*
  * ============================================================
  * CELORAX · 2026 crypto terminal
@@ -63,6 +130,15 @@
  */
 
 :root {
+  /* Typography roles
+   * - IRANSansX → UI / body (fa, ar, and general)
+   * - Kalameh   → Persian/Arabic display headlines
+   * - Oxanium   → Latin brand / LTR display (--font-body / --font-display from next/font)
+   * - Geist Mono → prices / tabular
+   */
+  --font-fa-body: "IRANSansX", "Kalameh", sans-serif;
+  --font-fa-display: "Kalameh", "IRANSansX", sans-serif;
+
   /* Brand green — #04ac79 */
   --brand-50: #e8faf3;
   --brand-100: #c5f2e0;
@@ -147,8 +223,9 @@
   --color-warn-400: var(--warn-400);
   --color-warn-500: var(--warn-500);
 
-  --font-sans: var(--font-body);
+  --font-sans: "IRANSansX", var(--font-body), "Kalameh", ui-sans-serif, system-ui, sans-serif;
   --font-mono: var(--font-geist-mono);
+  /* Oxanium from next/font on <html> (--font-display) */
   --font-display: var(--font-display);
 }
 
@@ -163,7 +240,7 @@ html {
 body {
   background: var(--background);
   color: var(--foreground);
-  font-family: var(--font-body), "Kalameh", Arial, Helvetica, sans-serif;
+  font-family: "IRANSansX", "Kalameh", var(--font-body), Arial, Helvetica, sans-serif;
   background-image:
     radial-gradient(ellipse 70% 42% at 50% -22%, rgb(4 172 121 / 0.1), transparent 58%),
     radial-gradient(ellipse 45% 30% at 100% 0%, rgb(56 189 248 / 0.04), transparent 50%);
@@ -175,12 +252,29 @@ body {
 [dir="rtl"] button,
 [dir="rtl"] textarea,
 [dir="rtl"] select {
-  font-family: "Kalameh", var(--font-body), Arial, Helvetica, sans-serif;
+  font-family: "IRANSansX", "Kalameh", Arial, Helvetica, sans-serif;
+}
+
+/* Persian/Arabic display — Kalameh for headlines */
+.font-fa-display,
+[dir="rtl"] h1,
+[dir="rtl"] h2,
+[dir="rtl"] h3 {
+  font-family: "Kalameh", "IRANSansX", sans-serif;
+}
+
+/* Latin brand marks (CELORAX wordmark) */
+.font-latin-display {
+  font-family: var(--font-display), "IRANSansX", "Kalameh", sans-serif;
 }
 
 @keyframes ambient-drift {
   0%, 100% { transform: translate(-50%, 0) scale(1); }
   50% { transform: translate(-45%, 2%) scale(1.06); }
+}
+@keyframes fadeUp {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 .ambient-glow {
   animation: ambient-drift 16s ease-in-out infinite;
@@ -259,6 +353,28 @@ body {
   }
 }
 
+/* Trading terminal: Close blink when position hits RR 1:1 (+1R) */
+@keyframes close-rr-blink {
+  0%,
+  100% {
+    opacity: 1;
+    filter: brightness(1);
+    box-shadow:
+      0 0 0 0 rgb(16 185 129 / 0.55),
+      0 0 12px 0 rgb(16 185 129 / 0.35);
+  }
+  50% {
+    opacity: 0.55;
+    filter: brightness(1.25);
+    box-shadow:
+      0 0 0 6px rgb(16 185 129 / 0),
+      0 0 22px 2px rgb(16 185 129 / 0.55);
+  }
+}
+.close-btn-rr-blink {
+  animation: close-rr-blink 0.85s ease-in-out infinite;
+}
+
 @keyframes landing-cta-pulse {
   0%,
   100% {
@@ -298,16 +414,121 @@ body {
   animation: landing-cta-pulse 3.2s ease-in-out infinite;
 }
 
+@keyframes landing-desk-draw {
+  from {
+    stroke-dashoffset: 480;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes landing-desk-close-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgb(4 172 121 / 0.35);
+  }
+  50% {
+    box-shadow: 0 0 22px 0 rgb(4 172 121 / 0.3);
+  }
+}
+
+@keyframes landing-fade-in-soft {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.landing-desk-line path:first-of-type {
+  stroke-dasharray: 480;
+  animation: landing-desk-draw 2.4s cubic-bezier(0.22, 1, 0.36, 1) 0.3s both;
+}
+
+.landing-desk-close {
+  animation: landing-desk-close-pulse 2.8s ease-in-out infinite;
+}
+
+.landing-fade-in-soft {
+  animation: landing-fade-in-soft 1s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes landing-board-live {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.35;
+    transform: scale(0.85);
+  }
+}
+
+@keyframes landing-board-flash {
+  0% {
+    color: var(--profit-400);
+    transform: translateY(0);
+  }
+  40% {
+    color: #fff;
+    transform: translateY(-1px);
+  }
+  100% {
+    color: var(--profit-500);
+    transform: translateY(0);
+  }
+}
+
+.landing-board-live {
+  animation: landing-board-live 1.6s ease-in-out infinite;
+}
+
+.landing-board-flash {
+  animation: landing-board-flash 0.65s ease-out;
+}
+
+.landing-board-row {
+  transition: background-color 0.35s ease;
+}
+
+/* Landing page — section rhythm */
+.landing-root {
+  --landing-gutter: clamp(1.25rem, 4vw, 2.5rem);
+}
+
+.landing-desk {
+  box-shadow:
+    inset 0 1px 0 0 rgb(255 255 255 / 0.05),
+    0 0 0 1px rgb(4 172 121 / 0.04),
+    0 24px 64px -28px rgb(0 0 0 / 0.7);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .landing-fade-up,
   .landing-hero-media,
   .landing-scanline,
-  .landing-cta-pulse {
+  .landing-cta-pulse,
+  .landing-board-live,
+  .landing-board-flash,
+  .landing-desk-line path:first-of-type,
+  .landing-desk-close,
+  .landing-fade-in-soft,
+  .close-btn-rr-blink {
     animation: none !important;
   }
 
-  .landing-fade-up {
+  .landing-fade-up,
+  .landing-fade-in-soft {
     opacity: 1;
+  }
+
+  .landing-desk-line path:first-of-type {
+    stroke-dasharray: none;
   }
 }
 
@@ -326,4 +547,112 @@ body {
 
 .safe-pb {
   padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+@keyframes funding-pool-in {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.funding-pool-in {
+  opacity: 0;
+  animation: funding-pool-in 0.7s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .funding-pool-in {
+    opacity: 1;
+    animation: none;
+  }
+}
+
+@keyframes market-marquee {
+  0% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+@keyframes market-marquee-rtl {
+  0% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(50%);
+  }
+}
+
+.market-marquee {
+  animation: market-marquee 48s linear infinite;
+}
+
+.market-marquee:hover {
+  animation-play-state: paused;
+}
+
+[dir="rtl"] .market-marquee {
+  animation-name: market-marquee-rtl;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .market-marquee {
+    animation: none !important;
+  }
+}
+
+@keyframes skeleton-shimmer {
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .before\:animate-\[skeleton-shimmer_1\.6s_ease-in-out_infinite\]::before,
+  [class*="skeleton-shimmer"]::before {
+    animation: none !important;
+  }
+}
+
+
+/* Bullet chat (danmaku) over futures chart */
+@keyframes bullet-slide {
+  0% {
+    transform: translateX(0);
+    opacity: 0;
+  }
+  4% {
+    opacity: 1;
+  }
+  92% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(calc(-100vw - 120%));
+    opacity: 0.85;
+  }
+}
+
+.bullet-fly {
+  left: 100%;
+  white-space: nowrap;
+  animation-name: bullet-slide;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+  will-change: transform, opacity;
+  pointer-events: none;
+  z-index: 50;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bullet-fly {
+    animation-duration: 8s !important;
+  }
 }

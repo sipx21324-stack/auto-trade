@@ -202,3 +202,108 @@ export async function toobitBtcOrder(input: {
     }),
   });
 }
+
+export type LbankPreview = {
+  accountId: number;
+  network: string;
+  fromAddress: string;
+  onChainUsdt: number;
+  nativeBalance: number;
+  nativeSymbol: string;
+  lbankSpotUsdt: number;
+  lbankDeposit: {
+    address: string;
+    networkName: string;
+  };
+};
+
+export async function previewTransferToLbank(
+  accountId: number,
+  network: "bep20" | "erc20" = "bep20",
+) {
+  return adminFetch(
+    `/wallet/admin/transfer-to-lbank/preview?accountId=${accountId}&network=${network}`,
+  );
+}
+
+export async function transferToLbank(input: {
+  accountId: number;
+  network?: "bep20" | "erc20";
+  amount: number;
+}) {
+  const res = await adminFetch("/wallet/admin/transfer-to-lbank", {
+    method: "POST",
+    body: JSON.stringify({
+      accountId: input.accountId,
+      network: input.network ?? "bep20",
+      amount: input.amount,
+    }),
+  });
+  if (res.ok) {
+    revalidatePath(`/adminpanel/accounts/${input.accountId}/wallet-log`);
+  }
+  return res;
+}
+
+export async function getLbankSpotBalance() {
+  return adminFetch("/market/admin/lbank-spot");
+}
+
+/** buy: amount = USDT to spend; sell: amount = BTC quantity */
+export async function lbankBtcOrder(input: {
+  side: "buy" | "sell";
+  amount: number;
+}) {
+  return adminFetch("/market/admin/lbank-order", {
+    method: "POST",
+    body: JSON.stringify({
+      symbol: "btc_usdt",
+      side: input.side,
+      amount: input.amount,
+    }),
+  });
+}
+
+/** Admin: manually credit or debit ledger USDT for an account. */
+export async function adminManualLedgerAdjust(input: {
+  accountId: number;
+  amount: number;
+  kind: "deposit" | "withdrawal";
+  note: string;
+}) {
+  const amount = Number(input.amount);
+  if (!(amount > 0) || !Number.isFinite(amount)) {
+    return { ok: false as const, error: "Enter a valid amount greater than 0" };
+  }
+  if (!Number.isFinite(input.accountId) || input.accountId <= 0) {
+    return { ok: false as const, error: "Invalid account" };
+  }
+
+  const note = String(input.note ?? "").trim();
+  if (!note) {
+    return {
+      ok: false as const,
+      error: "Note is required (e.g. Admin manual credit)",
+    };
+  }
+
+  const path =
+    input.kind === "deposit"
+      ? `/accounts/${input.accountId}/deposit`
+      : `/accounts/${input.accountId}/withdraw`;
+
+  const res = await adminFetch(path, {
+    method: "POST",
+    body: JSON.stringify({
+      amount,
+      currency: "USDT",
+      note,
+    }),
+  });
+
+  if (res.ok) {
+    revalidatePath(`/adminpanel/accounts/${input.accountId}/wallet-log`);
+    revalidatePath("/adminpanel/accounts");
+  }
+  return res;
+}

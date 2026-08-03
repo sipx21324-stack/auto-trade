@@ -1,24 +1,23 @@
-import { notFound } from "next/navigation";
-import { fetchDepositStatus } from "./actions";
-import DepositClient from "./DepositClient";
+import type { Metadata } from "next";
+import { redirect } from "next/navigation";
+import { requireOwnedWalletAccount } from "@/lib/wallet-access";
 
-export default async function DepositPage({
+export const metadata: Metadata = {
+  title: "Wallet — CELORAX",
+  description: "CELORAX wallet",
+};
+
+/**
+ * Legacy URL `/wallet/:id` — verify ownership then send user to opaque `/wallet`.
+ * Foreign IDs return 404 (no existence leak).
+ */
+export default async function LegacyWalletAccountPage({
   params,
 }: {
   params: Promise<{ accountId?: string }>;
 }) {
   const { accountId: rawId } = await params;
   const accountId = Number(rawId ?? NaN);
-
-  if (!Number.isFinite(accountId) || accountId <= 0) {
-    notFound();
-  }
-
-  const initial = await fetchDepositStatus(accountId);
-
-  return (
-    <main className="min-h-full">
-      <DepositClient accountId={accountId} initial={initial} />
-    </main>
-  );
+  await requireOwnedWalletAccount(accountId, "/wallet");
+  redirect("/wallet");
 }

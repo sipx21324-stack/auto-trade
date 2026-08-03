@@ -57,6 +57,14 @@ export class AccountController {
     return this.service.findAllAdmin();
   }
 
+  @Get('admin/withdrawals')
+  @UseGuards(RolesGuard)
+  @Roles('super_admin', 'admin')
+  @ApiOperation({ summary: 'Admin: list withdrawal request log' })
+  listWithdrawalsAdmin() {
+    return this.transactions.listWithdrawalsAdmin();
+  }
+
   @Get(':id')
   @ApiOperation({ summary: 'Get a single account (owner or admin)' })
   @ApiResponse({ status: 200, type: Account })

@@ -50,11 +50,18 @@ export async function depositIntoAccount(
 export async function withdrawFromAccount(
   accountId: number,
   amount: number,
-  currency = "USDT",
+  opts?: {
+    currency?: string;
+    note?: string;
+  },
 ): Promise<Transaction> {
   const res = await authedFetch(`/accounts/${accountId}/withdraw`, {
     method: "POST",
-    body: JSON.stringify({ amount, currency }),
+    body: JSON.stringify({
+      amount,
+      currency: opts?.currency ?? "USDT",
+      ...(opts?.note ? { note: opts.note } : {}),
+    }),
   });
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { message?: string };

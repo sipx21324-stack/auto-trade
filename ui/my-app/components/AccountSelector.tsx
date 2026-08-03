@@ -170,9 +170,12 @@ function FundForm({
 export default function AccountSelector({
   accounts,
   onAccountChange,
+  demoOnly = false,
 }: {
   accounts: Account[];
   onAccountChange?: (account: Account | null) => void;
+  /** Practice desk — only demo accounts; hide real create. */
+  demoOnly?: boolean;
 }) {
   const { lang } = useLanguage();
   const router = useRouter();
@@ -264,7 +267,7 @@ export default function AccountSelector({
 
   const hasDemo = accounts.some((a) => a.type === "demo");
   const hasReal = accounts.some((a) => a.type === "real");
-  const canCreateMore = !hasDemo || !hasReal;
+  const canCreateMore = demoOnly ? !hasDemo : !hasDemo || !hasReal;
   const needsFunds =
     !!active && Number(active.balance) <= 0 && active.type === "demo";
 
@@ -305,8 +308,13 @@ export default function AccountSelector({
     accounts.find((a) => a.id === pendingFundAccountId) ??
     (mode === "fund" ? active : undefined);
 
-  const typeLabel = (type: string) =>
-    type === "real" ? t(lang, "account.typeReal") : t(lang, "account.typeDemo");
+  const typeLabel = (type: string) => {
+    if (type === "real") return t(lang, "account.typeReal");
+    if (type === "prop" || type === "challenge")
+      return t(lang, "account.typeProp");
+    if (type === "autotrade") return t(lang, "account.typeAutotrade");
+    return t(lang, "account.typeDemo");
+  };
 
   function openFund(accountId: number) {
     setPendingFundAccountId(accountId);
@@ -439,7 +447,7 @@ export default function AccountSelector({
               </button>
             ) : (
               <Link
-                href={`/wallet/${active.id}`}
+                href="/wallet"
                 className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-amber-500/90 py-2 text-[12px] font-semibold text-[#09090b] transition hover:bg-amber-400"
               >
                 <Plus size={14} strokeWidth={2.4} />
@@ -476,6 +484,15 @@ export default function AccountSelector({
             {accounts.map((a) => {
               const selected = a.id === active?.id;
               const real = a.type === "real";
+              const prop = a.type === "prop" || a.type === "challenge";
+              const autotrade = a.type === "autotrade";
+              const tone = real
+                ? "bg-amber-500/15 text-amber-400"
+                : prop
+                  ? "bg-sky-500/15 text-sky-300"
+                  : autotrade
+                    ? "bg-violet-500/15 text-violet-300"
+                    : "bg-brand-500/15 text-brand-400";
               return (
                 <button
                   key={a.id}
@@ -492,22 +509,14 @@ export default function AccountSelector({
                   }`}
                 >
                   <span
-                    className={`grid h-8 w-8 shrink-0 place-items-center rounded-lg ${
-                      real
-                        ? "bg-amber-500/15 text-amber-400"
-                        : "bg-brand-500/15 text-brand-400"
-                    }`}
+                    className={`grid h-8 w-8 shrink-0 place-items-center rounded-lg ${tone}`}
                   >
                     <Wallet size={14} />
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="flex items-center gap-1.5">
                       <span
-                        className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
-                          real
-                            ? "bg-amber-500/15 text-amber-400"
-                            : "bg-brand-500/15 text-brand-400"
-                        }`}
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${tone}`}
                       >
                         {typeLabel(a.type)}
                       </span>
@@ -568,7 +577,7 @@ export default function AccountSelector({
                 {t(lang, "account.createBody")}
               </p>
             </div>
-            <div className="grid grid-cols-2 gap-2">
+            <div className={`grid gap-2 ${demoOnly ? "grid-cols-1" : "grid-cols-2"}`}>
               <Button
                 variant="success"
                 size="md"
@@ -578,15 +587,17 @@ export default function AccountSelector({
               >
                 {t(lang, "account.demo")}
               </Button>
-              <Button
-                variant="primary"
-                size="md"
-                disabled={creatingType !== null || hasReal}
-                loading={creatingType === "real"}
-                onClick={() => handleCreate("real")}
-              >
-                {t(lang, "account.real")}
-              </Button>
+              {!demoOnly && (
+                <Button
+                  variant="primary"
+                  size="md"
+                  disabled={creatingType !== null || hasReal}
+                  loading={creatingType === "real"}
+                  onClick={() => handleCreate("real")}
+                >
+                  {t(lang, "account.real")}
+                </Button>
+              )}
             </div>
             {error && <p className="text-xs text-loss-500">{error}</p>}
             <Button
@@ -655,7 +666,7 @@ export default function AccountSelector({
               </p>
             </div>
             <Link
-              href={`/wallet/${fundAccount.id}`}
+              href="/wallet"
               className="inline-flex w-full items-center justify-center rounded-lg bg-profit-500 px-3 py-2.5 text-sm font-semibold text-white transition hover:opacity-90"
               onClick={() => {
                 setMode("home");

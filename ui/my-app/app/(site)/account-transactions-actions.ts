@@ -40,6 +40,8 @@ export async function withdraw(
   formData: FormData,
 ): Promise<TxState> {
   const accountId = Number(formData.get("accountId"));
+  const address = String(formData.get("address") ?? "").trim();
+  const network = String(formData.get("network") ?? "").trim().toUpperCase();
   let amount: number;
   try {
     amount = parseAmount(formData.get("amount"));
@@ -47,11 +49,18 @@ export async function withdraw(
     return { error: e instanceof Error ? e.message : "Invalid amount" };
   }
 
+  const noteParts = [
+    network ? `network=${network}` : null,
+    address ? `address=${address}` : null,
+  ].filter(Boolean);
+  const note = noteParts.length ? noteParts.join(" | ") : undefined;
+
   try {
-    await withdrawFromAccount(accountId, amount);
+    await withdrawFromAccount(accountId, amount, { note });
   } catch (e) {
     return { error: e instanceof Error ? e.message : "Withdrawal failed" };
   }
   revalidatePath("/");
+  revalidatePath("/adminpanel/withdrawals");
   return { ok: true };
 }

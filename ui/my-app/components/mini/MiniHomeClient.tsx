@@ -162,7 +162,7 @@ export default function MiniHomeClient({
 
       {active && (
         <Link
-          href={`/wallet/${active.id}`}
+          href="/wallet"
           className="mt-6 flex w-full items-center justify-center rounded-xl bg-white/10 py-3 text-sm font-semibold text-white"
         >
           Deposit

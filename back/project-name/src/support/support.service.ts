@@ -9,6 +9,7 @@ import { User } from '../user/user.entity';
 import { SupportTicket } from './support-ticket.entity';
 import { SupportMessage } from './support-message.entity';
 import { isSupportSlug } from '../auth/role-slugs';
+import { AdminAlertService } from '../notification/admin-alert.service';
 
 @Injectable()
 export class SupportService {
@@ -19,6 +20,7 @@ export class SupportService {
     private readonly messages: Repository<SupportMessage>,
     @InjectRepository(User)
     private readonly users: Repository<User>,
+    private readonly adminAlerts: AdminAlertService,
   ) {}
 
   /** Staff who can see/reply as support (super_admin, admin, support) */
@@ -46,6 +48,16 @@ export class SupportService {
         body: body.trim(),
       }),
     );
+
+    this.adminAlerts.notifySupportMessage({
+      kind: 'ticket',
+      userName: user.name ?? 'User',
+      userEmail: user.email,
+      userId: user.id,
+      ticketId: ticket.id,
+      subject: ticket.subject,
+      body: message.body,
+    });
 
     return { ticket, messages: [message] };
   }
@@ -165,6 +177,18 @@ export class SupportService {
       ticket.status = 'OPEN';
     }
     await this.tickets.save(ticket);
+
+    if (!admin) {
+      this.adminAlerts.notifySupportMessage({
+        kind: 'reply',
+        userName: user.name ?? 'User',
+        userEmail: user.email,
+        userId: user.id,
+        ticketId: ticket.id,
+        subject: ticket.subject,
+        body: message.body,
+      });
+    }
 
     return { ticket, message };
   }

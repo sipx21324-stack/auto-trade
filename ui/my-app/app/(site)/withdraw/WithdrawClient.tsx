@@ -39,7 +39,8 @@ export default function WithdrawClient({ accounts }: { accounts: Account[] }) {
     const fd = new FormData();
     fd.set("accountId", accountId);
     fd.set("amount", String(n));
-    // Backend withdraw currently only needs accountId+amount; address is kept for ops note UX
+    fd.set("address", address.trim());
+    fd.set("network", network);
     startTransition(async () => {
       const res = await withdraw(undefined, fd);
       if (res?.error) {

@@ -11,7 +11,14 @@ import {
 } from 'typeorm';
 import { User } from '../user/user.entity';
 
-export type AccountType = 'demo' | 'real';
+/** `challenge` kept only for legacy rows; new funding desks use `prop`. */
+export type AccountType =
+  | 'demo'
+  | 'real'
+  | 'prop'
+  | 'autotrade'
+  | 'challenge'
+  | 'copy';
 
 @Entity('accounts')
 export class Account {
@@ -23,7 +30,10 @@ export class Account {
   @Column({ type: 'varchar', length: 150 })
   label: string;
 
-  @ApiProperty({ enum: ['demo', 'real'], example: 'demo' })
+  @ApiProperty({
+    enum: ['demo', 'real', 'prop', 'autotrade', 'challenge', 'copy'],
+    example: 'demo',
+  })
   @Index()
   @Column({ type: 'varchar', length: 20, default: 'demo' })
   type: AccountType;
@@ -31,6 +41,31 @@ export class Account {
   @ApiProperty({ example: 10000 })
   @Column({ type: 'numeric', precision: 18, scale: 2, default: 0 })
   balance: number;
+
+  /** Separate EUR wallet balance (not a conversion of USDT). */
+  @ApiProperty({ example: 0 })
+  @Column({ type: 'numeric', precision: 18, scale: 6, default: 0 })
+  balanceEur: number;
+
+  /** Separate GBP wallet balance (not a conversion of USDT). */
+  @ApiProperty({ example: 0 })
+  @Column({ type: 'numeric', precision: 18, scale: 6, default: 0 })
+  balanceGbp: number;
+
+  /** Native ETH balance for on-chain staking (ledger liability). */
+  @ApiProperty({ example: 0 })
+  @Column({ type: 'numeric', precision: 18, scale: 8, default: 0 })
+  balanceEth: number;
+
+  /** WBTC / BTC ledger for on-chain staking. */
+  @ApiProperty({ example: 0 })
+  @Column({ type: 'numeric', precision: 18, scale: 8, default: 0 })
+  balanceBtc: number;
+
+  /** Tokenized gold (PAXG) ledger — displayed as GOLD. */
+  @ApiProperty({ example: 0 })
+  @Column({ type: 'numeric', precision: 18, scale: 8, default: 0 })
+  balanceGold: number;
 
   /**
    * Total amount currently frozen by active PENDING bets.

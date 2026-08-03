@@ -1,19 +1,956 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentType,
+} from "react";
+import { createPortal } from "react-dom";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Menu, X } from "lucide-react";
+import {
+  ArrowRight,
+  Bot,
+  Briefcase,
+  ChartCandlestick,
+  ChevronDown,
+  Coins,
+  GraduationCap,
+  History,
+  Layers,
+  Landmark,
+  Menu,
+  Search,
+  Trophy,
+  UserCog,
+  Users,
+  Wallet,
+  X,
+} from "lucide-react";
 import { Logo } from "@/components/ui";
 import LanguageSelector from "@/components/LanguageSelector";
-import AiCreditsBadge from "@/components/AiCreditsBadge";
+import WalletBalanceBadge from "@/components/WalletBalanceBadge";
 import UserMenu from "@/components/UserMenu";
+import NavOrdersMenu from "@/components/NavOrdersMenu";
+import NavNotifications from "@/components/NavNotifications";
+import { api } from "@/lib/api-client";
 import { useLanguage } from "@/lib/i18n/context";
 import { t } from "@/lib/i18n/register";
+import {
+  MARKET_SYMBOLS,
+  fmtMarketPct,
+  fmtMarketPrice,
+  type MarketCategory,
+  type MarketSymbol,
+} from "@/lib/markets";
 
 type NavbarUser = {
   name: string;
+  email?: string | null;
+  id?: number | null;
+  kycStatus?: string | null;
 } | null;
+
+type MegaChild = {
+  href: string;
+  label: string;
+  desc: string;
+  icon: ComponentType<{ size?: number; className?: string; strokeWidth?: number }>;
+  badge?: "new" | "soon";
+};
+
+type NavItem =
+  | { type: "link"; href: string; label: string }
+  | {
+      type: "mega";
+      id: string;
+      label: string;
+      children: MegaChild[];
+      panel: "markets" | "autotrade" | "copytrade" | "company";
+    };
+
+type MarketRow = MarketSymbol & {
+  price: number | null;
+  change: number | null;
+  iconUrl?: string | null;
+  /** Settlement / margin quote market */
+  quoteMarket?: "USDT" | "USDC";
+};
+
+type QuoteMarket = "USDT" | "USDC";
+
+function mapAssetClass(ac: string): MarketCategory {
+  if (ac === "metal" || ac === "commodity") return "metals";
+  if (ac === "stock" || ac === "index") return "stocks";
+  if (ac === "forex") return "forex";
+  return "crypto";
+}
+
+function detectQuoteMarket(row: {
+  symbol: string;
+  quoteAsset?: string | null;
+}): QuoteMarket | null {
+  const q = (row.quoteAsset ?? "").toUpperCase();
+  if (q === "USDT" || /-SWAP-USDT$/i.test(row.symbol)) return "USDT";
+  if (q === "USDC" || /-SWAP-USDC$/i.test(row.symbol)) return "USDC";
+  return null;
+}
+
+/** Map all linear USDT-M / USDC-M markets for the mega board (no category caps). */
+function pickMegaMarketRows(
+  rows: Array<{
+    symbol: string;
+    underlying: string;
+    quoteAsset: string;
+    assetClass: string;
+    iconUrl: string | null;
+    last: number | null;
+    change24hPct: number | null;
+  }>,
+): MarketRow[] {
+  const out: MarketRow[] = [];
+  for (const r of rows) {
+    const quote = detectQuoteMarket(r);
+    if (!quote) continue;
+    const category = mapAssetClass(r.assetClass);
+    const base =
+      r.underlying || r.symbol.replace(/-SWAP-(USDT|USDC)$/i, "");
+    out.push({
+      symbol: r.symbol,
+      label: `${base}/${quote}`,
+      name: r.symbol,
+      href: `/market/${encodeURIComponent(r.symbol)}`,
+      tradeHref: `/futures?symbol=${encodeURIComponent(r.symbol)}`,
+      category,
+      tone: toneForClass(r.assetClass),
+      live: true,
+      price: r.last,
+      change: r.change24hPct,
+      iconUrl: r.iconUrl,
+      quoteMarket: quote,
+    });
+  }
+  return out.sort((a, b) => {
+    const ap = a.price != null ? 0 : 1;
+    const bp = b.price != null ? 0 : 1;
+    if (ap !== bp) return ap - bp;
+    return a.label.localeCompare(b.label);
+  });
+}
+
+function toneForClass(ac: string): string {
+  switch (ac) {
+    case "metal":
+    case "commodity":
+      return "#D4AF37";
+    case "forex":
+      return "#3B82F6";
+    case "stock":
+      return "#A3E635";
+    case "index":
+      return "#A78BFA";
+    default:
+      return "#F7931A";
+  }
+}
+
+function pathMatches(href: string, pathname: string) {
+  if (href === "/futures") return pathname === "/futures";
+  if (href === "/dashboard") {
+    return pathname === "/dashboard" || pathname.startsWith("/dashboard/");
+  }
+  return pathname === href || pathname.startsWith(`${href}/`);
+}
+
+function MegaMenuPanel({
+  items,
+  panel,
+  onNavigate,
+}: {
+  items: MegaChild[];
+  panel: "markets" | "autotrade" | "copytrade" | "company";
+  onNavigate: () => void;
+}) {
+  const pathname = usePathname();
+  const { lang } = useLanguage();
+  const [hoverHref, setHoverHref] = useState(items[0]?.href ?? "");
+  const [q, setQ] = useState("");
+  const [cat, setCat] = useState<MarketCategory | "all">("all");
+  const [quoteMarket, setQuoteMarket] = useState<QuoteMarket>("USDT");
+  const [markets, setMarkets] = useState<MarketRow[]>(() =>
+    MARKET_SYMBOLS.map((m) => ({
+      ...m,
+      price: null,
+      change: null,
+      quoteMarket: "USDT" as QuoteMarket,
+    })),
+  );
+  const [megaLeaders, setMegaLeaders] = useState<
+    Array<{
+      accountId: number;
+      name: string;
+      roiPct: number;
+      currentCopiers: number;
+      maxCopiers: number;
+    }>
+  >([]);
+
+  useEffect(() => {
+    if (panel !== "copytrade") return;
+    let alive = true;
+    void api
+      .get<
+        Array<{
+          accountId: number;
+          name: string;
+          roiPct: number;
+          currentCopiers: number;
+          maxCopiers: number;
+        }>
+      >("/copy-trade/leaders")
+      .then((res) => {
+        if (!alive || !Array.isArray(res.data)) return;
+        setMegaLeaders(res.data.slice(0, 3));
+      })
+      .catch(() => {
+        if (alive) setMegaLeaders([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [panel]);
+
+  useEffect(() => {
+    if (panel !== "markets") return;
+    let alive = true;
+    const load = async () => {
+      try {
+        // One full pull (backend caps at 500) — keep every USDT/USDC contract.
+        const res = await api.get<{
+          rows: Array<{
+            symbol: string;
+            underlying: string;
+            quoteAsset: string;
+            assetClass: string;
+            iconUrl: string | null;
+            last: number | null;
+            change24hPct: number | null;
+          }>;
+        }>("/toobit/market/overview", {
+          params: { status: "TRADING", limit: 2000 },
+        });
+        if (!alive) return;
+        const rows = res.data?.rows ?? [];
+        // Prefer volume order from API, then keep all USDT/USDC contracts.
+        const next = pickMegaMarketRows(rows);
+        if (next.length) setMarkets(next);
+      } catch {
+        /* keep fallback MARKET_SYMBOLS prices */
+        const next = await Promise.all(
+          MARKET_SYMBOLS.filter((m) => m.live).map(async (m) => {
+            try {
+              const res = await api.get<{
+                last?: number;
+                change24hPct?: number;
+              }>("/toobit/market/ticker", { params: { symbol: m.symbol } });
+              return {
+                ...m,
+                price: Number(res.data?.last) || null,
+                change:
+                  res.data?.change24hPct != null
+                    ? Number(res.data.change24hPct)
+                    : null,
+                quoteMarket: "USDT" as QuoteMarket,
+              };
+            } catch {
+              return {
+                ...m,
+                price: null,
+                change: null,
+                quoteMarket: "USDT" as QuoteMarket,
+              };
+            }
+          }),
+        );
+        if (alive && next.length) setMarkets(next);
+      }
+    };
+    void load();
+    const id = setInterval(() => void load(), 20_000);
+    return () => {
+      alive = false;
+      clearInterval(id);
+    };
+  }, [panel]);
+
+  const filtered = useMemo(() => {
+    const needle = q.trim().toUpperCase();
+    return markets.filter((m) => {
+      const qm = m.quoteMarket ?? "USDT";
+      if (qm !== quoteMarket) return false;
+      if (cat !== "all" && m.category !== cat) return false;
+      if (!needle) return true;
+      return (
+        m.label.toUpperCase().includes(needle) ||
+        m.name.toUpperCase().includes(needle) ||
+        m.symbol.toUpperCase().includes(needle)
+      );
+    });
+  }, [markets, q, cat, quoteMarket]);
+
+  const quoteTabs: { id: QuoteMarket; key: string }[] = [
+    { id: "USDT", key: "nav.quoteUsdt" },
+    { id: "USDC", key: "nav.quoteUsdc" },
+  ];
+
+  const catTabs: { id: MarketCategory | "all"; key: string }[] = [
+    { id: "all", key: "nav.catAll" },
+    { id: "crypto", key: "nav.catCrypto" },
+    { id: "metals", key: "nav.catMetals" },
+    { id: "stocks", key: "nav.catStocks" },
+    { id: "forex", key: "nav.catForex" },
+  ];
+
+  const catName = (c: MarketCategory) =>
+    t(
+      lang,
+      c === "crypto"
+        ? "nav.catCrypto"
+        : c === "metals"
+          ? "nav.catMetals"
+          : c === "stocks"
+            ? "nav.catStocks"
+            : "nav.catForex",
+    );
+
+  const activeHref =
+    items.find((c) => c.href === hoverHref)?.href ??
+    items.find((c) => pathMatches(c.href, pathname))?.href ??
+    items[0]?.href;
+
+  return (
+    <div
+      className="isolate grid h-full min-h-0 w-full max-h-full flex-1 grid-cols-1 overflow-hidden rounded-2xl border border-white/12 md:grid-cols-[minmax(340px,0.95fr)_minmax(420px,1.15fr)]"
+      style={{ backgroundColor: "#1c1c1e" }}
+    >
+      <div
+        className="flex flex-col gap-1 border-white/10 p-3 md:border-e md:p-4"
+        style={{ backgroundColor: "#1c1c1e" }}
+      >
+        {items.map((child) => {
+          const Icon = child.icon;
+          const selected = child.href === activeHref;
+          const routeActive = pathMatches(child.href, pathname);
+          return (
+            <Link
+              key={child.href}
+              href={child.href}
+              onClick={onNavigate}
+              onMouseEnter={() => setHoverHref(child.href)}
+              className={`group flex items-center gap-3.5 rounded-2xl px-3.5 py-3.5 transition ${
+                selected || routeActive
+                  ? "bg-white/[0.08]"
+                  : "hover:bg-white/[0.05]"
+              }`}
+            >
+              <span
+                className={`grid h-12 w-12 shrink-0 place-items-center rounded-2xl ring-1 transition ${
+                  selected || routeActive
+                    ? "bg-brand-500/15 text-brand-400 ring-brand-500/25"
+                    : "bg-white/[0.05] text-zinc-300 ring-white/10 group-hover:text-white"
+                }`}
+              >
+                <Icon size={22} strokeWidth={1.7} />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="flex flex-wrap items-center gap-2">
+                  <span className="text-[15px] font-semibold tracking-tight text-white">
+                    {child.label}
+                  </span>
+                  {child.badge === "new" && (
+                    <span
+                      className="rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-[#09090b]"
+                      style={{ background: "#F7A600" }}
+                    >
+                      {t(lang, "nav.badgeNew")}
+                    </span>
+                  )}
+                  {child.badge === "soon" && (
+                    <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-zinc-400">
+                      {t(lang, "nav.badgeSoon")}
+                    </span>
+                  )}
+                </span>
+                <span className="mt-1 block text-[13px] leading-relaxed text-zinc-400">
+                  {child.desc}
+                </span>
+              </span>
+              <ArrowRight
+                size={16}
+                className={`shrink-0 text-zinc-500 transition ${
+                  selected
+                    ? "translate-x-0 opacity-100"
+                    : "-translate-x-1 opacity-0 group-hover:translate-x-0 group-hover:opacity-70"
+                }`}
+              />
+            </Link>
+          );
+        })}
+      </div>
+
+      <div
+        className="flex min-h-0 flex-col overflow-hidden p-3.5"
+        style={{ backgroundColor: "#161618" }}
+      >
+        {panel === "markets" ? (
+          <>
+            <div className="mb-2.5 flex shrink-0 items-center justify-between gap-2">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+                {t(lang, "nav.megaPairsHint")}
+                {filtered.length > 0 ? (
+                  <span className="ms-1.5 font-normal normal-case tracking-normal text-zinc-600">
+                    ({filtered.length})
+                  </span>
+                ) : null}
+              </p>
+              <Link
+                href="/market"
+                onClick={onNavigate}
+                className="inline-flex items-center gap-1 rounded-lg bg-brand-500/15 px-2 py-1 text-[11px] font-semibold text-brand-400 transition hover:bg-brand-500/25"
+              >
+                {t(lang, "nav.marketsLink")}
+                <ArrowRight size={12} />
+              </Link>
+            </div>
+
+            <label className="relative mb-2 block shrink-0">
+              <Search
+                size={14}
+                className="pointer-events-none absolute start-3 top-1/2 -translate-y-1/2 text-zinc-500"
+              />
+              <input
+                value={q}
+                onChange={(e) => setQ(e.target.value)}
+                placeholder={t(lang, "nav.megaSearch")}
+                className="w-full rounded-xl border border-white/10 py-2 pe-3 ps-9 text-[12px] text-white outline-none placeholder:text-zinc-500 focus:border-brand-500/40"
+                style={{ backgroundColor: "#0f0f11" }}
+              />
+            </label>
+
+            <div className="mb-2 flex shrink-0 gap-1 rounded-xl bg-black/30 p-0.5">
+              {quoteTabs.map((qt) => {
+                const active = quoteMarket === qt.id;
+                return (
+                  <button
+                    key={qt.id}
+                    type="button"
+                    onClick={() => setQuoteMarket(qt.id)}
+                    className={`flex-1 rounded-lg px-2 py-1.5 text-[11px] font-bold tracking-wide transition ${
+                      active
+                        ? qt.id === "USDC"
+                          ? "bg-[#2775CA]/25 text-[#5B9FE3] ring-1 ring-[#2775CA]/40"
+                          : "bg-brand-500/20 text-brand-400 ring-1 ring-brand-500/30"
+                        : "text-zinc-500 hover:text-zinc-300"
+                    }`}
+                  >
+                    {t(lang, qt.key)}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="mb-2 flex shrink-0 flex-wrap gap-1">
+              {catTabs.map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => setCat(c.id)}
+                  className={`rounded-md px-2 py-0.5 text-[10px] font-semibold transition ${
+                    cat === c.id
+                      ? "bg-brand-500/20 text-brand-400"
+                      : "bg-white/[0.04] text-zinc-400 hover:bg-white/[0.07] hover:text-white"
+                  }`}
+                >
+                  {t(lang, c.key)}
+                </button>
+              ))}
+            </div>
+
+            <div className="grid max-h-[min(300px,36vh)] min-h-0 flex-1 grid-cols-2 content-start gap-1 overflow-y-auto scroll-thin">
+              {filtered.map((m) => {
+                const up = (m.change ?? 0) >= 0;
+                return (
+                  <Link
+                    key={m.symbol}
+                    href={
+                      m.href ??
+                      `/market/${encodeURIComponent(m.symbol)}`
+                    }
+                    onClick={onNavigate}
+                    className="flex items-center gap-2 rounded-xl px-2 py-1.5 transition hover:bg-white/[0.06]"
+                  >
+                    {m.iconUrl ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={m.iconUrl}
+                        alt=""
+                        width={28}
+                        height={28}
+                        className="h-7 w-7 rounded-full bg-white/[0.04] object-cover"
+                      />
+                    ) : (
+                      <span
+                        className="grid h-7 w-7 shrink-0 place-items-center rounded-full text-[9px] font-bold"
+                        style={{
+                          backgroundColor: `${m.tone}33`,
+                          color: m.tone,
+                        }}
+                      >
+                        {m.label.replace("/", "").slice(0, 2)}
+                      </span>
+                    )}
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-center gap-1">
+                        <span className="block truncate text-[12px] font-semibold text-white">
+                          {m.label}
+                        </span>
+                        {m.quoteMarket === "USDC" ? (
+                          <span className="shrink-0 rounded px-1 py-px text-[8px] font-bold uppercase tracking-wide text-[#5B9FE3] ring-1 ring-[#2775CA]/35">
+                            USDC
+                          </span>
+                        ) : null}
+                      </span>
+                      <span className="block truncate text-[9px] text-zinc-500">
+                        {catName(m.category)}
+                      </span>
+                    </span>
+                    <span className="shrink-0 text-end">
+                      {m.price != null ? (
+                        <>
+                          <span className="block font-mono text-[11px] tabular-nums text-white">
+                            {fmtMarketPrice(m.price)}
+                          </span>
+                          <span
+                            className={`block font-mono text-[9px] tabular-nums ${
+                              up ? "text-brand-400" : "text-loss-500"
+                            }`}
+                          >
+                            {m.change != null ? fmtMarketPct(m.change) : "—"}
+                          </span>
+                        </>
+                      ) : (
+                        <span className="rounded bg-white/10 px-1 py-0.5 text-[8px] font-bold uppercase tracking-wide text-zinc-400">
+                          {t(lang, "nav.badgeSoon")}
+                        </span>
+                      )}
+                    </span>
+                  </Link>
+                );
+              })}
+              {filtered.length === 0 && (
+                <p className="col-span-2 px-2 py-6 text-center text-[12px] text-zinc-500">
+                  {t(lang, "nav.megaNoPairs")}
+                </p>
+              )}
+            </div>
+            <p className="mt-2 text-[10px] leading-relaxed text-zinc-500">
+              {filtered.length > 0
+                ? `${filtered.length} · ${t(lang, "nav.megaAssetHint")}`
+                : t(lang, "nav.megaAssetHint")}
+            </p>
+          </>
+        ) : panel === "copytrade" ? (
+          <div className="flex min-h-[260px] flex-1 flex-col">
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <p className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-white">
+                <Trophy size={14} className="text-amber-400" />
+                {t(lang, "nav.copyLeaderboard")}
+              </p>
+              <Link
+                href="/copy-trade"
+                onClick={onNavigate}
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-zinc-400 transition hover:text-brand-400"
+              >
+                {t(lang, "nav.copyMore")}
+                <ArrowRight size={12} />
+              </Link>
+            </div>
+            {megaLeaders.length === 0 ? (
+              <div
+                className="flex flex-1 flex-col items-center justify-center rounded-2xl border border-white/10 px-4 py-8 text-center"
+                style={{ backgroundColor: "#0f0f11" }}
+              >
+                <p className="text-[13px] text-zinc-400">
+                  {t(lang, "copy.leadersEmpty")}
+                </p>
+                <Link
+                  href="/copy-trade/become"
+                  onClick={onNavigate}
+                  className="mt-4 text-[12px] font-semibold text-brand-400 hover:text-brand-300"
+                >
+                  {t(lang, "nav.copyBeLead")}
+                </Link>
+              </div>
+            ) : (
+              <div className="grid flex-1 grid-cols-3 items-end gap-2">
+                {[1, 0, 2].map((rankIdx) => {
+                  const leader = megaLeaders[rankIdx];
+                  if (!leader) {
+                    return <div key={`empty-${rankIdx}`} />;
+                  }
+                  const place = rankIdx + 1;
+                  const themes = {
+                    1: {
+                      ring: "ring-amber-400/70",
+                      bg: "from-amber-500/25 to-transparent",
+                      badge: "bg-amber-400 text-[#09090b]",
+                    },
+                    2: {
+                      ring: "ring-zinc-300/60",
+                      bg: "from-zinc-400/20 to-transparent",
+                      badge: "bg-zinc-300 text-[#09090b]",
+                    },
+                    3: {
+                      ring: "ring-orange-400/60",
+                      bg: "from-orange-500/20 to-transparent",
+                      badge: "bg-orange-400 text-[#09090b]",
+                    },
+                  } as const;
+                  const theme = themes[place as 1 | 2 | 3];
+                  const initials = leader.name.slice(0, 2).toUpperCase();
+                  return (
+                    <Link
+                      key={leader.accountId}
+                      href={`/copy-trade/trader/${leader.accountId}`}
+                      onClick={onNavigate}
+                      className={`relative flex flex-col items-center rounded-xl bg-gradient-to-b ${theme.bg} px-1.5 pb-3 pt-4 transition hover:bg-white/[0.04] ${
+                        place === 1 ? "min-h-[200px]" : "min-h-[168px]"
+                      }`}
+                    >
+                      <span
+                        className={`relative grid place-items-center rounded-full bg-white/10 text-[11px] font-bold text-white ring-2 ${theme.ring} ${
+                          place === 1 ? "h-14 w-14" : "h-12 w-12"
+                        }`}
+                      >
+                        {initials}
+                        <span
+                          className={`absolute -bottom-1.5 grid h-5 w-5 place-items-center rounded-full text-[10px] font-bold ${theme.badge}`}
+                        >
+                          {place}
+                        </span>
+                      </span>
+                      <p className="mt-3 max-w-full truncate text-center text-[12px] font-semibold text-white">
+                        {leader.name}
+                      </p>
+                      <p className="mt-1 font-mono text-[10px] tabular-nums text-zinc-500">
+                        {leader.currentCopiers}/{leader.maxCopiers}
+                      </p>
+                      <p className="mt-2 text-[10px] uppercase tracking-wide text-zinc-500">
+                        ROI
+                      </p>
+                      <p className="font-mono text-[13px] font-semibold tabular-nums text-brand-400">
+                        {leader.roiPct.toFixed(2)}%
+                      </p>
+                    </Link>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : panel === "company" ? (
+          <div
+            className="flex flex-1 flex-col justify-between gap-5 rounded-2xl border border-white/10 p-5"
+            style={{ backgroundColor: "#0f0f11" }}
+          >
+            <div>
+              <span className="grid h-12 w-12 place-items-center rounded-2xl bg-brand-500/15 text-brand-400 ring-1 ring-brand-500/25">
+                <Landmark size={22} strokeWidth={1.7} />
+              </span>
+              <p className="mt-4 text-[15px] font-semibold tracking-tight text-white">
+                {t(lang, "nav.company")}
+              </p>
+              <p className="mt-2 text-[13px] leading-relaxed text-zinc-400">
+                {t(lang, "about.sub")}
+              </p>
+            </div>
+            <Link
+              href="/partners"
+              onClick={onNavigate}
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-brand-500 px-4 py-3 text-[13px] font-semibold text-[#09090b] transition hover:bg-brand-400"
+            >
+              {t(lang, "nav.becomeBroker")}
+              <ArrowRight size={15} />
+            </Link>
+          </div>
+        ) : (
+          <div
+            className="flex flex-1 flex-col justify-between gap-5 rounded-2xl border border-white/10 p-5"
+            style={{ backgroundColor: "#0f0f11" }}
+          >
+            <div>
+              <span className="grid h-12 w-12 place-items-center rounded-2xl bg-brand-500/15 text-brand-400 ring-1 ring-brand-500/25">
+                <Bot size={22} strokeWidth={1.7} />
+              </span>
+              <p className="mt-4 text-[15px] font-semibold tracking-tight text-white">
+                {t(lang, "nav.megaAutoTitle")}
+              </p>
+              <p className="mt-2 text-[13px] leading-relaxed text-zinc-400">
+                {t(lang, "nav.megaAutoBody")}
+              </p>
+            </div>
+            <Link
+              href="/dashboard"
+              onClick={onNavigate}
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-brand-500 px-4 py-3 text-[13px] font-semibold text-[#09090b] transition hover:bg-brand-400"
+            >
+              {t(lang, "nav.megaAutoCta")}
+              <ArrowRight size={15} />
+            </Link>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function DesktopMega({
+  label,
+  items,
+  panel,
+  active,
+}: {
+  label: string;
+  items: MegaChild[];
+  panel: "markets" | "autotrade" | "copytrade" | "company";
+  active: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const [coords, setCoords] = useState<{
+    top: number;
+    left: number;
+    width: number;
+    maxHeight: number;
+  } | null>(null);
+  const triggerRef = useRef<HTMLLIElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const pathname = usePathname();
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const place = useCallback(() => {
+    const el = triggerRef.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    const pad = 16;
+    const vw = window.visualViewport?.width ?? window.innerWidth;
+    const vh = window.visualViewport?.height ?? window.innerHeight;
+    const width = Math.min(980, vw - pad * 2);
+    let left = r.left + r.width / 2 - width / 2;
+    left = Math.max(pad, Math.min(left, vw - width - pad));
+    const top = r.bottom + 12;
+    const maxHeight = Math.max(260, Math.min(520, vh - top - pad));
+    setCoords({ top, left, width, maxHeight });
+  }, []);
+
+  useEffect(() => {
+    setOpen(false);
+  }, [pathname]);
+
+  useEffect(() => {
+    if (!open) {
+      setCoords(null);
+      return;
+    }
+    place();
+    const onResize = () => place();
+    window.addEventListener("resize", onResize);
+    window.addEventListener("scroll", onResize, true);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("scroll", onResize, true);
+    };
+  }, [open, place]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDoc = (e: MouseEvent) => {
+      const t = e.target as Node;
+      if (triggerRef.current?.contains(t) || menuRef.current?.contains(t)) {
+        return;
+      }
+      setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", onDoc);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDoc);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  function openNow() {
+    if (closeTimer.current) clearTimeout(closeTimer.current);
+    place();
+    setOpen(true);
+  }
+  function closeSoon() {
+    if (closeTimer.current) clearTimeout(closeTimer.current);
+    closeTimer.current = setTimeout(() => setOpen(false), 160);
+  }
+
+  const portal =
+    open &&
+    coords &&
+    typeof document !== "undefined" &&
+    createPortal(
+      <>
+        <div
+          aria-hidden
+          className="fixed inset-0"
+          style={{
+            zIndex: 2147483000,
+            backgroundColor: "rgba(0,0,0,0.6)",
+          }}
+          onClick={() => setOpen(false)}
+        />
+        <div
+          ref={menuRef}
+          style={{
+            top: coords.top,
+            left: coords.left,
+            width: coords.width,
+            maxHeight: coords.maxHeight,
+            zIndex: 2147483001,
+            backgroundColor: "#1c1c1e",
+            boxShadow: "0 32px 100px -16px rgba(0,0,0,0.95)",
+          }}
+          className="fixed flex flex-col overflow-hidden rounded-2xl"
+          onMouseEnter={openNow}
+          onMouseLeave={closeSoon}
+        >
+          <MegaMenuPanel
+            items={items}
+            panel={panel}
+            onNavigate={() => setOpen(false)}
+          />
+        </div>
+      </>,
+      document.body,
+    );
+
+  return (
+    <li
+      ref={triggerRef}
+      className="relative"
+      onMouseEnter={openNow}
+      onMouseLeave={closeSoon}
+    >
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className={`relative flex items-center gap-1 px-3.5 py-2 text-[13px] font-medium tracking-wide transition-colors ${
+          active || open
+            ? "text-foreground"
+            : "text-muted hover:text-foreground"
+        }`}
+      >
+        {label}
+        <ChevronDown
+          size={14}
+          className={`opacity-70 transition ${open ? "rotate-180" : ""}`}
+        />
+        {(active || open) && (
+          <span className="absolute inset-x-3.5 -bottom-[0.85rem] h-px rounded-full bg-gradient-to-r from-transparent via-brand-400 to-transparent" />
+        )}
+      </button>
+      {portal}
+    </li>
+  );
+}
+
+function MobileMegaGroup({
+  label,
+  items,
+  defaultOpen,
+  onNavigate,
+}: {
+  label: string;
+  items: MegaChild[];
+  defaultOpen: boolean;
+  onNavigate: () => void;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  const pathname = usePathname();
+
+  return (
+    <li>
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className="flex w-full items-center justify-between rounded-lg px-3 py-2.5 text-sm font-medium text-foreground"
+      >
+        {label}
+        <ChevronDown
+          size={16}
+          className={`text-muted transition ${open ? "rotate-180" : ""}`}
+        />
+      </button>
+      {open && (
+        <ul className="mb-2 space-y-1.5 px-1 pb-1">
+          {items.map((child) => {
+            const Icon = child.icon;
+            const childActive = pathMatches(child.href, pathname);
+            return (
+              <li key={child.href}>
+                <Link
+                  href={child.href}
+                  onClick={onNavigate}
+                  className={`flex items-start gap-3.5 rounded-2xl px-3.5 py-3.5 transition ${
+                    childActive
+                      ? "bg-surface-sunken"
+                      : "hover:bg-surface-sunken/60"
+                  }`}
+                >
+                  <span className="mt-0.5 grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-white/[0.04] text-brand-400 ring-1 ring-white/[0.08]">
+                    <Icon size={20} strokeWidth={1.7} />
+                  </span>
+                  <span className="min-w-0">
+                    <span className="flex flex-wrap items-center gap-2 text-[15px] font-semibold text-foreground">
+                      {child.label}
+                      {child.badge === "new" && (
+                        <span
+                          className="rounded px-1.5 py-0.5 text-[10px] font-bold text-[#09090b]"
+                          style={{ background: "#F7A600" }}
+                        >
+                          NEW
+                        </span>
+                      )}
+                      {child.badge === "soon" && (
+                        <span className="rounded bg-white/[0.08] px-1.5 py-0.5 text-[10px] font-bold text-muted">
+                          SOON
+                        </span>
+                      )}
+                    </span>
+                    <span className="mt-1 block text-[13px] leading-relaxed text-muted">
+                      {child.desc}
+                    </span>
+                  </span>
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </li>
+  );
+}
 
 export default function Navbar({ user }: { user?: NavbarUser }) {
   const pathname = usePathname();
@@ -23,10 +960,136 @@ export default function Navbar({ user }: { user?: NavbarUser }) {
   const isActive = (href: string) =>
     href === "/" ? pathname === "/" : pathname.startsWith(href);
 
-  const links = [
-    { href: "/dashboard", label: t(lang, "nav.dashboard") },
-    { href: "/history", label: t(lang, "nav.history") },
-    { href: "/faq", label: t(lang, "nav.faq") },
+  const items: NavItem[] = [
+    {
+      type: "link",
+      href: "/spot",
+      label: t(lang, "nav.spot"),
+    },
+    {
+      type: "mega",
+      id: "futures",
+      label: t(lang, "nav.futures"),
+      panel: "markets",
+      children: [
+        {
+          href: "/futures",
+          label: t(lang, "nav.futuresLeverage"),
+          desc: t(lang, "nav.futuresLeverageDesc"),
+          icon: ChartCandlestick,
+          badge: "new",
+        },
+        {
+          href: "/practice",
+          label: t(lang, "nav.practice"),
+          desc: t(lang, "nav.practiceDesc"),
+          icon: GraduationCap,
+        },
+      ],
+    },
+    {
+      type: "link",
+      href: "/funding",
+      label: t(lang, "nav.futuresFunding"),
+    },
+    {
+      type: "link",
+      href: "/staking",
+      label: t(lang, "nav.staking"),
+    },
+    {
+      type: "link",
+      href: "/portfolios",
+      label: t(lang, "nav.portfolios"),
+    },
+    {
+      type: "link",
+      href: "/bonuses",
+      label: t(lang, "nav.bonuses"),
+    },
+    {
+      type: "mega",
+      id: "autotrade",
+      label: t(lang, "nav.autotrade"),
+      panel: "autotrade",
+      children: [
+        {
+          href: "/dashboard",
+          label: t(lang, "nav.autotradeDesk"),
+          desc: t(lang, "nav.autotradeDeskDesc"),
+          icon: Bot,
+        },
+        {
+          href: "/history",
+          label: t(lang, "nav.autotradeHistory"),
+          desc: t(lang, "nav.autotradeHistoryDesc"),
+          icon: History,
+        },
+      ],
+    },
+    {
+      type: "mega",
+      id: "copytrade",
+      label: t(lang, "nav.copyTrade"),
+      panel: "copytrade",
+      children: [
+        {
+          href: "/copy-trade",
+          label: t(lang, "nav.copyFollow"),
+          desc: t(lang, "nav.copyFollowDesc"),
+          icon: Users,
+        },
+        {
+          href: "/copy-trade/history",
+          label: t(lang, "copy.historyLink"),
+          desc: t(lang, "copy.historySub"),
+          icon: History,
+        },
+        {
+          href: "/copy-trade/become",
+          label: t(lang, "nav.copyBeLead"),
+          desc: t(lang, "nav.copyBeLeadDesc"),
+          icon: UserCog,
+        },
+      ],
+    },
+    {
+      type: "link",
+      href: "/wallet",
+      label: t(lang, "nav.wallet"),
+    },
+    {
+      type: "mega",
+      id: "company",
+      label: t(lang, "nav.company"),
+      panel: "company",
+      children: [
+        {
+          href: "/about",
+          label: t(lang, "nav.about"),
+          desc: t(lang, "nav.aboutDesc"),
+          icon: Landmark,
+        },
+        {
+          href: "/developers",
+          label: t(lang, "nav.api"),
+          desc: t(lang, "nav.apiDesc"),
+          icon: Coins,
+        },
+        {
+          href: "/partners",
+          label: t(lang, "nav.becomeBroker"),
+          desc: t(lang, "nav.partnersDesc"),
+          icon: Users,
+        },
+        {
+          href: "/blog",
+          label: t(lang, "nav.blog"),
+          desc: t(lang, "nav.blogDesc"),
+          icon: History,
+        },
+      ],
+    },
   ];
 
   const authLinks = [
@@ -55,7 +1118,7 @@ export default function Navbar({ user }: { user?: NavbarUser }) {
   return (
     <header
       data-site-navbar="1"
-      className="relative z-40 shrink-0 border-b border-border-subtle bg-background/70 backdrop-blur-2xl"
+      className="relative z-[200] shrink-0 border-b border-border-subtle bg-background backdrop-blur-2xl"
     >
       <nav className="flex h-14 w-full min-w-0 items-center justify-between gap-2 px-3 sm:px-6">
         <Link href="/" className="flex min-w-0 shrink-0 items-center gap-2.5">
@@ -63,30 +1126,53 @@ export default function Navbar({ user }: { user?: NavbarUser }) {
         </Link>
 
         <ul className="absolute left-1/2 top-1/2 hidden -translate-x-1/2 -translate-y-1/2 items-center gap-0.5 md:flex">
-          {links.map((link) => (
-            <li key={link.href}>
-              <Link
-                href={link.href}
-                className={`relative px-3.5 py-2 text-[13px] font-medium tracking-wide transition-colors ${
-                  isActive(link.href)
-                    ? "text-foreground"
-                    : "text-muted hover:text-foreground"
-                }`}
-              >
-                {link.label}
-                {isActive(link.href) && (
-                  <span className="absolute inset-x-3.5 -bottom-[0.85rem] h-px rounded-full bg-gradient-to-r from-transparent via-brand-400 to-transparent" />
-                )}
-              </Link>
-            </li>
-          ))}
+          {items.map((item) => {
+            if (item.type === "link") {
+              return (
+                <li key={item.href}>
+                  <Link
+                    href={item.href}
+                    className={`relative px-3.5 py-2 text-[13px] font-medium tracking-wide transition-colors ${
+                      isActive(item.href)
+                        ? "text-foreground"
+                        : "text-muted hover:text-foreground"
+                    }`}
+                  >
+                    {item.label}
+                    {isActive(item.href) && (
+                      <span className="absolute inset-x-3.5 -bottom-[0.85rem] h-px rounded-full bg-gradient-to-r from-transparent via-brand-400 to-transparent" />
+                    )}
+                  </Link>
+                </li>
+              );
+            }
+            const groupActive = item.children.some((c) =>
+              pathMatches(c.href, pathname),
+            );
+            return (
+              <DesktopMega
+                key={item.id}
+                label={item.label}
+                items={item.children}
+                panel={item.panel}
+                active={groupActive}
+              />
+            );
+          })}
         </ul>
 
         <div className="hidden min-w-0 items-center gap-1.5 sm:gap-2 md:flex">
-          <AiCreditsBadge loggedIn={Boolean(user)} />
+          <WalletBalanceBadge loggedIn={Boolean(user)} />
+          <NavOrdersMenu />
+          <NavNotifications />
           <LanguageSelector />
           {user ? (
-            <UserMenu name={user.name} />
+            <UserMenu
+              name={user.name}
+              email={user.email}
+              id={user.id}
+              kycStatus={user.kycStatus}
+            />
           ) : (
             authLinks.map((link, i) => (
               <Link
@@ -104,8 +1190,10 @@ export default function Navbar({ user }: { user?: NavbarUser }) {
           )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1 md:hidden">
-          <AiCreditsBadge loggedIn={Boolean(user)} compact />
+        <div className="flex shrink-0 items-center gap-0.5 md:hidden">
+          <WalletBalanceBadge loggedIn={Boolean(user)} compact />
+          <NavOrdersMenu />
+          <NavNotifications />
           <button
             type="button"
             onClick={() => setMobileOpen((v) => !v)}
@@ -129,30 +1217,67 @@ export default function Navbar({ user }: { user?: NavbarUser }) {
           />
           <div
             id="site-mobile-nav"
-            className="absolute inset-x-0 top-full z-50 border-b border-border-subtle bg-background/95 px-3 pb-4 pt-2 shadow-floating backdrop-blur-2xl md:hidden"
+            className="absolute inset-x-0 top-full z-50 max-h-[min(80vh,640px)] overflow-y-auto border-b border-border-subtle bg-background/95 px-3 pb-4 pt-2 shadow-floating backdrop-blur-2xl md:hidden"
           >
             <ul className="flex flex-col gap-0.5">
-              {links.map((link) => (
-                <li key={link.href}>
-                  <Link
-                    href={link.href}
-                    onClick={() => setMobileOpen(false)}
-                    className={`block rounded-lg px-3 py-2.5 text-sm font-medium transition-colors ${
-                      isActive(link.href)
-                        ? "bg-surface-sunken text-foreground"
-                        : "text-muted hover:bg-surface-sunken/60 hover:text-foreground"
-                    }`}
-                  >
-                    {link.label}
-                  </Link>
-                </li>
-              ))}
+              {items.map((item) => {
+                if (item.type === "link") {
+                  const Icon =
+                    item.href === "/wallet"
+                      ? Wallet
+                      : item.href === "/copy-trade"
+                        ? Users
+                        : item.href === "/funding"
+                          ? Landmark
+                          : item.href === "/staking"
+                            ? Layers
+                            : item.href === "/portfolios"
+                              ? Briefcase
+                              : item.href === "/bonuses"
+                                ? Trophy
+                                : Coins;
+                  return (
+                    <li key={item.href}>
+                      <Link
+                        href={item.href}
+                        onClick={() => setMobileOpen(false)}
+                        className={`flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-colors ${
+                          isActive(item.href)
+                            ? "bg-surface-sunken text-foreground"
+                            : "text-muted hover:bg-surface-sunken/60 hover:text-foreground"
+                        }`}
+                      >
+                        <span className="grid h-9 w-9 place-items-center rounded-xl bg-white/[0.04] text-brand-400 ring-1 ring-white/[0.06]">
+                          <Icon size={16} strokeWidth={1.75} />
+                        </span>
+                        {item.label}
+                      </Link>
+                    </li>
+                  );
+                }
+                return (
+                  <MobileMegaGroup
+                    key={item.id}
+                    label={item.label}
+                    items={item.children}
+                    defaultOpen={item.children.some((c) =>
+                      pathMatches(c.href, pathname),
+                    )}
+                    onNavigate={() => setMobileOpen(false)}
+                  />
+                );
+              })}
             </ul>
 
             <div className="mt-3 flex items-center justify-between gap-2 border-t border-border-subtle pt-3">
               <LanguageSelector />
               {user ? (
-                <UserMenu name={user.name} />
+                <UserMenu
+                  name={user.name}
+                  email={user.email}
+                  id={user.id}
+                  kycStatus={user.kycStatus}
+                />
               ) : (
                 <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
                   {authLinks.map((link, i) => (

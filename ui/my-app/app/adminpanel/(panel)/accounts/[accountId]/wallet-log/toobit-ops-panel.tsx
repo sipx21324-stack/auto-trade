@@ -6,6 +6,7 @@ import {
   getToobitFuturesPositions,
   getToobitSpotBalance,
   previewTransferToToobit,
+  toobitBtcOrder,
   toobitFuturesClose,
   toobitFuturesOrder,
   topupAccountBnb,
@@ -52,6 +53,8 @@ export function ToobitOpsPanel({ accountId }: Props) {
   const [marginUsdt, setMarginUsdt] = useState("5");
   const [leverage, setLeverage] = useState(10);
   const [side, setSide] = useState<"long" | "short">("long");
+  const [buyUsdt, setBuyUsdt] = useState("10");
+  const [sellBtc, setSellBtc] = useState("0.0001");
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [lastTx, setLastTx] = useState<string | null>(null);
@@ -191,6 +194,46 @@ export function ToobitOpsPanel({ accountId }: Props) {
         return;
       }
       setMsg(`${label} OK: ${n} USDT`);
+      refresh();
+    });
+  }
+
+  function onSpotBuy() {
+    const n = Number(buyUsdt);
+    if (!(n > 0)) {
+      setErr("Buy amount (USDT) must be > 0");
+      return;
+    }
+    if (!confirm(`Toobit spot MARKET BUY BTC with ${n} USDT?`)) return;
+    startTransition(async () => {
+      setErr(null);
+      setMsg(null);
+      const res = await toobitBtcOrder({ side: "buy", amount: n });
+      if (!res.ok) {
+        setErr(res.error);
+        return;
+      }
+      setMsg(`Spot buy OK: ${JSON.stringify(res.data)}`);
+      refresh();
+    });
+  }
+
+  function onSpotSell() {
+    const n = Number(sellBtc);
+    if (!(n > 0)) {
+      setErr("Sell amount (BTC) must be > 0");
+      return;
+    }
+    if (!confirm(`Toobit spot MARKET SELL ${n} BTC?`)) return;
+    startTransition(async () => {
+      setErr(null);
+      setMsg(null);
+      const res = await toobitBtcOrder({ side: "sell", amount: n });
+      if (!res.ok) {
+        setErr(res.error);
+        return;
+      }
+      setMsg(`Spot sell OK: ${JSON.stringify(res.data)}`);
       refresh();
     });
   }
@@ -457,22 +500,71 @@ export function ToobitOpsPanel({ accountId }: Props) {
           </div>
         </div>
 
+        {/* Spot market buy/sell */}
+        <div className="rounded-lg border border-amber-500/20 bg-amber-500/[.06] p-4 xl:col-span-3">
+          <h3 className="text-sm font-medium text-amber-100">
+            Spot · BTCUSDT
+          </h3>
+          <p className="mt-1 text-[11px] text-zinc-500">
+            Master account market buy (USDT) / sell (BTC). Kill-switch:
+            TOOBIT_LIVE_ORDERS.
+          </p>
+          <label className="mt-3 block text-[11px] text-zinc-400">
+            Buy with USDT
+            <input
+              value={buyUsdt}
+              onChange={(e) => setBuyUsdt(e.target.value)}
+              type="number"
+              min="1"
+              step="0.1"
+              className="mt-1 w-full rounded-md border border-white/[.12] bg-black/30 px-2.5 py-2 text-sm text-zinc-100"
+            />
+          </label>
+          <button
+            type="button"
+            disabled={pending}
+            onClick={onSpotBuy}
+            className="mt-2 w-full rounded-lg bg-amber-400 px-3 py-2 text-xs font-semibold text-black hover:bg-amber-300 disabled:opacity-50"
+          >
+            Market buy BTC
+          </button>
+          <label className="mt-3 block text-[11px] text-zinc-400">
+            Sell BTC qty
+            <input
+              value={sellBtc}
+              onChange={(e) => setSellBtc(e.target.value)}
+              type="number"
+              min="0.00001"
+              step="0.00001"
+              className="mt-1 w-full rounded-md border border-white/[.12] bg-black/30 px-2.5 py-2 text-sm text-zinc-100"
+            />
+          </label>
+          <button
+            type="button"
+            disabled={pending}
+            onClick={onSpotSell}
+            className="mt-2 w-full rounded-lg border border-amber-400/40 px-3 py-2 text-xs font-semibold text-amber-100 hover:bg-amber-500/20 disabled:opacity-50"
+          >
+            Market sell BTC
+          </button>
+        </div>
+
         {/* Futures trade ticket */}
-        <div className="rounded-lg border border-white/[.12] bg-gradient-to-b from-white/[.04] to-transparent p-4 xl:col-span-6">
+        <div className="rounded-lg border border-white/[.12] bg-gradient-to-b from-white/[.04] to-transparent p-4 xl:col-span-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-sm font-medium text-zinc-50">
-                3. Futures · BTC-SWAP-USDT
+                3. Futures · BTC-SWAP
               </h3>
               <p className="mt-0.5 text-[11px] text-zinc-500">
-                Market open with leverage · margin × leverage = notional
+                Market open · margin × lev
               </p>
             </div>
             <div className="inline-flex rounded-lg border border-white/[.12] p-0.5">
               <button
                 type="button"
                 onClick={() => setSide("long")}
-                className={`rounded-md px-4 py-1.5 text-xs font-bold transition ${
+                className={`rounded-md px-3 py-1.5 text-xs font-bold transition ${
                   side === "long"
                     ? "bg-emerald-500 text-black"
                     : "text-zinc-400 hover:text-zinc-200"
@@ -483,7 +575,7 @@ export function ToobitOpsPanel({ accountId }: Props) {
               <button
                 type="button"
                 onClick={() => setSide("short")}
-                className={`rounded-md px-4 py-1.5 text-xs font-bold transition ${
+                className={`rounded-md px-3 py-1.5 text-xs font-bold transition ${
                   side === "short"
                     ? "bg-rose-500 text-white"
                     : "text-zinc-400 hover:text-zinc-200"
@@ -494,55 +586,53 @@ export function ToobitOpsPanel({ accountId }: Props) {
             </div>
           </div>
 
-          <div className="mt-4 grid gap-4 sm:grid-cols-2">
-            <label className="block text-[11px] text-zinc-400">
-              Margin (USDT)
-              <input
-                value={marginUsdt}
-                onChange={(e) => setMarginUsdt(e.target.value)}
-                type="number"
-                min="1"
-                step="0.1"
-                className="mt-1 w-full rounded-md border border-white/[.12] bg-black/30 px-2.5 py-2 text-sm text-zinc-100"
-              />
-            </label>
+          <label className="mt-3 block text-[11px] text-zinc-400">
+            Margin (USDT)
+            <input
+              value={marginUsdt}
+              onChange={(e) => setMarginUsdt(e.target.value)}
+              type="number"
+              min="1"
+              step="0.1"
+              className="mt-1 w-full rounded-md border border-white/[.12] bg-black/30 px-2.5 py-2 text-sm text-zinc-100"
+            />
+          </label>
 
-            <div>
-              <div className="flex items-center justify-between text-[11px] text-zinc-400">
-                <span>Leverage</span>
-                <span className="font-mono text-sm font-semibold text-zinc-100">
-                  {leverage}x
-                </span>
-              </div>
-              <input
-                type="range"
-                min={1}
-                max={100}
-                step={1}
-                value={leverage}
-                onChange={(e) => setLeverage(Number(e.target.value))}
-                className="mt-2 w-full accent-amber-400"
-              />
-              <div className="mt-2 flex flex-wrap gap-1">
-                {LEVERAGE_PRESETS.map((lv) => (
-                  <button
-                    key={lv}
-                    type="button"
-                    onClick={() => setLeverage(lv)}
-                    className={`rounded px-2 py-0.5 text-[10px] font-medium ${
-                      leverage === lv
-                        ? "bg-amber-400/20 text-amber-200 ring-1 ring-amber-400/40"
-                        : "bg-white/[.04] text-zinc-500 hover:text-zinc-300"
-                    }`}
-                  >
-                    {lv}x
-                  </button>
-                ))}
-              </div>
+          <div className="mt-3">
+            <div className="flex items-center justify-between text-[11px] text-zinc-400">
+              <span>Leverage</span>
+              <span className="font-mono text-sm font-semibold text-zinc-100">
+                {leverage}x
+              </span>
+            </div>
+            <input
+              type="range"
+              min={1}
+              max={100}
+              step={1}
+              value={leverage}
+              onChange={(e) => setLeverage(Number(e.target.value))}
+              className="mt-2 w-full accent-amber-400"
+            />
+            <div className="mt-2 flex flex-wrap gap-1">
+              {LEVERAGE_PRESETS.map((lv) => (
+                <button
+                  key={lv}
+                  type="button"
+                  onClick={() => setLeverage(lv)}
+                  className={`rounded px-2 py-0.5 text-[10px] font-medium ${
+                    leverage === lv
+                      ? "bg-amber-400/20 text-amber-200 ring-1 ring-amber-400/40"
+                      : "bg-white/[.04] text-zinc-500 hover:text-zinc-300"
+                  }`}
+                >
+                  {lv}x
+                </button>
+              ))}
             </div>
           </div>
 
-          <div className="mt-4 grid grid-cols-3 gap-2 rounded-md border border-white/[.08] bg-black/20 px-3 py-2 text-[11px]">
+          <div className="mt-3 grid grid-cols-2 gap-2 rounded-md border border-white/[.08] bg-black/20 px-3 py-2 text-[11px]">
             <div>
               <div className="text-zinc-500">Notional</div>
               <div className="font-medium text-zinc-100">
@@ -552,17 +642,7 @@ export function ToobitOpsPanel({ accountId }: Props) {
             <div>
               <div className="text-zinc-500">Fut. avail</div>
               <div className="font-medium text-zinc-100">
-                {futuresAvail != null
-                  ? `${futuresAvail.toFixed(2)} U`
-                  : "—"}
-              </div>
-            </div>
-            <div>
-              <div className="text-zinc-500">Est. risk</div>
-              <div className="font-medium text-zinc-100">
-                {Number(marginUsdt) > 0
-                  ? `${Number(marginUsdt).toFixed(2)} U`
-                  : "—"}
+                {futuresAvail != null ? `${futuresAvail.toFixed(2)} U` : "—"}
               </div>
             </div>
           </div>
@@ -571,7 +651,7 @@ export function ToobitOpsPanel({ accountId }: Props) {
             type="button"
             disabled={pending || !canOpen}
             onClick={onOpenPosition}
-            className={`mt-4 w-full rounded-lg px-3 py-2.5 text-sm font-bold transition disabled:opacity-50 ${
+            className={`mt-3 w-full rounded-lg px-3 py-2.5 text-sm font-bold transition disabled:opacity-50 ${
               side === "long"
                 ? "bg-emerald-500 text-black hover:bg-emerald-400"
                 : "bg-rose-500 text-white hover:bg-rose-400"

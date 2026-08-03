@@ -1,6 +1,6 @@
-// TradingView datafeed — Toobit USDT-M futures (BTC-SWAP-USDT).
+// TradingView datafeed — Toobit USDT-M futures or spot.
 // History: GET /api/toobit/market/klines
-// Live tip: poll mark price + refresh last kline.
+// Live tip: mark-price (futures) or ticker last (spot).
 
 type Bar = {
   time: number; // milliseconds
@@ -14,15 +14,32 @@ type Bar = {
 type Resolution = string;
 
 const DEFAULT_SYMBOL = "BTC-SWAP-USDT";
-const DEFAULT_TICKER = "BTCUSDT";
 
 const configurationData = {
   supports_search: false,
   supports_group_request: false,
-  supported_resolutions: ["1", "5", "15", "30", "60", "240", "1D"],
+  supported_resolutions: [
+    "1",
+    "3",
+    "5",
+    "15",
+    "30",
+    "60",
+    "120",
+    "240",
+    "360",
+    "720",
+    "1D",
+    "1W",
+    "1M",
+  ],
   exchanges: [{ value: "DERA", name: "DERA", desc: "DERA" }],
   symbols_types: [{ name: "crypto", value: "crypto" }],
 };
+
+function isSpotContract(contract: string) {
+  return !contract.includes("-SWAP-");
+}
 
 function snapToBarStart(timeMs: number, resolution: string): number {
   const res = parseInt(resolution, 10);
@@ -44,27 +61,54 @@ function parseBarsPayload(raw: unknown): Bar[] {
   return [];
 }
 
-function symbolInfo() {
+function symbolInfo(contract: string) {
+  const base =
+    contract.replace(/-SWAP-USDT$/i, "").replace(/USDT$/i, "") || "BTC";
+  const ticker = `${base}USDT`;
   return {
-    name: DEFAULT_TICKER,
-    ticker: DEFAULT_TICKER,
-    description: "BTC / USDT",
+    name: ticker,
+    ticker,
+    description: `${base} / USDT`,
     type: "crypto",
     session: "24x7",
     timezone: "Etc/UTC",
     exchange: "DERA",
     listed_exchange: "DERA",
     minmov: 1,
-    pricescale: 10,
+    pricescale: base === "BTC" ? 10 : 100,
     has_intraday: true,
     has_daily: true,
-    has_weekly_and_monthly: false,
+    has_weekly_and_monthly: true,
     supported_resolutions: configurationData.supported_resolutions,
     volume_precision: 2,
     data_status: "streaming" as const,
-    intraday_multipliers: ["1", "5", "15", "30", "60", "240"],
+    intraday_multipliers: ["1", "3", "5", "15", "30", "60", "120", "240", "360", "720"],
     format: "price" as const,
   };
+}
+
+async function fetchLivePrice(contract: string): Promise<number | null> {
+  if (isSpotContract(contract)) {
+    const base =
+      contract.replace(/USDT$/i, "").replace(/[^A-Z0-9]/gi, "") || "BTC";
+    const tickerSym = `${base}USDT`;
+    const res = await fetch(
+      `/api/toobit/market/ticker?symbol=${encodeURIComponent(tickerSym)}`,
+      { cache: "no-store" },
+    );
+    if (!res.ok) return null;
+    const body = (await res.json()) as { last?: string | number };
+    const price = Number(body.last);
+    return price > 0 ? price : null;
+  }
+  const markRes = await fetch(
+    `/api/toobit/market/mark-price?symbol=${encodeURIComponent(contract)}`,
+    { cache: "no-store" },
+  );
+  if (!markRes.ok) return null;
+  const markBody = (await markRes.json()) as { price?: string | number };
+  const price = Number(markBody.price);
+  return price > 0 ? price : null;
 }
 
 export function createToobitDatafeed(symbol = DEFAULT_SYMBOL) {
@@ -85,14 +129,8 @@ export function createToobitDatafeed(symbol = DEFAULT_SYMBOL) {
     pollTimer = setInterval(async () => {
       if (subscribers.size === 0) return;
       try {
-        const markRes = await fetch(
-          `/api/toobit/market/mark-price?symbol=${encodeURIComponent(contract)}`,
-          { cache: "no-store" },
-        );
-        if (!markRes.ok) return;
-        const markBody = (await markRes.json()) as { price?: string | number };
-        const price = Number(markBody.price);
-        if (!(price > 0)) return;
+        const price = await fetchLivePrice(contract);
+        if (!(price != null && price > 0)) return;
 
         const now = Date.now();
         for (const [, sub] of subscribers) {
@@ -143,13 +181,14 @@ export function createToobitDatafeed(symbol = DEFAULT_SYMBOL) {
       _symbolType: string,
       onResultReady: (symbols: unknown[]) => void,
     ) => {
+      const info = symbolInfo(contract);
       onResultReady([
         {
-          symbol: DEFAULT_TICKER,
-          full_name: `DERA:${DEFAULT_TICKER}`,
-          description: "BTCUSDT",
+          symbol: info.ticker,
+          full_name: `DERA:${info.ticker}`,
+          description: info.description,
           exchange: "DERA",
-          ticker: DEFAULT_TICKER,
+          ticker: info.ticker,
           type: "crypto",
         },
       ]);
@@ -160,7 +199,7 @@ export function createToobitDatafeed(symbol = DEFAULT_SYMBOL) {
       onSymbolResolvedCallback: (info: ReturnType<typeof symbolInfo>) => void,
       _onResolveErrorCallback: (reason: string) => void,
     ) => {
-      setTimeout(() => onSymbolResolvedCallback(symbolInfo()), 0);
+      setTimeout(() => onSymbolResolvedCallback(symbolInfo(contract)), 0);
     },
 
     getBars: async (

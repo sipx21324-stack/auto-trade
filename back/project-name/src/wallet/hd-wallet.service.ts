@@ -5,12 +5,16 @@ import { HDKey } from '@scure/bip32';
 import * as secp256k1 from '@noble/secp256k1';
 import { keccak_256 } from '@noble/hashes/sha3';
 import { sha256 } from '@noble/hashes/sha256';
+import { sha512 } from '@noble/hashes/sha512';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
+import { derivePath } from 'ed25519-hd-key';
+import * as ed25519 from '@noble/ed25519';
 import type { DepositNetwork } from './networks';
 
 /** BIP44 coin types */
 export const TRON_COIN_TYPE = 195;
 export const EVM_COIN_TYPE = 60;
+export const SOLANA_COIN_TYPE = 501;
 
 export const TRON_DERIVATION_BASE = `m/44'/${TRON_COIN_TYPE}'/0'/0`;
 export const EVM_DERIVATION_BASE = `m/44'/${EVM_COIN_TYPE}'/0'/0`;
@@ -37,7 +41,6 @@ function base58Encode(buffer: Uint8Array): string {
     for (let j = 0; j < digits.length; j++) {
       carry += digits[j] << 8;
       digits[j] = carry % 58;
-      carry = (carry - digits[j]) / 58;
     }
     while (carry > 0) {
       digits.push(carry % 58);
@@ -76,6 +79,15 @@ export function privateKeyToEvmAddress(privateKeyHex: string): string {
 @Injectable()
 export class HdWalletService {
   private readonly logger = new Logger(HdWalletService.name);
+  private edReady = false;
+
+  private ensureEd() {
+    if (this.edReady) return;
+    // Wire sync SHA-512 for @noble/ed25519 sync API
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (ed25519.hashes as any).sha512 = (msg: Uint8Array) => sha512(msg);
+    this.edReady = true;
+  }
 
   /** Derive a deposit address for the given network + BIP44 index. */
   deriveForNetwork(
@@ -83,6 +95,9 @@ export class HdWalletService {
     network: DepositNetwork,
     index: number,
   ): DerivedAddress {
+    if (network === 'solana') {
+      return this.deriveSolana(mnemonic, index);
+    }
     const seed = mnemonicToSeedSync(mnemonic.trim());
     const hd = HDKey.fromMasterSeed(seed);
     const base =
@@ -96,6 +111,43 @@ export class HdWalletService {
       network === 'trc20'
         ? privateKeyToTronAddress(privateKey)
         : privateKeyToEvmAddress(privateKey);
+    return { index, privateKey, address };
+  }
+
+  /** Solana: m/44'/501'/{index}'/0' (Phantom-compatible account path). */
+  private deriveSolana(mnemonic: string, index: number): DerivedAddress {
+    this.ensureEd();
+    const seed = mnemonicToSeedSync(mnemonic.trim());
+    const seedHex = bytesToHex(seed);
+    const path = `m/44'/${SOLANA_COIN_TYPE}'/${index}'/0'`;
+    const derived = derivePath(path, seedHex);
+    // ed25519-hd-key may return Buffer / Uint8Array / number[] — normalize to 32 bytes
+    const keyBytes = Uint8Array.from(derived.key as ArrayLike<number>).slice(
+      0,
+      32,
+    );
+    if (keyBytes.length !== 32) {
+      throw new Error(
+        `Solana derive produced ${keyBytes.length}-byte key (want 32)`,
+      );
+    }
+    const pub = ed25519.getPublicKey(keyBytes);
+    const publicKey =
+      pub instanceof Uint8Array ? pub : Uint8Array.from(pub as ArrayLike<number>);
+    if (publicKey.length !== 32) {
+      throw new Error(
+        `Solana pubkey length ${publicKey.length} (want 32)`,
+      );
+    }
+    const address = base58Encode(publicKey);
+    // Valid Solana addresses are typically 32–44 base58 chars
+    if (address.length < 32 || address.length > 48) {
+      throw new Error(
+        `Solana address length ${address.length} looks invalid: ${address.slice(0, 24)}…`,
+      );
+    }
+    const privateKey = bytesToHex(keyBytes);
+    this.logger.debug(`Derived Solana index=${index} ${address.slice(0, 8)}…`);
     return { index, privateKey, address };
   }
 

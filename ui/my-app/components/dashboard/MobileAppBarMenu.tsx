@@ -26,9 +26,11 @@ export default function MobileAppBarMenu({
   const [loggedIn, setLoggedIn] = useState<boolean | null>(
     loggedInProp === undefined ? null : loggedInProp,
   );
-  const [coords, setCoords] = useState<{ top: number; right: number } | null>(
-    null,
-  );
+  const [coords, setCoords] = useState<{
+    top: number;
+    left: number;
+    width: number;
+  } | null>(null);
   const btnRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const { lang } = useLanguage();
@@ -59,17 +61,30 @@ export default function MobileAppBarMenu({
     }
     const place = () => {
       const r = btnRef.current!.getBoundingClientRect();
+      const pad = 8;
+      const vw =
+        window.visualViewport?.width ?? document.documentElement.clientWidth;
+      const width = Math.min(224, vw - pad * 2);
+      // Prefer aligning the menu’s end with the button; clamp so it never
+      // spills past either edge (critical in RTL where ⋯ sits on the left).
+      let left = r.right - width;
+      left = Math.max(pad, Math.min(left, vw - width - pad));
       setCoords({
         top: r.bottom + 6,
-        right: Math.max(8, window.innerWidth - r.right),
+        left,
+        width,
       });
     };
     place();
     window.addEventListener("resize", place);
     window.addEventListener("scroll", place, true);
+    window.visualViewport?.addEventListener("resize", place);
+    window.visualViewport?.addEventListener("scroll", place);
     return () => {
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", place, true);
+      window.visualViewport?.removeEventListener("resize", place);
+      window.visualViewport?.removeEventListener("scroll", place);
     };
   }, [open]);
 
@@ -99,8 +114,12 @@ export default function MobileAppBarMenu({
       <div
         ref={menuRef}
         role="menu"
-        style={{ top: coords.top, right: coords.right }}
-        className="fixed z-[200] w-56 overflow-hidden rounded-xl border border-border-subtle bg-surface shadow-floating"
+        style={{
+          top: coords.top,
+          left: coords.left,
+          width: coords.width,
+        }}
+        className="fixed z-[200] overflow-hidden rounded-xl border border-border-subtle bg-surface shadow-floating"
       >
         {loggedIn === null ? (
           <div className="px-3 py-3 text-xs text-muted">…</div>

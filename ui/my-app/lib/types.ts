@@ -1,4 +1,11 @@
-export type AccountType = "demo" | "real";
+/** `challenge` is a legacy alias for `prop` (normalized on read). */
+export type AccountType =
+  | "demo"
+  | "real"
+  | "prop"
+  | "autotrade"
+  | "challenge"
+  | "copy";
 
 export type Account = {
   id: number;
@@ -34,7 +41,7 @@ export type Position = {
   takeProfit: number | null;
   status: PositionStatus;
   closePrice: number | null;
-  realizedPnl: number | null;
+  realizedPnl: number | string | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -98,6 +105,7 @@ export type Bet = {
   resultPrice: number | null;
   pnlPercentage: number | null;
   realizedPnlUsd?: number | null;
+  exitReason?: string | null;
   signalId: number | null;
   message: string | null;
   exchangeVenue?: string | null;

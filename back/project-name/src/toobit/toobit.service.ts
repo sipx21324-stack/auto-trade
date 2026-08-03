@@ -113,17 +113,47 @@ export class ToobitService {
   }
 
   async getSpotUsdt(): Promise<{ usable: number; total: number; raw: unknown }> {
+    const all = await this.getSpotBalances();
+    const usdt = all.balances.find((b) => b.asset === 'USDT');
+    return {
+      usable: usdt?.free ?? 0,
+      total: usdt?.total ?? 0,
+      raw: all.raw,
+    };
+  }
+
+  /** All spot balances on the master Toobit account. */
+  async getSpotBalances(): Promise<{
+    balances: Array<{ asset: string; free: number; locked: number; total: number }>;
+    raw: unknown;
+  }> {
     const { status, body } = await this.signedGet('/api/v1/account');
     this.assertOk(status, body, 'account');
     const rows: any[] = Array.isArray(body?.balances) ? body.balances : [];
-    const usdt = rows.find(
-      (r) => String(r?.coin ?? r?.asset ?? '').toUpperCase() === 'USDT',
+    const balances = rows
+      .map((r) => {
+        const asset = String(r?.coin ?? r?.asset ?? '').toUpperCase();
+        const free = Number(r?.free ?? 0) || 0;
+        const locked = Number(r?.locked ?? 0) || 0;
+        return { asset, free, locked, total: free + locked };
+      })
+      .filter((b) => b.asset && b.total > 0);
+    return { balances, raw: body };
+  }
+
+  async getSpotAsset(
+    asset: string,
+  ): Promise<{ asset: string; free: number; locked: number; total: number }> {
+    const coin = asset.toUpperCase();
+    const { balances } = await this.getSpotBalances();
+    return (
+      balances.find((b) => b.asset === coin) ?? {
+        asset: coin,
+        free: 0,
+        locked: 0,
+        total: 0,
+      }
     );
-    return {
-      usable: Number(usdt?.free ?? 0) || 0,
-      total: Number(usdt?.total ?? usdt?.free ?? 0) || 0,
-      raw: body,
-    };
   }
 
   async getDepositAddress(
@@ -167,9 +197,133 @@ export class ToobitService {
   }
 
   /**
-   * Spot market order on BTCUSDT.
+   * Public spot/futures 24hr tickers.
+   * Without symbol, Toobit usually returns the full book (array).
+   */
+  async getTickers24hBulk(): Promise<
+    Array<{
+      symbol: string;
+      last: number;
+      bid: number;
+      ask: number;
+      change24hPct: number;
+      high: number;
+      low: number;
+      volumeQuote: number;
+    }>
+  > {
+    const url = `${ToobitConfig.restBaseUrl}/quote/v1/ticker/24hr`;
+    const res = await http.get(url);
+    if (res.status >= 400 || res.data == null) {
+      throw new BadRequestException(
+        `Toobit bulk ticker failed: HTTP ${res.status}`,
+      );
+    }
+    const rows = Array.isArray(res.data) ? res.data : [res.data];
+    return rows
+      .map((row: any) => {
+        const pcp = Number(row.pcp ?? 0);
+        return {
+          symbol: String(row.s ?? row.symbol ?? '').toUpperCase(),
+          last: Number(row.c ?? 0) || 0,
+          bid: Number(row.b ?? row.c ?? 0) || 0,
+          ask: Number(row.a ?? row.c ?? 0) || 0,
+          change24hPct: Math.abs(pcp) < 1 && pcp !== 0 ? pcp * 100 : pcp,
+          high: Number(row.h ?? 0) || 0,
+          low: Number(row.l ?? 0) || 0,
+          volumeQuote: Number(row.qv ?? 0) || 0,
+        };
+      })
+      .filter((t) => t.symbol && t.last > 0);
+  }
+
+  /**
+   * Public spot ticker (quote API).
+   * `pcp` is a fraction (0.0207 ≈ +2.07%).
+   */
+  async getSpotTicker(symbol = 'BTCUSDT'): Promise<{
+    symbol: string;
+    last: number;
+    bid: number;
+    ask: number;
+    change24hPct: number;
+    high: number;
+    low: number;
+    volumeBase: number;
+    volumeQuote: number;
+    change: number;
+    raw: unknown;
+  }> {
+    const sym = symbol.toUpperCase().replace('/', '');
+    const url = `${ToobitConfig.restBaseUrl}/quote/v1/ticker/24hr?symbol=${encodeURIComponent(sym)}`;
+    const res = await http.get(url);
+    const row = Array.isArray(res.data) ? res.data[0] : res.data;
+    if (!row || res.status >= 400) {
+      throw new BadRequestException(
+        `Toobit spot ticker failed for ${sym}: HTTP ${res.status}`,
+      );
+    }
+    const pcp = Number(row.pcp ?? 0);
+    return {
+      symbol: String(row.s ?? sym),
+      last: Number(row.c ?? 0) || 0,
+      bid: Number(row.b ?? row.c ?? 0) || 0,
+      ask: Number(row.a ?? row.c ?? 0) || 0,
+      change24hPct: Math.abs(pcp) < 1 && pcp !== 0 ? pcp * 100 : pcp,
+      high: Number(row.h ?? 0) || 0,
+      low: Number(row.l ?? 0) || 0,
+      volumeBase: Number(row.v ?? 0) || 0,
+      volumeQuote: Number(row.qv ?? 0) || 0,
+      change: Number(row.p ?? row.cp ?? 0) || 0,
+      raw: row,
+    };
+  }
+
+  /**
+   * Public order book depth (spot or USDT-M futures).
+   * Docs: GET /quote/v1/depth?symbol=BTCUSDT|BTC-SWAP-USDT&limit=20
+   */
+  async getSpotDepth(
+    symbol = 'BTCUSDT',
+    limit = 20,
+  ): Promise<{
+    symbol: string;
+    bids: Array<{ price: number; qty: number }>;
+    asks: Array<{ price: number; qty: number }>;
+    ts: number;
+  }> {
+    const sym = symbol.toUpperCase().replace('/', '');
+    const lim = Math.min(100, Math.max(5, Math.floor(Number(limit) || 20)));
+    const url = `${ToobitConfig.restBaseUrl}/quote/v1/depth?symbol=${encodeURIComponent(sym)}&limit=${lim}`;
+    const res = await http.get(url);
+    const row = res.data;
+    if (!row || res.status >= 400) {
+      throw new BadRequestException(
+        `Toobit spot depth failed for ${sym}: HTTP ${res.status}`,
+      );
+    }
+    const parseSide = (levels: unknown): Array<{ price: number; qty: number }> => {
+      if (!Array.isArray(levels)) return [];
+      return levels
+        .map((lv) => {
+          const price = Number(Array.isArray(lv) ? lv[0] : (lv as any)?.price);
+          const qty = Number(Array.isArray(lv) ? lv[1] : (lv as any)?.qty);
+          return { price, qty };
+        })
+        .filter((l) => l.price > 0 && l.qty > 0);
+    };
+    return {
+      symbol: sym,
+      bids: parseSide(row.b ?? row.bids),
+      asks: parseSide(row.a ?? row.asks),
+      ts: Number(row.t ?? Date.now()) || Date.now(),
+    };
+  }
+
+  /**
+   * Spot market order.
    * BUY  → quantity = quote USDT to spend
-   * SELL → quantity = base BTC amount
+   * SELL → quantity = base amount
    */
   async placeSpotMarketOrder(params: {
     symbol?: string;
@@ -182,9 +336,15 @@ export class ToobitService {
     status: string;
     origQty: string;
     executedQty: string;
+    cummulativeQuoteQty: string;
     raw: unknown;
   }> {
-    const symbol = (params.symbol ?? 'BTCUSDT').toUpperCase();
+    if (!ToobitConfig.liveOrdersEnabled) {
+      throw new BadRequestException(
+        'Toobit live orders disabled (TOOBIT_LIVE_ORDERS=0)',
+      );
+    }
+    const symbol = (params.symbol ?? 'BTCUSDT').toUpperCase().replace('/', '');
     const quantity = Number(params.quantity);
     if (!(quantity > 0)) {
       throw new BadRequestException('quantity must be > 0');
@@ -201,7 +361,10 @@ export class ToobitService {
       `Toobit ${params.side} MARKET ${quantity} ${symbol} → HTTP ${status} ${JSON.stringify(body)}`,
     );
 
-    if (!(status >= 200 && status < 300) || body?.code != null && Number(body.code) !== 0) {
+    if (
+      !(status >= 200 && status < 300) ||
+      (body?.code != null && Number(body.code) !== 0)
+    ) {
       throw new BadRequestException(
         `Toobit order failed: ${body?.msg ?? JSON.stringify(body)}`,
       );
@@ -219,14 +382,17 @@ export class ToobitService {
       status: String(body.status ?? ''),
       origQty: String(body.origQty ?? quantity),
       executedQty: String(body.executedQty ?? ''),
+      cummulativeQuoteQty: String(
+        body.cummulativeQuoteQty ?? body.cumQuoteQty ?? '',
+      ),
       raw: body,
     };
   }
 
   /** Public: USDT chain list from exchangeInfo (for diagnostics). */
   async getUsdtChains(): Promise<Array<{ chainType: string; allowDeposit: boolean }>> {
-    const res = await http.get(`${ToobitConfig.restBaseUrl}/api/v1/exchangeInfo`);
-    const coins = res.data?.coins ?? [];
+    const info = await this.getExchangeInfoRaw();
+    const coins = info?.coins ?? [];
     const usdt = coins.find(
       (c: any) => String(c?.coinId ?? c?.coinName ?? '').toUpperCase() === 'USDT',
     );
@@ -234,6 +400,197 @@ export class ToobitService {
       chainType: String(c.chainType),
       allowDeposit: Boolean(c.allowDeposit),
     }));
+  }
+
+  private exchangeInfoCache: { at: number; data: any } | null = null;
+
+  /** Cached public exchangeInfo (spot symbols + futures contracts). */
+  async getExchangeInfoRaw(): Promise<any> {
+    const now = Date.now();
+    if (this.exchangeInfoCache && now - this.exchangeInfoCache.at < 60_000) {
+      return this.exchangeInfoCache.data;
+    }
+    const res = await http.get(`${ToobitConfig.restBaseUrl}/api/v1/exchangeInfo`);
+    if (res.status >= 400 || !res.data) {
+      throw new BadRequestException(
+        `Toobit exchangeInfo failed: HTTP ${res.status}`,
+      );
+    }
+    this.exchangeInfoCache = { at: now, data: res.data };
+    return res.data;
+  }
+
+  async listSpotMarkets(): Promise<{
+    count: number;
+    serverTime: number | null;
+    symbols: Array<{
+      symbol: string;
+      status: string;
+      baseAsset: string;
+      quoteAsset: string;
+      baseAssetName: string;
+      quoteAssetName: string;
+      allowMargin: boolean;
+    }>;
+  }> {
+    const info = await this.getExchangeInfoRaw();
+    const rows: any[] = Array.isArray(info?.symbols) ? info.symbols : [];
+    const symbols = rows
+      .map((s) => ({
+        symbol: String(s.symbol ?? ''),
+        status: String(s.status ?? ''),
+        baseAsset: String(s.baseAsset ?? ''),
+        quoteAsset: String(s.quoteAsset ?? ''),
+        baseAssetName: String(s.baseAssetName ?? s.baseAsset ?? ''),
+        quoteAssetName: String(s.quoteAssetName ?? s.quoteAsset ?? ''),
+        allowMargin: Boolean(s.allowMargin),
+      }))
+      .filter((s) => s.symbol)
+      .sort((a, b) => a.symbol.localeCompare(b.symbol));
+    return {
+      count: symbols.length,
+      serverTime: info?.serverTime != null ? Number(info.serverTime) : null,
+      symbols,
+    };
+  }
+
+  /**
+   * Futures / perpetual contracts from exchangeInfo.
+   * `assetClass` groups TradFi: crypto | forex | metal | stock | index | commodity.
+   */
+  async listFuturesMarkets(): Promise<{
+    count: number;
+    serverTime: number | null;
+    categories: string[];
+    assetClasses: Record<string, number>;
+    contracts: Array<{
+      symbol: string;
+      status: string;
+      underlying: string;
+      quoteAsset: string;
+      marginToken: string;
+      inverse: boolean;
+      index: string;
+      contractMultiplier: number;
+      categories: string[];
+      isRwa: boolean;
+      rwaType: string | null;
+      assetClass: string;
+      closingStartTime: string | null;
+      closingEndTime: string | null;
+    }>;
+  }> {
+    const info = await this.getExchangeInfoRaw();
+    const rows: any[] = Array.isArray(info?.contracts) ? info.contracts : [];
+    const catSet = new Set<string>();
+    const assetClasses: Record<string, number> = {};
+    const contracts = rows
+      .map((c) => {
+        const categories = Array.isArray(c.categories)
+          ? c.categories.map((x: unknown) => String(x)).filter(Boolean)
+          : [];
+        categories.forEach((x) => catSet.add(x));
+        const underlying = String(c.underlying ?? '');
+        const assetClass = this.classifyFuturesAsset({
+          underlying,
+          categories,
+          isRwa: Boolean(c.isRwa),
+          rwaType: c.rwaType != null ? String(c.rwaType) : null,
+          symbol: String(c.symbol ?? ''),
+        });
+        assetClasses[assetClass] = (assetClasses[assetClass] ?? 0) + 1;
+        return {
+          symbol: String(c.symbol ?? ''),
+          status: String(c.status ?? ''),
+          underlying,
+          quoteAsset: String(c.quoteAsset ?? ''),
+          marginToken: String(c.marginToken ?? ''),
+          inverse: Boolean(c.inverse),
+          index: String(c.index ?? ''),
+          contractMultiplier: Number(c.contractMultiplier ?? 0) || 0,
+          categories,
+          isRwa: Boolean(c.isRwa),
+          rwaType: c.rwaType != null ? String(c.rwaType) : null,
+          assetClass,
+          closingStartTime:
+            c.closingStartTime != null ? String(c.closingStartTime) : null,
+          closingEndTime:
+            c.closingEndTime != null ? String(c.closingEndTime) : null,
+        };
+      })
+      .filter((c) => c.symbol)
+      .sort((a, b) => a.symbol.localeCompare(b.symbol));
+    return {
+      count: contracts.length,
+      serverTime: info?.serverTime != null ? Number(info.serverTime) : null,
+      categories: [...catSet].sort(),
+      assetClasses,
+      contracts,
+    };
+  }
+
+  private classifyFuturesAsset(params: {
+    underlying: string;
+    categories: string[];
+    isRwa: boolean;
+    rwaType: string | null;
+    symbol: string;
+  }): string {
+    const u = params.underlying.toUpperCase();
+    const METAL = new Set([
+      'XAU',
+      'XAG',
+      'XPT',
+      'XPD',
+      'XAUT',
+      'COPPER',
+      'XAL',
+      'XNI',
+    ]);
+    const FOREX = new Set([
+      'EUR',
+      'GBPUSD',
+      'EURUSD',
+      'USDJPY',
+      'AUDUSD',
+      'USDCAD',
+      'USDCHF',
+      'NZDUSD',
+      'GBPJPY',
+      'EURJPY',
+      'EURGBP',
+    ]);
+    const INDEX = new Set([
+      'US30',
+      'SPX500',
+      'NAS100',
+      'US2000',
+      'TW88',
+      'JPN225',
+      'AUS200',
+      'UK100',
+      'GER40',
+      'VIX',
+      'QQQ',
+      'SPY',
+      'TQQQX',
+      'EWJ',
+    ]);
+    const COMMODITY = new Set(['XTI', 'XBR', 'NG']);
+
+    if (METAL.has(u)) return 'metal';
+    if (FOREX.has(u) || (/^[A-Z]{6}$/.test(u) && u.includes('USD'))) {
+      return 'forex';
+    }
+    if (INDEX.has(u)) return 'index';
+    if (COMMODITY.has(u)) return 'commodity';
+
+    const tradfi =
+      params.categories.includes('TradFi') ||
+      params.isRwa ||
+      params.rwaType === 'STOCK';
+    if (tradfi) return 'stock';
+    return 'crypto';
   }
 
   // ─── Futures (USDT-M) ───────────────────────────────────────────────
@@ -378,6 +735,33 @@ export class ToobitService {
       );
     }
     return price;
+  }
+
+  /** Public perpetual funding rate + next settlement time. */
+  async getFundingRate(symbol = this.defaultFuturesSymbol): Promise<{
+    symbol: string;
+    rate: number;
+    period: string;
+    nextFundingTime: number | null;
+  }> {
+    const sym = symbol.trim().toUpperCase() || this.defaultFuturesSymbol;
+    const url = `${ToobitConfig.restBaseUrl}/api/v1/futures/fundingRate?symbol=${encodeURIComponent(sym)}`;
+    const res = await http.get(url);
+    const body = res.data;
+    const row = Array.isArray(body) ? body[0] : body;
+    if (!row || res.status >= 400) {
+      throw new BadRequestException(
+        `Toobit funding rate unavailable for ${sym}`,
+      );
+    }
+    const nextRaw = Number(row.nextFundingTime ?? 0);
+    return {
+      symbol: String(row.symbol ?? sym),
+      rate: Number(row.rate ?? 0) || 0,
+      period: String(row.period ?? '8H'),
+      nextFundingTime:
+        Number.isFinite(nextRaw) && nextRaw > 0 ? nextRaw : null,
+    };
   }
 
   /**

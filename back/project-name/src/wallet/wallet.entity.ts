@@ -57,17 +57,21 @@ export class DepositAddress {
 export type DepositStatus = 'pending' | 'credited' | 'ignored';
 
 /**
- * A confirmed USDT transfer on a deposit address.
- * Idempotent via (network, txId).
+ * A confirmed on-chain transfer to a deposit address.
+ * Idempotent via (network, txId, asset).
  */
 @Entity('wallet_deposits')
-@Index(['network', 'txId'], { unique: true })
+@Index(['network', 'txId', 'asset'], { unique: true })
 export class WalletDeposit {
   @PrimaryGeneratedColumn()
   id: number;
 
   @Column({ type: 'varchar', length: 16, default: 'trc20' })
   network: DepositNetwork;
+
+  /** Ledger asset credited (USDT | ETH | BTC | GOLD | SOL). */
+  @Column({ type: 'varchar', length: 16, default: 'USDT' })
+  asset: string;
 
   @Column({ type: 'varchar', length: 80 })
   txId: string;
@@ -82,8 +86,8 @@ export class WalletDeposit {
   @Column({ type: 'int' })
   userId: number;
 
-  /** Amount in USDT (human units). */
-  @Column({ type: 'numeric', precision: 18, scale: 6 })
+  /** Amount in human units of `asset`. */
+  @Column({ type: 'numeric', precision: 28, scale: 8 })
   amount: number;
 
   @Column({ type: 'varchar', length: 20, default: 'pending' })

@@ -25,6 +25,14 @@ import { setTimeframe } from "@/lib/timeframe-store";
 /** Trades table page size — keeps year-range views from locking the UI. */
 const PAGE_SIZE = 25;
 
+/**
+ * Equity growth in % (no fixed $ account):
+ * each trade risks RISK_PCT% of current equity → Δ% = R × RISK_PCT.
+ * Index starts at 100; growth% = index − 100 (compounded).
+ */
+const START_EQUITY = 100;
+const RISK_PCT = 1;
+
 const RANGES = [
   { id: "day", label: "Today", short: "1D" },
   { id: "week", label: "7 days", short: "7D" },
@@ -33,6 +41,122 @@ const RANGES = [
   { id: "all", label: "All", short: "All" },
 ] as const;
 type RangeId = (typeof RANGES)[number]["id"];
+
+/** P&L as % of equity at that moment: R × risk%. */
+function rToEquityPct(r: number, riskPct = RISK_PCT): number {
+  return r * riskPct;
+}
+
+/** Formal signed %: +12.34% / −1.05% */
+function fmtPctSigned(n: number | null | undefined, digits = 2): string {
+  if (n == null || !Number.isFinite(n)) return "—";
+  if (Math.abs(n) < 5 * 10 ** -(digits + 1)) return `0.${"0".repeat(digits)}%`;
+  return `${n >= 0 ? "+" : ""}${n.toFixed(digits)}%`;
+}
+
+function fmtRSigned(n: number | null | undefined): string {
+  if (n == null || !Number.isFinite(n)) return "—";
+  if (Math.abs(n) < 0.0005) return "0.00R";
+  return `${n >= 0 ? "+" : ""}${n.toFixed(2)}R`;
+}
+
+type IllustratedTrade = {
+  signalId: number;
+  r: number;
+  /** Change vs then-current equity (R × risk%). */
+  pnlPct: number;
+  equityBefore: number;
+  equityAfter: number;
+  t: number;
+};
+
+type IllustratedLedger = {
+  byId: Map<number, IllustratedTrade>;
+  equityPoints: { t: number; equity: number; growthPct: number; cumR: number }[];
+  /** Cumulative growth % from 0 (for charts). */
+  growthSeries: number[];
+  realizedGrowthPct: number;
+  openGrowthPct: number;
+  totalGrowthPct: number;
+  endingEquity: number;
+  cumR: number;
+};
+
+/**
+ * Walk exited signals in time order with compounded % risk
+ * (RISK_PCT% of current equity per trade).
+ */
+function buildIllustratedLedger(
+  signals: AutotradeSignal[],
+  openR: number,
+  rangeStartMs?: number,
+): IllustratedLedger {
+  const exited = signals
+    .filter((s) => s.status === "EXITED")
+    .slice()
+    .sort((a, b) => signalEventMs(a) - signalEventMs(b));
+
+  let equity = START_EQUITY;
+  const byId = new Map<number, IllustratedTrade>();
+  const t0 = rangeStartMs ?? (exited[0] ? signalEventMs(exited[0]) : Date.now());
+  const equityPoints: {
+    t: number;
+    equity: number;
+    growthPct: number;
+    cumR: number;
+  }[] = [{ t: t0, equity, growthPct: 0, cumR: 0 }];
+  let cumR = 0;
+
+  for (const s of exited) {
+    const r = computeSignalPnlR(s, null);
+    if (r == null || !Number.isFinite(r)) continue;
+    const pnlPct = rToEquityPct(r);
+    const before = equity;
+    equity = equity * (1 + pnlPct / 100);
+    cumR += r;
+    const t = signalEventMs(s);
+    byId.set(s.id, {
+      signalId: s.id,
+      r,
+      pnlPct,
+      equityBefore: before,
+      equityAfter: equity,
+      t,
+    });
+    equityPoints.push({
+      t,
+      equity: parseFloat(equity.toFixed(6)),
+      growthPct: parseFloat((equity - START_EQUITY).toFixed(4)),
+      cumR: parseFloat(cumR.toFixed(4)),
+    });
+  }
+
+  const realizedGrowthPct = equity - START_EQUITY;
+  let openGrowthPct = 0;
+  if (Number.isFinite(openR) && openR !== 0) {
+    const openPct = rToEquityPct(openR);
+    const beforeOpen = equity;
+    equity = equity * (1 + openPct / 100);
+    openGrowthPct = equity - beforeOpen;
+    equityPoints.push({
+      t: Date.now(),
+      equity: parseFloat(equity.toFixed(6)),
+      growthPct: parseFloat((equity - START_EQUITY).toFixed(4)),
+      cumR: parseFloat((cumR + openR).toFixed(4)),
+    });
+  }
+
+  return {
+    byId,
+    equityPoints,
+    growthSeries: equityPoints.map((p) => p.growthPct),
+    realizedGrowthPct: parseFloat(realizedGrowthPct.toFixed(4)),
+    openGrowthPct: parseFloat(openGrowthPct.toFixed(4)),
+    totalGrowthPct: parseFloat((equity - START_EQUITY).toFixed(4)),
+    endingEquity: parseFloat(equity.toFixed(4)),
+    cumR: parseFloat(cumR.toFixed(4)),
+  };
+}
 
 function startOfLocalDay(d = new Date()): Date {
   const x = new Date(d);
@@ -201,43 +325,20 @@ function signalInBand(s: AutotradeSignal, band: ChartBand): boolean {
   return t >= band.startMs && t < band.endMs;
 }
 
-function buildTimedEquity(
-  signals: AutotradeSignal[],
-  bands: ChartBand[],
-  openR: number,
-): { t: number; r: number }[] | null {
-  if (bands.length === 0) return null;
-  const exited = signals
-    .filter((s) => s.status === "EXITED")
-    .slice()
-    .sort((a, b) => signalEventMs(a) - signalEventMs(b));
-  const pts: { t: number; r: number }[] = [{ t: bands[0].startMs, r: 0 }];
-  let cum = 0;
-  for (const s of exited) {
-    const r = computeSignalPnlR(s, null);
-    if (r == null || !Number.isFinite(r)) continue;
-    cum += r;
-    pts.push({
-      t: signalEventMs(s),
-      r: parseFloat(cum.toFixed(4)),
-    });
-  }
-  if (Number.isFinite(openR) && openR !== 0) {
-    pts.push({ t: Date.now(), r: parseFloat((cum + openR).toFixed(4)) });
-  }
-  return pts;
-}
-
 function bandStatsMap(
   bands: ChartBand[],
   signals: AutotradeSignal[],
-): Map<string, { count: number; sumR: number; wins: number; losses: number }> {
+  ledger: IllustratedLedger,
+): Map<
+  string,
+  { count: number; sumR: number; sumPct: number; wins: number; losses: number }
+> {
   const map = new Map<
     string,
-    { count: number; sumR: number; wins: number; losses: number }
+    { count: number; sumR: number; sumPct: number; wins: number; losses: number }
   >();
   for (const b of bands) {
-    map.set(b.key, { count: 0, sumR: 0, wins: 0, losses: 0 });
+    map.set(b.key, { count: 0, sumR: 0, sumPct: 0, wins: 0, losses: 0 });
   }
   for (const s of signals) {
     if (s.status !== "EXITED") continue;
@@ -245,10 +346,12 @@ function bandStatsMap(
     if (!band) continue;
     const st = map.get(band.key);
     if (!st) continue;
-    const r = computeSignalPnlR(s, null);
+    const trade = ledger.byId.get(s.id);
+    const r = trade?.r ?? computeSignalPnlR(s, null);
     st.count += 1;
     if (r != null && Number.isFinite(r)) {
       st.sumR += r;
+      st.sumPct += trade?.pnlPct ?? rToEquityPct(r);
       if (r > 0) st.wins += 1;
       else if (r < 0) st.losses += 1;
     }
@@ -417,7 +520,6 @@ export default function SignalsHistoryContent({
   }, [load]);
 
   const signals = analytics?.signals ?? [];
-  const equityCurve = analytics?.equityCurve ?? [0];
 
   const seqLoading = useRef(new Set<number>());
   const loadSeq = useCallback(async (signalId: number) => {
@@ -447,22 +549,35 @@ export default function SignalsHistoryContent({
       }, 0);
   }, [signals, mark]);
 
-  const liveEquity = useMemo(() => {
-    if (equityCurve.length < 1) return equityCurve;
-    if (!Number.isFinite(openR) || openR === 0) return equityCurve;
-    const last = equityCurve[equityCurve.length - 1] ?? 0;
-    return [...equityCurve, last + openR];
-  }, [equityCurve, openR]);
+  const ledger = useMemo(
+    () =>
+      buildIllustratedLedger(
+        signals,
+        openR,
+        chartBands[0]?.startMs ??
+          (fromIso ? new Date(fromIso).getTime() : undefined),
+      ),
+    [signals, openR, chartBands, fromIso],
+  );
 
-  /** Timed equity for week/month/year charts (band separators need a real time axis). */
+  const liveEquity = ledger.growthSeries;
+
+  /** Timed growth % for week/month/year charts. */
   const timedEquityPoints = useMemo(() => {
     if (chartBands.length === 0) return null;
-    return buildTimedEquity(signals, chartBands, openR);
-  }, [chartBands, signals, openR]);
+    const pts = ledger.equityPoints.map((p) => ({
+      t: p.t,
+      r: p.growthPct,
+    }));
+    if (pts.length > 0 && pts[0].t > chartBands[0].startMs) {
+      return [{ t: chartBands[0].startMs, r: 0 }, ...pts];
+    }
+    return pts;
+  }, [chartBands, ledger.equityPoints]);
 
   const bandStats = useMemo(
-    () => bandStatsMap(chartBands, signals),
-    [chartBands, signals],
+    () => bandStatsMap(chartBands, signals, ledger),
+    [chartBands, signals, ledger],
   );
 
   const filteredSignals = useMemo(() => {
@@ -494,7 +609,6 @@ export default function SignalsHistoryContent({
 
   const m = analytics?.metrics;
   const c = analytics?.counts;
-  const br = analytics?.exitBreakdown;
 
   return (
     <main className="h-full min-h-0 overflow-y-auto scroll-thin">
@@ -511,8 +625,8 @@ export default function SignalsHistoryContent({
               Signal history
             </h1>
             <p className="text-sm text-muted">
-              {rangeTitle(range)} · BTC · exits SL / signal · max R =
-              peak profit · Sat/Sun closed
+              {rangeTitle(range)} · BTC · growth % · {RISK_PCT}% risk / trade
+              (1R = {RISK_PCT}%) · Sat/Sun closed
             </p>
           </div>
           <div className="flex flex-col items-end gap-2">
@@ -547,15 +661,18 @@ export default function SignalsHistoryContent({
 
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <PeriodPnlChip
-            label={`${rangeTitle(range)} P&L`}
+            label={`${rangeTitle(range)} growth`}
+            realizedPct={ledger.realizedGrowthPct}
+            openPct={ledger.openGrowthPct}
             realizedR={m?.sumR ?? 0}
             openR={openR}
+            endingEquity={ledger.endingEquity}
             tf={tf}
             exited={c?.exited ?? 0}
             active={c?.active ?? 0}
           />
           <StatChip
-            label="Win rate (R)"
+            label="Win rate"
             value={m?.winRate == null ? "—" : `${m.winRate.toFixed(0)}%`}
             hint={`${c?.wins ?? 0}W / ${c?.losses ?? 0}L · ${c?.exited ?? 0} exited`}
           />
@@ -564,35 +681,45 @@ export default function SignalsHistoryContent({
             value={
               m?.expectancyR == null
                 ? "—"
-                : `${m.expectancyR >= 0 ? "+" : ""}${m.expectancyR.toFixed(2)}R`
+                : fmtPctSigned(rToEquityPct(m.expectancyR))
             }
             positive={(m?.expectancyR ?? 0) > 0}
             negative={(m?.expectancyR ?? 0) < 0}
-            hint={`sum ${(m?.sumR ?? 0) >= 0 ? "+" : ""}${(m?.sumR ?? 0).toFixed(2)}R · open ${openR >= 0 ? "+" : ""}${openR.toFixed(2)}R`}
+            hint={
+              m?.expectancyR == null
+                ? undefined
+                : `${fmtRSigned(m.expectancyR)} per trade · ${RISK_PCT}% risk`
+            }
           />
           <StatChip
-            label="Exits"
-            value={`${br?.SL ?? 0} / ${br?.FLIP ?? 0}`}
-            hint="SL · signal exit"
+            label="Equity index"
+            value={fmtPctSigned(ledger.endingEquity - START_EQUITY)}
+            hint={`${ledger.endingEquity.toFixed(2)} · from 100 · ${fmtRSigned(ledger.cumR + openR)}`}
+            positive={ledger.totalGrowthPct > 0}
+            negative={ledger.totalGrowthPct < 0}
           />
         </div>
 
         <section className="rounded-xl border border-border-subtle bg-surface p-4">
           <div className="mb-2 flex items-center justify-between">
             <h2 className="text-[11px] font-medium uppercase tracking-wider text-muted">
-              Equity · cumulative R · {rangeTitle(range)} ({tf}m)
+              Growth % · {rangeTitle(range)} ({tf}m)
             </h2>
             {liveEquity.length > 1 && (
-              <span
-                className={`text-sm font-bold tabular-nums ${
-                  liveEquity[liveEquity.length - 1] >= 0
-                    ? "text-profit-500"
-                    : "text-loss-500"
-                }`}
-              >
-                {liveEquity[liveEquity.length - 1] >= 0 ? "+" : ""}
-                {liveEquity[liveEquity.length - 1].toFixed(2)}R
-              </span>
+              <div className="text-right">
+                <span
+                  className={`text-sm font-bold tabular-nums ${
+                    ledger.totalGrowthPct >= 0
+                      ? "text-profit-500"
+                      : "text-loss-500"
+                  }`}
+                >
+                  {fmtPctSigned(ledger.totalGrowthPct)}
+                </span>
+                <span className="ms-2 text-[11px] font-semibold tabular-nums text-muted">
+                  idx {ledger.endingEquity.toFixed(1)}
+                </span>
+              </div>
             )}
           </div>
           {liveEquity.length < 2 &&
@@ -606,6 +733,7 @@ export default function SignalsHistoryContent({
               points={timedEquityPoints ?? undefined}
               bands={chartBands.length ? chartBands : undefined}
               highlightBandKey={selectedBandKey}
+              yUnit="pct"
               onBandClick={
                 chartBands.length
                   ? (key) =>
@@ -667,9 +795,10 @@ export default function SignalsHistoryContent({
             >
               {chartBands.map((d) => {
                 const st = bandStats.get(d.key);
+                const sumPct = st?.sumPct ?? 0;
                 const sumR = st?.sumR ?? 0;
                 const active = selectedBandKey === d.key;
-                const flat = Math.abs(sumR) < 0.0005;
+                const flat = Math.abs(sumPct) < 0.005;
                 if (d.isClosed) {
                   return (
                     <div
@@ -725,17 +854,15 @@ export default function SignalsHistoryContent({
                       className={`mt-0.5 text-[11px] font-bold tabular-nums ${
                         flat
                           ? "text-muted"
-                          : sumR > 0
+                          : sumPct > 0
                             ? "text-profit-500"
                             : "text-loss-500"
                       }`}
                     >
-                      {flat
-                        ? "0.00R"
-                        : `${sumR >= 0 ? "+" : ""}${sumR.toFixed(2)}R`}
+                      {fmtPctSigned(sumPct)}
                     </p>
                     <p className="text-[9px] text-muted">
-                      {st?.count ?? 0} trades
+                      {st?.count ?? 0} trades · {fmtRSigned(sumR)}
                     </p>
                   </button>
                 );
@@ -766,7 +893,7 @@ export default function SignalsHistoryContent({
                   <th className="px-3 py-2.5 font-medium text-right">Exit</th>
                   <th className="px-3 py-2.5 font-medium text-right">SL</th>
                   <th className="px-3 py-2.5 font-medium text-right">Max</th>
-                  <th className="px-3 py-2.5 font-medium text-right">%</th>
+                  <th className="px-3 py-2.5 font-medium text-right">P&L %</th>
                   <th className="px-3 py-2.5 font-medium text-right">R</th>
                   <th className="px-3 py-2.5 font-medium">Status</th>
                   <th className="px-3 py-2.5 font-medium">Path</th>
@@ -783,6 +910,10 @@ export default function SignalsHistoryContent({
                     livePct ??
                     (s.pnlPercentage != null ? Number(s.pnlPercentage) : null);
                   const pnlR = computeSignalPnlR(s, mark);
+                  const illustrated = ledger.byId.get(s.id);
+                  const tradePct =
+                    illustrated?.pnlPct ??
+                    (pnlR != null ? rToEquityPct(pnlR) : null);
                   const profit = (pnlR ?? pnlPct ?? 0) >= 0;
                   const buy = s.signalType === "BUY";
                   const seq = seqById.get(s.id) ?? [];
@@ -795,6 +926,7 @@ export default function SignalsHistoryContent({
                       ? pnlR
                       : 0;
                   const maxR = Math.max(storedMfe, liveMfe);
+                  const maxPct = rToEquityPct(maxR);
 
                   return (
                     <Fragment key={s.id}>
@@ -836,23 +968,21 @@ export default function SignalsHistoryContent({
                             maxR > 0 ? "text-profit-500" : "text-muted"
                           }`}
                         >
-                          {`+${maxR.toFixed(2)}R`}
+                          {maxR > 0 ? fmtPctSigned(maxPct) : "0.00%"}
                         </td>
                         <td
-                          className={`px-3 py-2.5 text-right font-semibold tabular-nums ${
-                            pnlPct == null
+                          className={`px-3 py-2.5 text-right font-bold tabular-nums ${
+                            tradePct == null
                               ? "text-muted"
                               : profit
                                 ? "text-profit-500"
                                 : "text-loss-500"
                           }`}
                         >
-                          {pnlPct == null
-                            ? "—"
-                            : `${pnlPct >= 0 ? "+" : ""}${pnlPct.toFixed(2)}%`}
+                          {fmtPctSigned(tradePct)}
                         </td>
                         <td
-                          className={`px-3 py-2.5 text-right font-bold tabular-nums ${
+                          className={`px-3 py-2.5 text-right font-semibold tabular-nums ${
                             pnlR == null
                               ? "text-muted"
                               : profit
@@ -860,9 +990,7 @@ export default function SignalsHistoryContent({
                                 : "text-loss-500"
                           }`}
                         >
-                          {pnlR == null
-                            ? "—"
-                            : `${pnlR >= 0 ? "+" : ""}${pnlR.toFixed(2)}R`}
+                          {fmtRSigned(pnlR)}
                         </td>
                         <td className="px-3 py-2.5">
                           <div className="flex flex-col gap-0.5">
@@ -903,11 +1031,12 @@ export default function SignalsHistoryContent({
                                 <p>
                                   Entry {fmtPrice(s.entryPrice)} · SL{" "}
                                   {fmtPrice(s.stopLoss)}
-                                  {s.maxFavorableR != null
-                                    ? ` · max +${Number(s.maxFavorableR).toFixed(2)}R`
-                                    : maxR > 0
-                                      ? ` · max +${maxR.toFixed(2)}R`
-                                      : ""}
+                                  {illustrated
+                                    ? ` · risk ${RISK_PCT}% (1R)`
+                                    : ""}
+                                  {tradePct != null
+                                    ? ` · P&L ${fmtPctSigned(tradePct)} (${fmtRSigned(pnlR)})`
+                                    : ""}
                                   {s.exitReason
                                     ? ` · reason ${s.exitReason}`
                                     : ""}
@@ -983,22 +1112,28 @@ export default function SignalsHistoryContent({
 
 function PeriodPnlChip({
   label,
+  realizedPct,
+  openPct,
   realizedR,
   openR,
+  endingEquity,
   tf,
   exited,
   active,
 }: {
   label: string;
+  realizedPct: number;
+  openPct: number;
   realizedR: number;
   openR: number;
+  endingEquity: number;
   tf: string;
   exited: number;
   active: number;
 }) {
-  const total = realizedR + openR;
-  const negative = total < -0.0005;
-  const flat = Math.abs(total) < 0.0005;
+  const total = realizedPct + openPct;
+  const negative = total < -0.005;
+  const flat = Math.abs(total) < 0.005;
 
   return (
     <div
@@ -1025,12 +1160,12 @@ function PeriodPnlChip({
               : "text-profit-500"
         }`}
       >
-        {flat ? "0.00R" : `${total >= 0 ? "+" : ""}${total.toFixed(2)}R`}
+        {fmtPctSigned(total)}
       </p>
       <p className="mt-0.5 text-[9px] text-muted">
-        exited {realizedR >= 0 ? "+" : ""}
-        {realizedR.toFixed(2)}R · open {openR >= 0 ? "+" : ""}
-        {openR.toFixed(2)}R · {exited} / {active} live
+        idx {endingEquity.toFixed(1)} · exited {fmtPctSigned(realizedPct)} (
+        {fmtRSigned(realizedR)}) · open {fmtPctSigned(openPct)} (
+        {fmtRSigned(openR)}) · {exited} / {active} live
       </p>
     </div>
   );
@@ -1076,12 +1211,14 @@ function EquityRChart({
   bands,
   highlightBandKey,
   onBandClick,
+  yUnit = "r",
 }: {
   data: number[];
   points?: { t: number; r: number }[];
   bands?: ChartBand[];
   highlightBandKey?: string | null;
   onBandClick?: (bandKey: string) => void;
+  yUnit?: "r" | "pct" | "usd";
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const layoutRef = useRef<{
@@ -1115,7 +1252,7 @@ function EquityRChart({
       top: 12,
       right: 16,
       bottom: 20 + bottomExtra,
-      left: 44,
+      left: yUnit === "pct" || yUnit === "usd" ? 52 : 44,
     };
     const chartW = w - pad.left - pad.right;
     const chartH = h - pad.top - pad.bottom;
@@ -1124,12 +1261,17 @@ function EquityRChart({
 
     const dataMin = Math.min(...series);
     const dataMax = Math.max(...series);
-    const span = Math.max(dataMax - dataMin, 0.1);
+    const span = Math.max(
+      dataMax - dataMin,
+      yUnit === "usd" ? 50 : yUnit === "pct" ? 1 : 0.1,
+    );
     const margin = span * 0.15;
     let minVal = dataMin - margin;
     let maxVal = dataMax + margin;
-    if (minVal > 0) minVal = -margin * 0.25;
-    if (maxVal < 0) maxVal = margin * 0.25;
+    if (yUnit === "r" || yUnit === "pct") {
+      if (minVal > 0) minVal = -margin * 0.25;
+      if (maxVal < 0) maxVal = margin * 0.25;
+    }
     const yRange = maxVal - minVal;
 
     const yScale = (v: number) =>
@@ -1211,13 +1353,27 @@ function EquityRChart({
       }
     }
 
+    const zeroY = yScale(0);
     ctx.strokeStyle = "rgba(113, 113, 122, 0.35)";
     ctx.setLineDash([4, 4]);
     ctx.beginPath();
-    ctx.moveTo(pad.left, yScale(0));
-    ctx.lineTo(w - pad.right, yScale(0));
+    ctx.moveTo(pad.left, zeroY);
+    ctx.lineTo(w - pad.right, zeroY);
     ctx.stroke();
     ctx.setLineDash([]);
+
+    const fmtY = (val: number) => {
+      if (yUnit === "pct") {
+        return `${val >= 0 ? "+" : ""}${val.toFixed(1)}%`;
+      }
+      if (yUnit === "usd") {
+        if (Math.abs(val) >= 1000) {
+          return `$${(val / 1000).toFixed(1)}k`;
+        }
+        return `$${val.toFixed(0)}`;
+      }
+      return `${val >= 0 ? "+" : ""}${val.toFixed(1)}R`;
+    };
 
     ctx.fillStyle = "rgba(113, 113, 122, 0.5)";
     ctx.font = "9px sans-serif";
@@ -1230,19 +1386,16 @@ function EquityRChart({
       ctx.moveTo(pad.left, y);
       ctx.lineTo(w - pad.right, y);
       ctx.stroke();
-      ctx.fillText(
-        `${val >= 0 ? "+" : ""}${val.toFixed(1)}R`,
-        pad.left - 4,
-        y + 3,
-      );
+      ctx.fillText(fmtY(val), pad.left - 4, y + 3);
     }
 
     const last = series[series.length - 1];
-    const lineColor = last >= 0 ? "#10b981" : "#f43f5e";
+    const baseline = 0;
+    const lineColor = last >= baseline ? "#10b981" : "#f43f5e";
     const grad = ctx.createLinearGradient(0, pad.top, 0, h - pad.bottom);
     grad.addColorStop(
       0,
-      last >= 0 ? "rgba(16,185,129,0.28)" : "rgba(244,63,94,0.28)",
+      last >= baseline ? "rgba(16,185,129,0.28)" : "rgba(244,63,94,0.28)",
     );
     grad.addColorStop(1, "rgba(0,0,0,0)");
 
@@ -1265,7 +1418,7 @@ function EquityRChart({
     ctx.strokeStyle = lineColor;
     ctx.lineWidth = 2.25;
     ctx.stroke();
-  }, [data, points, bands, highlightBandKey]);
+  }, [data, points, bands, highlightBandKey, yUnit]);
 
   const handleClick = (e: MouseEvent<HTMLCanvasElement>) => {
     if (!onBandClick || !layoutRef.current?.bands) return;

@@ -3,15 +3,29 @@ import {
   Body,
   Controller,
   Get,
+  Param,
+  Patch,
   Post,
   Query,
+  UploadedFile,
   UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { FileInterceptor } from '@nestjs/platform-express';
+import {
+  ApiBearerAuth,
+  ApiConsumes,
+  ApiOperation,
+  ApiTags,
+} from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
 import { ToobitService } from './toobit.service';
+import { ToobitSpotAssetService } from './toobit-spot-asset.service';
+import { ToobitMarketCatalogService } from './toobit-market-catalog.service';
+import { UpdateSpotAssetDto } from './dto/update-spot-asset.dto';
+import { UpdateFuturesMarketDto } from './dto/update-futures-market.dto';
 import { ExchangeOpsService } from '../wallet/exchange-ops.service';
 import { AccountService } from '../account/account.service';
 
@@ -23,6 +37,8 @@ import { AccountService } from '../account/account.service';
 export class ToobitController {
   constructor(
     private readonly toobit: ToobitService,
+    private readonly spotAssets: ToobitSpotAssetService,
+    private readonly catalog: ToobitMarketCatalogService,
     private readonly exchangeOps: ExchangeOpsService,
     private readonly accounts: AccountService,
   ) {}
@@ -40,6 +56,18 @@ export class ToobitController {
   @ApiOperation({ summary: 'Admin: Toobit spot USDT balance' })
   spot() {
     return this.toobit.getSpotUsdt();
+  }
+
+  @Get('admin/spot/balances')
+  @ApiOperation({ summary: 'Admin: all Toobit spot balances' })
+  spotBalances() {
+    return this.toobit.getSpotBalances();
+  }
+
+  @Get('admin/spot/ticker')
+  @ApiOperation({ summary: 'Admin: Toobit spot ticker' })
+  spotTicker(@Query('symbol') symbol?: string) {
+    return this.toobit.getSpotTicker(symbol?.trim() || 'BTCUSDT');
   }
 
   @Get('admin/futures')
@@ -87,6 +115,74 @@ export class ToobitController {
   @ApiOperation({ summary: 'Admin: public USDT chain types on Toobit' })
   usdtChains() {
     return this.toobit.getUsdtChains();
+  }
+
+  @Get('admin/markets/spot')
+  @ApiOperation({ summary: 'Admin: Toobit spot symbol list + asset meta' })
+  spotMarkets() {
+    return this.spotAssets.listMerged();
+  }
+
+  @Get('admin/spot-assets/:baseAsset')
+  @ApiOperation({ summary: 'Admin: spot asset detail for editing' })
+  spotAssetDetail(@Param('baseAsset') baseAsset: string) {
+    return this.spotAssets.getDetail(baseAsset);
+  }
+
+  @Patch('admin/spot-assets/:baseAsset')
+  @ApiOperation({ summary: 'Admin: update spot asset name / logo / copy' })
+  spotAssetUpdate(
+    @Param('baseAsset') baseAsset: string,
+    @Body() body: UpdateSpotAssetDto,
+  ) {
+    return this.spotAssets.upsert(baseAsset, body);
+  }
+
+  @Post('admin/spot-assets/:baseAsset/icon')
+  @ApiConsumes('multipart/form-data')
+  @UseInterceptors(FileInterceptor('file'))
+  @ApiOperation({ summary: 'Admin: upload spot asset logo' })
+  spotAssetIcon(
+    @Param('baseAsset') baseAsset: string,
+    @UploadedFile() file: { buffer: Buffer; originalname: string; mimetype?: string },
+  ) {
+    return this.spotAssets.saveUploadedIcon(baseAsset, file);
+  }
+
+  @Get('admin/markets/futures')
+  @ApiOperation({
+    summary:
+      'Admin: Toobit futures contracts (crypto + TradFi) with editable meta',
+  })
+  futuresMarkets() {
+    return this.catalog.listAdminFutures();
+  }
+
+  @Get('admin/futures-markets/:symbol')
+  @ApiOperation({ summary: 'Admin: futures market detail for editing' })
+  futuresMarketDetail(@Param('symbol') symbol: string) {
+    return this.catalog.getFuturesDetail(symbol);
+  }
+
+  @Patch('admin/futures-markets/:symbol')
+  @ApiOperation({ summary: 'Admin: update futures market name / logo / copy' })
+  futuresMarketUpdate(
+    @Param('symbol') symbol: string,
+    @Body() body: UpdateFuturesMarketDto,
+  ) {
+    return this.catalog.updateFuturesMarket(symbol, body);
+  }
+
+  @Post('admin/futures-markets/:symbol/icon')
+  @ApiConsumes('multipart/form-data')
+  @UseInterceptors(FileInterceptor('file'))
+  @ApiOperation({ summary: 'Admin: upload futures market logo' })
+  futuresMarketIcon(
+    @Param('symbol') symbol: string,
+    @UploadedFile()
+    file: { buffer: Buffer; originalname: string; mimetype?: string },
+  ) {
+    return this.catalog.saveFuturesIcon(symbol, file);
   }
 
   @Post('admin/transfer')

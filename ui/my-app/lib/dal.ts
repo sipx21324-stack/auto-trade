@@ -300,6 +300,74 @@ export async function getAdminPositions(): Promise<Position[]> {
   }
 }
 
+export type AdminSpotHoldingRow = {
+  id: number;
+  accountId: number;
+  userId: number;
+  asset: string;
+  amount: number;
+  accountLabel: string | null;
+  accountType: string | null;
+  userEmail: string | null;
+  userName: string | null;
+  updatedAt: string;
+};
+
+export type AdminSpotTradeRow = {
+  id: number;
+  type: string;
+  direction: string;
+  amount: number;
+  currency: string;
+  status: string;
+  accountId: number;
+  userId: number;
+  symbol: string | null;
+  baseAsset: string | null;
+  fillPrice: number | null;
+  baseAmount: number | null;
+  createdAt: string;
+};
+
+export async function getAdminAllSpotHoldings(): Promise<AdminSpotHoldingRow[]> {
+  const token = await getAdminToken();
+  if (!token) return [];
+  try {
+    const res = await fetch(`${BACKEND_URL}/spot/admin/holdings`, {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: "no-store",
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!res.ok) return [];
+    const raw = await res.json();
+    return Array.isArray(raw) ? (raw as AdminSpotHoldingRow[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function getAdminSpotTrades(
+  limit = 200,
+): Promise<AdminSpotTradeRow[]> {
+  const token = await getAdminToken();
+  if (!token) return [];
+  try {
+    const res = await fetch(
+      `${BACKEND_URL}/spot/admin/trades?limit=${limit}`,
+      {
+        headers: { Authorization: `Bearer ${token}` },
+        cache: "no-store",
+        signal: AbortSignal.timeout(10000),
+      },
+    );
+    if (!res.ok) return [];
+    const raw = await res.json();
+    return Array.isArray(raw) ? (raw as AdminSpotTradeRow[]) : [];
+  } catch {
+    return [];
+  }
+}
+
 export type WalletDepositView = {
   id: number;
   network?: "trc20" | "bep20" | "erc20";
@@ -348,6 +416,139 @@ export async function getWalletDeposits(): Promise<WalletDepositView[]> {
     });
     if (!res.ok) return [];
     return (await res.json()) as WalletDepositView[];
+  } catch {
+    return [];
+  }
+}
+
+export type WalletTomanChargeView = {
+  id: number;
+  authority: string | null;
+  refId: string | null;
+  packageId: string;
+  amountToman: number;
+  amountRial: number;
+  creditUsdt: number;
+  status: string;
+  accountId: number;
+  accountLabel: string | null;
+  userId: number | null;
+  userEmail: string | null;
+  userPhone: string | null;
+  errorMessage: string | null;
+  paidAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+/** Toman (Zarinpal) wallet charge log — admin. */
+export async function getWalletTomanCharges(): Promise<WalletTomanChargeView[]> {
+  const token = await getAdminToken();
+  if (!token) return [];
+  try {
+    const res = await fetch(`${BACKEND_URL}/wallet/toman/admin/payments`, {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: "no-store",
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) return [];
+    return (await res.json()) as WalletTomanChargeView[];
+  } catch {
+    return [];
+  }
+}
+
+/** Single account (owner or admin). */
+export async function getAdminAccountById(
+  accountId: number,
+): Promise<Account | null> {
+  const token = await getAdminToken();
+  if (!token) return null;
+  try {
+    const res = await fetch(`${BACKEND_URL}/accounts/${accountId}`, {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: "no-store",
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as Account;
+  } catch {
+    return null;
+  }
+}
+
+export type AdminNetworkDepositStatus = {
+  network: "trc20" | "bep20" | "erc20";
+  label: string;
+  address: string | null;
+  onChainUsdt: number;
+  explorerUrl: string | null;
+};
+
+export type AdminAccountDepositStatus = {
+  accountBalance: number;
+  balanceEur: number;
+  balanceGbp: number;
+  networks: AdminNetworkDepositStatus[];
+  address: string | null;
+  onChainUsdt: number;
+  onChainTrx: number;
+};
+
+/** Deposit addresses + live on-chain USDT for one account (admin). */
+export async function getAdminAccountDepositStatus(
+  accountId: number,
+): Promise<AdminAccountDepositStatus | null> {
+  const token = await getAdminToken();
+  if (!token) return null;
+  try {
+    const res = await fetch(
+      `${BACKEND_URL}/wallet/accounts/${accountId}/deposit-status`,
+      {
+        headers: { Authorization: `Bearer ${token}` },
+        cache: "no-store",
+        signal: AbortSignal.timeout(12000),
+      },
+    );
+    if (!res.ok) return null;
+    const raw = await res.json();
+    return {
+      accountBalance: Number(raw.accountBalance ?? 0),
+      balanceEur: Number(raw.balanceEur ?? 0),
+      balanceGbp: Number(raw.balanceGbp ?? 0),
+      networks: Array.isArray(raw.networks)
+        ? (raw.networks as AdminNetworkDepositStatus[])
+        : [],
+      address: raw.address ?? null,
+      onChainUsdt: Number(raw.onChainUsdt ?? 0),
+      onChainTrx: Number(raw.onChainTrx ?? 0),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export type AdminSpotHolding = { asset: string; amount: number };
+
+/** Spot holdings for an account (admin). */
+export async function getAdminSpotHoldings(
+  accountId: number,
+): Promise<AdminSpotHolding[]> {
+  const token = await getAdminToken();
+  if (!token) return [];
+  try {
+    const res = await fetch(`${BACKEND_URL}/spot/holdings/${accountId}`, {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: "no-store",
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) return [];
+    const raw = await res.json();
+    if (!Array.isArray(raw)) return [];
+    return raw.map((h: { asset?: string; amount?: number }) => ({
+      asset: String(h.asset ?? "").toUpperCase(),
+      amount: Number(h.amount ?? 0) || 0,
+    }));
   } catch {
     return [];
   }
@@ -545,3 +746,35 @@ export async function getAdminAutoSubscriptions(
   }
   return (await res.json()) as AutoSubscriptionView[];
 }
+
+export type AdminWithdrawalView = {
+  id: number;
+  kind: "withdrawal";
+  amount: number | string;
+  currency: string;
+  note: string | null;
+  accountId: number;
+  userId: number;
+  createdAt: string;
+  userEmail: string | null;
+  userName: string | null;
+  accountLabel: string | null;
+};
+
+/** Admin: withdrawal request log (ledger debit + destination note). */
+export async function getAdminWithdrawals(): Promise<AdminWithdrawalView[]> {
+  const token = await getAdminToken();
+  if (!token) return [];
+  try {
+    const res = await fetch(`${BACKEND_URL}/accounts/admin/withdrawals`, {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: "no-store",
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) return [];
+    return (await res.json()) as AdminWithdrawalView[];
+  } catch {
+    return [];
+  }
+}
+

@@ -52,7 +52,10 @@ export class WalletController {
       }
     }
     const net =
-      network === 'bep20' || network === 'erc20' || network === 'trc20'
+      network === 'bep20' ||
+      network === 'erc20' ||
+      network === 'trc20' ||
+      network === 'solana'
         ? network
         : 'trc20';
     return this.wallet.getOrAssignAddress(id, net);
@@ -74,6 +77,29 @@ export class WalletController {
       }
     }
     return this.wallet.getAccountDepositStatus(id);
+  }
+
+  /** Owner (or admin): accounting ledger for a trading account. */
+  @Get('accounts/:id/ledger')
+  @ApiOperation({ summary: 'Ledger / account log for an owned account' })
+  async accountLedgerForOwner(
+    @Request() req: any,
+    @Param('id', ParseIntPipe) id: number,
+    @Query('type') type?: string,
+    @Query('limit') limit?: string,
+  ) {
+    const user = req.user;
+    const isAdmin = isAdminSlug(user?.role?.slug);
+    if (!isAdmin) {
+      const owned = await this.accounts.findOne(id, user);
+      if (!owned || owned.userId !== user.id) {
+        throw new ForbiddenException('You do not own this account');
+      }
+    }
+    return this.ledger.listByAccount(id, {
+      type: type as LedgerType | undefined,
+      limit: limit ? Number(limit) : 200,
+    });
   }
 
   /** Admin-only: HD wallet overview + recent deposits. */

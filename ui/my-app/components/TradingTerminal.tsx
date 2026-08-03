@@ -521,6 +521,8 @@ function PositionsTable({
               : Number(bet.amount) * lev;
           const owned = bet.userId === myUserId || isAdmin;
           const profit = (roePct ?? 0) >= 0;
+          // amount = 1R risk budget → ROE ≥ 100% means price RR reached 1:1
+          const atOneToOne = (roePct ?? 0) >= 100;
 
           return (
             <tr
@@ -582,13 +584,24 @@ function PositionsTable({
                     type="button"
                     disabled={actionLoading === bet.id}
                     onClick={() => onClose(bet.id, bet.userId)}
-                    className={`rounded px-2 py-1 text-[10px] font-bold transition disabled:opacity-50 ${
-                      isBuy
-                        ? "bg-loss-500/10 text-loss-500 hover:bg-loss-500/20"
-                        : "bg-profit-500/10 text-profit-500 hover:bg-profit-500/20"
+                    title={
+                      atOneToOne
+                        ? "Risk:Reward 1:1 reached — consider closing"
+                        : "Close position"
+                    }
+                    className={`rounded-md px-3 py-1.5 text-[11px] font-black tracking-wide shadow-sm ring-1 transition disabled:opacity-50 ${
+                      atOneToOne
+                        ? "close-btn-rr-blink bg-profit-500 text-white ring-profit-500/60 hover:bg-profit-500/90"
+                        : isBuy
+                          ? "bg-loss-500 text-white ring-loss-500/50 hover:bg-loss-500/90"
+                          : "bg-profit-500 text-white ring-profit-500/50 hover:bg-profit-500/90"
                     }`}
                   >
-                    {actionLoading === bet.id ? "…" : "Close"}
+                    {actionLoading === bet.id
+                      ? "…"
+                      : atOneToOne
+                        ? "بستن دستی معامله · ۱:۱"
+                        : "بستن دستی معامله"}
                   </button>
                 )}
               </Td>
@@ -707,7 +720,7 @@ function HistoryTable({ bets }: { bets: Bet[] }) {
         <tr className="border-b border-border-subtle text-[9px] uppercase tracking-wider text-muted">
           <Th>Trade</Th>
           <Th>Side</Th>
-          <Th>TF</Th>
+          <Th>Signal</Th>
           <Th align="right">Size</Th>
           <Th align="right">Entry</Th>
           <Th align="right">Exit</Th>
@@ -727,6 +740,13 @@ function HistoryTable({ bets }: { bets: Bet[] }) {
               : bet.status === "LOST"
                 ? "text-loss-500 bg-loss-500/10"
                 : "text-muted bg-muted/10";
+          const signalLabel = formatBetSignalLabel(bet);
+          const isManual =
+            bet.exitReason === "manual_close" ||
+            bet.exitReason === "close_all" ||
+            /manual|CLOSED by manual|close-all|close_all/i.test(
+              bet.message ?? "",
+            );
 
           return (
             <tr
@@ -745,7 +765,13 @@ function HistoryTable({ bets }: { bets: Bet[] }) {
                 <SidePill side={bet.betDirection} />
               </Td>
               <Td>
-                <span className="text-[10px] text-muted">—</span>
+                <span
+                  className={`text-[10px] font-semibold leading-snug ${
+                    isManual ? "text-amber-400" : "text-muted"
+                  }`}
+                >
+                  {signalLabel}
+                </span>
               </Td>
               <Td align="right" mono>
                 ${Number(bet.amount).toLocaleString()}
@@ -793,6 +819,30 @@ function HistoryTable({ bets }: { bets: Bet[] }) {
       </tbody>
     </table>
   );
+}
+
+/** History «Signal» column — manual closes show a clear Persian label. */
+function formatBetSignalLabel(bet: Bet): string {
+  const reason = bet.exitReason ?? "";
+  if (reason === "manual_close" || reason === "close_all") {
+    return "بستن دستی معامله";
+  }
+  if (reason === "cancelled") return "لغو شده";
+  if (reason === "signal") {
+    return bet.signalId != null ? `سیگنال #${bet.signalId}` : "خروج با سیگنال";
+  }
+  if (reason === "reconcile_orphan") return "تسویه سیستم";
+  if (bet.message) {
+    if (/manual|CLOSED by manual|close-all|close_all/i.test(bet.message)) {
+      return "بستن دستی معامله";
+    }
+    if (/STOP LOSS|SL/i.test(bet.message)) return "استاپ لاس";
+    if (/signal|FLIP/i.test(bet.message)) {
+      return bet.signalId != null ? `سیگنال #${bet.signalId}` : "خروج با سیگنال";
+    }
+  }
+  if (bet.signalId != null) return `سیگنال #${bet.signalId}`;
+  return "—";
 }
 
 function SidePill({ side }: { side: string }) {

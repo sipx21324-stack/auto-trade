@@ -18,7 +18,16 @@ export type LedgerType =
   | 'bet_payout'
   | 'transfer_to_exchange'
   | 'exchange_pnl'
-  | 'adjustment';
+  | 'spot_buy'
+  | 'spot_sell'
+  | 'adjustment'
+  | 'staking_freeze'
+  | 'staking_unfreeze'
+  | 'staking_reward'
+  | 'staking_compound'
+  | 'copy_allocate'
+  | 'copy_pnl'
+  | 'copy_return';
 
 @Entity('ledger_entries')
 export class LedgerEntry {

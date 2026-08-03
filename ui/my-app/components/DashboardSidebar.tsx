@@ -20,6 +20,7 @@ interface DashboardSidebarProps {
   /** Inside dashboard rail / mobile — compact chrome */
   embedded?: boolean;
   onAccountChange?: (account: Account | null) => void;
+  demoOnly?: boolean;
 }
 
 /**
@@ -30,6 +31,7 @@ export default function DashboardSidebar({
   accounts,
   embedded = false,
   onAccountChange,
+  demoOnly = false,
 }: DashboardSidebarProps) {
   const { lang } = useLanguage();
   const dir = langMeta[lang].dir;
@@ -86,6 +88,7 @@ export default function DashboardSidebar({
               )}
               userId={userId}
               onAccountChange={onAccountChange}
+              demoOnly={demoOnly}
             />
           </>
         )}

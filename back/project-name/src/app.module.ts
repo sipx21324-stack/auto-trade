@@ -9,17 +9,24 @@ import { UserModule } from './user/user.module';
 import { AuthModule } from './auth/auth.module';
 import { LBankModule } from './lbank/lbank.module';
 import { ToobitModule } from './toobit/toobit.module';
+import { SpotModule } from './spot/spot.module';
 import { AccountModule } from './account/account.module';
 import { WalletModule } from './wallet/wallet.module';
+import { NobitexModule } from './nobitex/nobitex.module';
+import { BitpinModule } from './bitpin/bitpin.module';
 import { PositionModule } from './position/position.module';
 import { AutotradeModule } from './autotrade/autotrade.module';
 import { QuantModule } from './quant/quant.module';
 import { AiModule } from './ai/ai.module';
 import { SupportModule } from './support/support.module';
+import { FundingModule } from './funding/funding.module';
+import { CopyTradeModule } from './copy-trade/copy-trade.module';
+import { StakingModule } from './staking/staking.module';
 import { RedisModule } from './redis/redis.module';
 import { DerafeedModule } from './v2/derafeed/derafeed.module';
 import { TelegramModule } from './telegram/telegram.module';
 import { NotificationModule } from './notification/notification.module';
+import { BulletChatModule } from './bullet-chat/bullet-chat.module';
 
 import { ScheduleModule } from '@nestjs/schedule';
 
@@ -45,14 +52,21 @@ import { ScheduleModule } from '@nestjs/schedule';
     AuthModule,
     LBankModule,
     ToobitModule,
+    SpotModule,
     AccountModule,
     WalletModule,
+    NobitexModule,
+    BitpinModule,
     PositionModule,
     AutotradeModule,
     QuantModule,
     AiModule,
     SupportModule,
+    FundingModule,
+    CopyTradeModule,
+    StakingModule,
     DerafeedModule,
+    BulletChatModule,
   ],
   controllers: [AppController, HealthController],
   providers: [AppService],

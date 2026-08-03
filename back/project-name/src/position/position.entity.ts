@@ -82,8 +82,19 @@ export class Position {
   closePrice: number | null;
 
   @ApiProperty({ required: false, example: 12.5 })
-  @Column({ type: 'numeric', precision: 18, scale: 2, nullable: true })
+  @Column({ type: 'numeric', precision: 28, scale: 8, nullable: true })
   realizedPnl: number | null;
+
+  /** When set, this position was opened by copy-trade mirroring a lead. */
+  @ApiProperty({ required: false, nullable: true })
+  @Index()
+  @Column({ type: 'int', nullable: true })
+  leadPositionId: number | null;
+
+  @ApiProperty({ required: false, nullable: true })
+  @Index()
+  @Column({ type: 'int', nullable: true })
+  copySubscriptionId: number | null;
 
   @CreateDateColumn()
   createdAt: Date;

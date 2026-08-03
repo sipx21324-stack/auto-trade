@@ -67,6 +67,16 @@ export const MARKET_SYMBOLS: readonly MarketSymbol[] = [
     short: "XRP",
   },
   {
+    id: "trx_usdt",
+    ticker: "TRX/USDT",
+    base: "TRX",
+    quote: "USDT",
+    name: "TRON",
+    assetClass: "crypto",
+    priceDecimals: 4,
+    short: "TRX",
+  },
+  {
     id: "doge_usdt",
     ticker: "DOGE/USDT",
     base: "DOGE",
