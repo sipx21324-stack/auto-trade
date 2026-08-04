@@ -68,6 +68,11 @@ const nav: NavItem[] = [
     roles: ["super_admin", "admin"],
   },
   {
+    href: "/adminpanel/news",
+    label: "News",
+    roles: ["super_admin", "admin"],
+  },
+  {
     href: "/adminpanel/trades",
     label: "Trades",
     roles: ["super_admin", "admin"],
@@ -94,12 +99,12 @@ const nav: NavItem[] = [
   },
   {
     href: "/adminpanel/toobit-spot",
-    label: "Toobit Spot",
+    label: "Spot (Toobit+BingX+MEXC)",
     roles: ["super_admin", "admin"],
   },
   {
     href: "/adminpanel/toobit-futures",
-    label: "Toobit Futures",
+    label: "Futures (Toobit+BingX+MEXC)",
     roles: ["super_admin", "admin"],
   },
 ];

@@ -2,27 +2,14 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { motion, useReducedMotion } from "framer-motion";
-import { ArrowUpRight, RefreshCw } from "lucide-react";
-import HomeHeroSlider from "@/components/HomeHeroSlider";
-import {
-  AssetListSkeleton,
-  FxBoardSkeleton,
-} from "@/components/ui/skeletons";
+import { ArrowUpRight } from "lucide-react";
+import { AssetListSkeleton } from "@/components/ui/skeletons";
 import { api } from "@/lib/api-client";
-import { fadeUp, staggerContainer, staggerItem } from "@/lib/motion";
 import { useLanguage } from "@/lib/i18n/context";
 import { langMeta, t } from "@/lib/i18n/register";
 import { fmtMarketPct, fmtMarketPrice } from "@/lib/markets";
 import { headingFontClass } from "@/lib/typography";
 import { cn } from "@/lib/utils";
-import {
-  fetchBitpinFxBoard,
-  formatToman,
-  type ChargeAssetId,
-  type FxAssetQuote,
-  type FxBoard,
-} from "@/lib/wallet-toman";
 
 type OverviewRow = {
   symbol: string;
@@ -33,33 +20,22 @@ type OverviewRow = {
   last: number | null;
   change24hPct: number | null;
   volumeQuote: number | null;
+  sparkline?: number[];
 };
 
-type HomeCat = "stocks" | "metals" | "oilGold" | "crypto";
+type HomeCat = "forex" | "stocks" | "metals" | "oilGold" | "crypto";
 
-const FX_META: Record<
-  ChargeAssetId,
-  { mark: string; chip: string; accent: string; titleKey: string }
-> = {
-  USDT: {
-    mark: "$",
-    chip: "bg-brand-600",
-    accent: "text-brand-300",
-    titleKey: "home.fxUsd",
-  },
-  EUR: {
-    mark: "€",
-    chip: "bg-[#1565C0]",
-    accent: "text-sky-300",
-    titleKey: "home.fxEur",
-  },
-  GBP: {
-    mark: "£",
-    chip: "bg-[#AD1457]",
-    accent: "text-rose-300",
-    titleKey: "home.fxGbp",
-  },
-};
+/** G7 / liquid majors — keep in sync with backend tradfi-normalize. */
+const FX_MAJOR_CURRENCIES = new Set([
+  "USD",
+  "EUR",
+  "GBP",
+  "JPY",
+  "AUD",
+  "CAD",
+  "CHF",
+  "NZD",
+]);
 
 const GOLD_UNDERLYING = new Set(["XAU", "XAUT", "PAXG"]);
 const OIL_UNDERLYING = new Set([
@@ -74,9 +50,40 @@ const OIL_UNDERLYING = new Set([
 
 function isUsdtQuoted(row: OverviewRow) {
   const q = (row.quoteAsset ?? "").toUpperCase();
-  if (q === "USDC" || q === "USD") return false;
-  if (q === "USDT") return true;
-  return /-SWAP-USDT$/i.test(row.symbol) && !/-SWAP-USDC$/i.test(row.symbol);
+  if (q === "USDC") return false;
+  if (q === "USDT" || q === "USD") return true;
+  return (
+    /-SWAP-USDT$/i.test(row.symbol) ||
+    (/-SWAP-USD$/i.test(row.symbol) && !/-SWAP-USDC$/i.test(row.symbol))
+  );
+}
+
+/**
+ * Classic FX major: USD + another major (EURUSD, USDJPY, …).
+ * Backend overview does not return forexTier — classify on the client.
+ */
+function isForexMajor(row: OverviewRow): boolean {
+  const raw = (row.underlying || "")
+    .toUpperCase()
+    .replace(/[^A-Z]/g, "");
+  const quote = (row.quoteAsset || "USDT")
+    .toUpperCase()
+    .replace(/^USDT$/, "USD")
+    .replace(/^USDC$/, "USD");
+
+  let pair = raw;
+  if (raw.length !== 6) {
+    if (FX_MAJOR_CURRENCIES.has(raw) && raw !== "USD" && quote === "USD") {
+      pair = `${raw}USD`;
+    } else {
+      return false;
+    }
+  }
+
+  const a = pair.slice(0, 3);
+  const b = pair.slice(3);
+  if (!FX_MAJOR_CURRENCIES.has(a) || !FX_MAJOR_CURRENCIES.has(b)) return false;
+  return a === "USD" || b === "USD";
 }
 
 function homeCategory(row: OverviewRow): HomeCat | null {
@@ -85,18 +92,82 @@ function homeCategory(row: OverviewRow): HomeCat | null {
   const isGold = GOLD_UNDERLYING.has(u) || u.includes("GOLD");
   const isOil = OIL_UNDERLYING.has(u) || ac === "commodity";
 
+  if (ac === "forex") return isForexMajor(row) ? "forex" : null;
   if (isGold || isOil) return "oilGold";
   if (ac === "metal") return "metals";
   if (ac === "stock" || ac === "index") return "stocks";
-  if (ac === "forex") return null;
   return "crypto";
 }
 
 function displayLabel(row: OverviewRow) {
   const base =
-    row.underlying || row.symbol.replace(/-SWAP-(USDT|USDC)$/i, "");
+    row.underlying || row.symbol.replace(/-SWAP-(USDT|USDC|USD)$/i, "");
   const quote = (row.quoteAsset || "USDT").toUpperCase();
+  if ((row.assetClass || "").toLowerCase() === "forex") {
+    const q = quote === "USDT" || quote === "USDC" ? "USD" : quote;
+    return `${base}/${q}`;
+  }
   return `${base}/${quote}`;
+}
+
+function fmtVol(n: number | null) {
+  if (n == null || !(n > 0)) return "—";
+  if (n >= 1e9) return `${(n / 1e9).toFixed(2)}B`;
+  if (n >= 1e6) return `${(n / 1e6).toFixed(2)}M`;
+  if (n >= 1e3) return `${(n / 1e3).toFixed(1)}K`;
+  return n.toFixed(0);
+}
+
+function Sparkline({ points, up }: { points: number[]; up: boolean }) {
+  if (!points.length || points.every((p) => !(p > 0))) {
+    return (
+      <span className="inline-block h-7 w-[88px] rounded bg-white/[0.03]" />
+    );
+  }
+  const min = Math.min(...points);
+  const max = Math.max(...points);
+  const span = max - min || 1;
+  const w = 88;
+  const h = 28;
+  const d = points
+    .map((p, i) => {
+      const x = (i / Math.max(1, points.length - 1)) * w;
+      const y = h - ((p - min) / span) * (h - 2) - 1;
+      return `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(" ");
+  const fill = points
+    .map((p, i) => {
+      const x = (i / Math.max(1, points.length - 1)) * w;
+      const y = h - ((p - min) / span) * (h - 2) - 1;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(" ");
+  const stroke = up ? "#04ac79" : "#f43f5e";
+  const fillColor = up ? "rgba(4,172,121,0.12)" : "rgba(244,63,94,0.12)";
+
+  return (
+    <svg
+      width={w}
+      height={h}
+      viewBox={`0 0 ${w} ${h}`}
+      className="overflow-visible"
+      aria-hidden
+    >
+      <polygon
+        points={`0,${h} ${fill} ${w},${h}`}
+        fill={fillColor}
+      />
+      <path
+        d={d}
+        fill="none"
+        stroke={stroke}
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
 }
 
 function AssetIcon({ url, label }: { url: string | null; label: string }) {
@@ -109,15 +180,15 @@ function AssetIcon({ url, label }: { url: string | null; label: string }) {
       <img
         src={url}
         alt=""
-        width={36}
-        height={36}
-        className="h-9 w-9 rounded-full bg-white/[0.04] object-cover"
+        width={32}
+        height={32}
+        className="h-8 w-8 rounded-full bg-white/[0.04] object-cover"
         onError={() => setBroken(true)}
       />
     );
   }
   return (
-    <span className="grid h-9 w-9 place-items-center rounded-full bg-surface-raised text-[11px] font-bold text-zinc-300">
+    <span className="grid h-8 w-8 place-items-center rounded-full bg-surface-raised text-[11px] font-bold text-zinc-300">
       {initials}
     </span>
   );
@@ -126,37 +197,18 @@ function AssetIcon({ url, label }: { url: string | null; label: string }) {
 export default function HomeMarketsBoard() {
   const { lang } = useLanguage();
   const dir = langMeta[lang].dir;
-  const reduceMotion = useReducedMotion();
-
-  const [board, setBoard] = useState<FxBoard | null>(null);
-  const [fxLoading, setFxLoading] = useState(true);
-  const [fxRefreshing, setFxRefreshing] = useState(false);
-  const [fxError, setFxError] = useState(false);
 
   const [rows, setRows] = useState<OverviewRow[]>([]);
   const [marketsLoading, setMarketsLoading] = useState(true);
   const [marketsError, setMarketsError] = useState(false);
-  const [cat, setCat] = useState<HomeCat>("stocks");
-
-  const loadFx = useCallback(async (opts?: { soft?: boolean }) => {
-    if (!opts?.soft) setFxLoading(true);
-    else setFxRefreshing(true);
-    setFxError(false);
-    try {
-      const data = await fetchBitpinFxBoard();
-      setBoard(data);
-    } catch {
-      setFxError(true);
-    } finally {
-      setFxLoading(false);
-      setFxRefreshing(false);
-    }
-  }, []);
+  const [cat, setCat] = useState<HomeCat>("forex");
 
   const loadMarkets = useCallback(async () => {
     setMarketsError(false);
     try {
+      // Symbols come from public Toobit market overview (DB + live tickers).
       const specs: { assetClass?: string; limit: number }[] = [
+        { assetClass: "forex", limit: 40 },
         { assetClass: "crypto", limit: 40 },
         { assetClass: "metal", limit: 20 },
         { assetClass: "commodity", limit: 12 },
@@ -190,22 +242,13 @@ export default function HomeMarketsBoard() {
   }, []);
 
   useEffect(() => {
-    void loadFx();
     void loadMarkets();
-    const fxId = setInterval(() => void loadFx({ soft: true }), 45_000);
     const mId = setInterval(() => void loadMarkets(), 20_000);
-    return () => {
-      clearInterval(fxId);
-      clearInterval(mId);
-    };
-  }, [loadFx, loadMarkets]);
-
-  const assets: FxAssetQuote[] = useMemo(() => {
-    if (!board) return [];
-    return [board.usdt, board.eur, board.gbp];
-  }, [board]);
+    return () => clearInterval(mId);
+  }, [loadMarkets]);
 
   const tabs: { id: HomeCat; key: string }[] = [
+    { id: "forex", key: "home.catForex" },
     { id: "stocks", key: "home.catStocks" },
     { id: "metals", key: "home.catMetals" },
     { id: "oilGold", key: "home.catOilGold" },
@@ -218,303 +261,186 @@ export default function HomeMarketsBoard() {
   );
 
   return (
-    <div className="bg-background text-zinc-200" dir={dir}>
-      {/* ── Hero: brand + product slideshow with animated SVG art ─ */}
-      <section className="relative isolate min-h-[min(100dvh,920px)] overflow-hidden">
-        <div
-          className="pointer-events-none absolute inset-0"
-          aria-hidden
-          style={{
-            backgroundImage: `
-              radial-gradient(ellipse 90% 70% at 50% -10%, rgb(4 172 121 / 0.22), transparent 55%),
-              radial-gradient(ellipse 50% 45% at 100% 30%, rgb(56 189 248 / 0.08), transparent 50%),
-              radial-gradient(ellipse 40% 35% at 0% 80%, rgb(4 172 121 / 0.08), transparent 45%),
-              linear-gradient(180deg, #09090b 0%, #0c0c0e 55%, #09090b 100%)
-            `,
-          }}
-        />
-        <div
-          className="pointer-events-none absolute inset-0 opacity-[0.35]"
-          aria-hidden
-          style={{
-            backgroundImage:
-              "linear-gradient(rgb(255 255 255 / 0.03) 1px, transparent 1px), linear-gradient(90deg, rgb(255 255 255 / 0.03) 1px, transparent 1px)",
-            backgroundSize: "48px 48px",
-            maskImage:
-              "linear-gradient(180deg, black 0%, black 45%, transparent 85%)",
-          }}
-        />
-        <div
-          className="ambient-glow pointer-events-none absolute left-1/2 top-0 h-[420px] w-[720px] -translate-x-1/2 rounded-full bg-brand-500/10 blur-3xl"
-          aria-hidden
-        />
-
-        <div className="relative">
-          <HomeHeroSlider />
-        </div>
-      </section>
-
-      {/* ── FX buy board (Material surface container) ─────────── */}
-      <section className="relative border-t border-white/[0.06] bg-surface-sunken">
-        <div className="mx-auto w-full max-w-6xl px-5 py-12 sm:px-8 sm:py-16">
-          <motion.div
-            className="flex flex-wrap items-end justify-between gap-4"
-            initial={reduceMotion ? false : fadeUp.initial}
-            whileInView={reduceMotion ? undefined : fadeUp.animate}
-            viewport={{ once: true, margin: "-80px" }}
-            transition={fadeUp.transition}
-          >
-            <div className="max-w-lg">
-              <p className="text-[11px] font-semibold uppercase tracking-[0.22em] text-brand-400">
-                {t(lang, "home.fxTag")}
-              </p>
-              <h2
-                className={cn(
-                  "mt-3 text-[clamp(1.5rem,3.4vw,2rem)] font-semibold tracking-tight text-white",
-                  headingFontClass(dir),
-                )}
-              >
-                {t(lang, "home.fxTitle")}
-              </h2>
-              <p className="mt-2 text-[14px] leading-relaxed text-zinc-500">
-                {t(lang, "home.fxBody")}
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => void loadFx({ soft: true })}
-              disabled={fxRefreshing || fxLoading}
-              className="inline-flex h-10 items-center gap-2 rounded-xl bg-surface-raised px-3.5 text-[12px] font-medium text-zinc-400 transition hover:bg-white/[0.08] hover:text-white disabled:opacity-50"
-            >
-              <RefreshCw
-                size={14}
-                className={fxRefreshing ? "animate-spin" : ""}
-              />
-              {t(lang, "home.refresh")}
-            </button>
-          </motion.div>
-
-          <div className="mt-8">
-            {fxLoading && !board ? (
-              <FxBoardSkeleton />
-            ) : fxError && !board ? (
-              <div className="rounded-2xl bg-loss-500/10 px-5 py-10 text-center">
-                <p className="text-[14px] text-zinc-300">
-                  {t(lang, "home.fxError")}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => void loadFx()}
-                  className="mt-4 inline-flex h-10 items-center rounded-xl bg-brand-500 px-5 text-[13px] font-semibold text-[#09090b] transition hover:bg-brand-400"
-                >
-                  {t(lang, "home.retry")}
-                </button>
-              </div>
-            ) : (
-              <motion.div
-                className="grid grid-cols-1 gap-3 sm:grid-cols-3"
-                variants={reduceMotion ? undefined : staggerContainer}
-                initial={reduceMotion ? false : "initial"}
-                whileInView={reduceMotion ? undefined : "animate"}
-                viewport={{ once: true, margin: "-40px" }}
-              >
-                {assets.map((a) => {
-                  const meta = FX_META[a.id];
-                  return (
-                    <motion.div
-                      key={a.id}
-                      variants={reduceMotion ? undefined : staggerItem}
-                    >
-                      <Link
-                        href="/wallet"
-                        className="group relative flex h-full flex-col overflow-hidden rounded-2xl bg-surface px-5 py-5 shadow-elevated transition hover:bg-surface-raised"
-                      >
-                        <span
-                          className="absolute inset-x-0 top-0 h-0.5 origin-start scale-x-0 bg-brand-500 transition duration-300 group-hover:scale-x-100"
-                          aria-hidden
-                        />
-                        <div className="flex items-start justify-between gap-3">
-                          <div className="flex items-center gap-3">
-                            <span
-                              className={`grid h-11 w-11 place-items-center rounded-2xl text-[16px] font-bold text-white ${meta.chip}`}
-                            >
-                              {meta.mark}
-                            </span>
-                            <div>
-                              <p className="text-[15px] font-semibold text-white">
-                                {t(lang, meta.titleKey)}
-                              </p>
-                              <p className="mt-0.5 text-[12px] text-zinc-500">
-                                {a.label}
-                              </p>
-                            </div>
-                          </div>
-                          <span className="grid h-9 w-9 place-items-center rounded-xl bg-white/[0.04] text-zinc-500 transition group-hover:bg-brand-500/15 group-hover:text-brand-400">
-                            <ArrowUpRight size={16} />
-                          </span>
-                        </div>
-                        <div className="mt-6 flex items-baseline justify-between gap-2">
-                          <span
-                            className={`font-mono text-[1.6rem] font-semibold tabular-nums tracking-tight ${meta.accent}`}
-                          >
-                            {formatToman(a.toman)}
-                          </span>
-                          <span className="text-[12px] text-zinc-500">
-                            {t(lang, "home.toman")}
-                          </span>
-                        </div>
-                        <p className="mt-3 text-[12px] font-semibold text-brand-400">
-                          {t(lang, "home.fxBuy")}
-                        </p>
-                      </Link>
-                    </motion.div>
-                  );
-                })}
-              </motion.div>
-            )}
-          </div>
-          {board?.stale ? (
-            <p className="mt-3 text-center text-[12px] text-zinc-600">
-              {t(lang, "home.fxStale")}
+    <section className="relative bg-background text-zinc-200" dir={dir}>
+      <div className="mx-auto w-full max-w-6xl px-5 py-12 sm:px-8 sm:py-16">
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-brand-400">
+              {t(lang, "home.marketsTag")}
             </p>
-          ) : null}
+            <h2
+              className={cn(
+                "mt-2 text-[clamp(1.55rem,3.4vw,2.05rem)] font-semibold tracking-tight text-white",
+                headingFontClass(dir),
+              )}
+            >
+              {t(lang, "home.marketsTitle")}
+            </h2>
+            <p className="mt-2 max-w-md text-[14px] text-zinc-500">
+              {t(lang, "home.marketsBody")}
+            </p>
+          </div>
+          <Link
+            href="/market"
+            className="inline-flex h-9 items-center gap-1.5 rounded-md border border-brand-500/25 bg-brand-500/10 px-3.5 text-[13px] font-semibold text-brand-400 transition hover:border-brand-500/40 hover:bg-brand-500/15"
+          >
+            {t(lang, "home.marketsAll")}
+            <ArrowUpRight size={14} />
+          </Link>
         </div>
-      </section>
 
-      {/* ── Live markets ──────────────────────────────────────── */}
-      <section className="relative border-t border-white/[0.06]">
-        <div className="mx-auto w-full max-w-6xl px-5 py-12 sm:px-8 sm:py-16">
-          <div className="flex flex-wrap items-end justify-between gap-4">
-            <div>
-              <p className="text-[11px] font-semibold uppercase tracking-[0.22em] text-brand-400">
-                {t(lang, "home.marketsTag")}
-              </p>
-              <h2
-                className={cn(
-                  "mt-3 text-[clamp(1.5rem,3.4vw,2rem)] font-semibold tracking-tight text-white",
-                  headingFontClass(dir),
-                )}
+        <div
+          className="mt-8 flex gap-0 overflow-x-auto border-b border-white/[0.06] scroll-thin"
+          role="tablist"
+          aria-label={t(lang, "home.marketsTag")}
+        >
+          {tabs.map((tab) => {
+            const active = cat === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setCat(tab.id)}
+                className={`relative shrink-0 px-4 py-2.5 text-[13px] font-semibold transition ${
+                  active
+                    ? "text-white"
+                    : "text-zinc-500 hover:text-zinc-300"
+                }`}
               >
-                {t(lang, "home.marketsTitle")}
-              </h2>
-              <p className="mt-2 max-w-md text-[14px] text-zinc-500">
-                {t(lang, "home.marketsBody")}
+                {t(lang, tab.key)}
+                {active ? (
+                  <span className="absolute inset-x-3 -bottom-px h-0.5 bg-brand-500" />
+                ) : null}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="overflow-hidden border border-t-0 border-white/[0.06] bg-[#0c0c0e]">
+          {marketsLoading && rows.length === 0 ? (
+            <div className="px-2 py-1">
+              <AssetListSkeleton rows={10} />
+            </div>
+          ) : marketsError && rows.length === 0 ? (
+            <div className="px-5 py-14 text-center">
+              <p className="text-[14px] text-zinc-400">
+                {t(lang, "home.marketsError")}
               </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setMarketsLoading(true);
+                  void loadMarkets();
+                }}
+                className="mt-4 inline-flex h-10 items-center rounded-md bg-brand-500 px-5 text-[13px] font-semibold text-[#09090b] transition hover:bg-brand-400"
+              >
+                {t(lang, "home.retry")}
+              </button>
             </div>
-            <Link
-              href="/market"
-              className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-surface-raised px-4 text-[13px] font-semibold text-brand-400 transition hover:bg-brand-500/15"
-            >
-              {t(lang, "home.marketsAll")}
-              <ArrowUpRight size={14} />
-            </Link>
-          </div>
-
-          {/* M3-style segmented control */}
-          <div className="sticky top-0 z-10 -mx-5 mt-8 border-b border-white/[0.06] bg-background/85 px-5 py-3 backdrop-blur-xl sm:-mx-0 sm:rounded-2xl sm:border sm:border-white/[0.06] sm:bg-surface/80 sm:px-2 sm:py-2">
-            <div
-              className="flex gap-1 overflow-x-auto scroll-thin"
-              role="tablist"
-              aria-label={t(lang, "home.marketsTag")}
-            >
-              {tabs.map((tab) => {
-                const active = cat === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    onClick={() => setCat(tab.id)}
-                    className={`relative shrink-0 rounded-xl px-4 py-2.5 text-[13px] font-semibold transition ${
-                      active
-                        ? "bg-brand-500 text-[#09090b]"
-                        : "text-zinc-400 hover:bg-white/[0.05] hover:text-white"
-                    }`}
-                  >
-                    {t(lang, tab.key)}
-                  </button>
-                );
-              })}
+          ) : filtered.length === 0 ? (
+            <div className="px-5 py-14 text-center">
+              <p className="text-[14px] text-zinc-500">
+                {t(lang, "home.marketsEmpty")}
+              </p>
+              <Link
+                href="/market"
+                className="mt-4 inline-flex text-[13px] font-semibold text-brand-400 hover:text-brand-300"
+              >
+                {t(lang, "home.marketsAll")}
+              </Link>
             </div>
-          </div>
-
-          <div className="mt-2 overflow-hidden rounded-2xl bg-surface sm:mt-4 sm:shadow-elevated">
-            {marketsLoading && rows.length === 0 ? (
-              <div className="px-2 py-1">
-                <AssetListSkeleton rows={10} />
-              </div>
-            ) : marketsError && rows.length === 0 ? (
-              <div className="px-5 py-14 text-center">
-                <p className="text-[14px] text-zinc-400">
-                  {t(lang, "home.marketsError")}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMarketsLoading(true);
-                    void loadMarkets();
-                  }}
-                  className="mt-4 inline-flex h-10 items-center rounded-xl bg-brand-500 px-5 text-[13px] font-semibold text-[#09090b] transition hover:bg-brand-400"
-                >
-                  {t(lang, "home.retry")}
-                </button>
-              </div>
-            ) : filtered.length === 0 ? (
-              <div className="px-5 py-14 text-center">
-                <p className="text-[14px] text-zinc-500">
-                  {t(lang, "home.marketsEmpty")}
-                </p>
-                <Link
-                  href="/market"
-                  className="mt-4 inline-flex text-[13px] font-semibold text-brand-400 hover:text-brand-300"
-                >
-                  {t(lang, "home.marketsAll")}
-                </Link>
-              </div>
-            ) : (
-              <ul className="divide-y divide-white/[0.05]">
-                {filtered.map((r) => {
-                  const up = (r.change24hPct ?? 0) >= 0;
-                  const label = displayLabel(r);
-                  return (
-                    <li key={r.symbol}>
-                      <Link
-                        href={`/futures?symbol=${encodeURIComponent(r.symbol)}`}
-                        className="flex items-center gap-3 px-4 py-3.5 transition hover:bg-white/[0.035] sm:px-5"
+          ) : (
+            <div className="overflow-x-auto scroll-thin">
+              <table className="w-full min-w-[720px] border-collapse text-start">
+                <thead>
+                  <tr className="border-b border-white/[0.06] text-[11px] font-semibold uppercase tracking-[0.08em] text-zinc-500">
+                    <th className="px-4 py-3 font-medium sm:px-5">
+                      {t(lang, "market.colName")}
+                    </th>
+                    <th className="px-3 py-3 text-end font-medium sm:px-4">
+                      {t(lang, "market.colPrice")}
+                    </th>
+                    <th className="px-3 py-3 text-end font-medium sm:px-4">
+                      {t(lang, "market.colChange")}
+                    </th>
+                    <th className="hidden px-3 py-3 text-end font-medium sm:table-cell sm:px-4">
+                      {t(lang, "market.colVolume")}
+                    </th>
+                    <th className="hidden px-3 py-3 font-medium md:table-cell sm:px-4">
+                      {t(lang, "market.colChart")}
+                    </th>
+                    <th className="px-3 py-3 text-end font-medium sm:px-5">
+                      {t(lang, "market.colAction")}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filtered.map((r) => {
+                    const up = (r.change24hPct ?? 0) >= 0;
+                    const label = displayLabel(r);
+                    return (
+                      <tr
+                        key={r.symbol}
+                        className="border-t border-white/[0.04] transition hover:bg-white/[0.025]"
                       >
-                        <AssetIcon url={r.iconUrl} label={label} />
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate text-[15px] font-semibold text-white">
-                            {label}
-                          </span>
-                          <span className="block truncate text-[12px] text-zinc-500">
-                            {r.underlying || r.symbol}
-                          </span>
-                        </span>
-                        <span className="shrink-0 text-end">
-                          <span className="block font-mono text-[15px] tabular-nums text-white">
-                            {fmtMarketPrice(r.last)}
-                          </span>
+                        <td className="px-4 py-3.5 sm:px-5">
+                          <Link
+                            href={`/futures?symbol=${encodeURIComponent(r.symbol)}`}
+                            className="flex items-center gap-3"
+                          >
+                            <AssetIcon url={r.iconUrl} label={label} />
+                            <span className="min-w-0">
+                              <span className="block truncate text-[14px] font-semibold text-white">
+                                {label}
+                              </span>
+                              <span className="block truncate font-mono text-[11px] text-zinc-500">
+                                {r.underlying || r.symbol}
+                              </span>
+                            </span>
+                          </Link>
+                        </td>
+                        <td className="px-3 py-3.5 text-end font-mono text-[14px] tabular-nums text-white sm:px-4">
+                          {fmtMarketPrice(r.last)}
+                        </td>
+                        <td className="px-3 py-3.5 text-end sm:px-4">
                           <span
-                            className={`mt-0.5 inline-flex rounded-md px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums ${
-                              up
-                                ? "bg-brand-500/15 text-brand-400"
-                                : "bg-loss-500/15 text-loss-500"
+                            className={`inline-flex rounded-sm px-1.5 py-0.5 font-mono text-[12px] font-semibold tabular-nums ${
+                              r.change24hPct == null
+                                ? "text-zinc-500"
+                                : up
+                                  ? "bg-brand-500/15 text-brand-400"
+                                  : "bg-loss-500/15 text-loss-500"
                             }`}
                           >
                             {fmtMarketPct(r.change24hPct)}
                           </span>
-                        </span>
-                      </Link>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </div>
+                        </td>
+                        <td className="hidden px-3 py-3.5 text-end font-mono text-[13px] tabular-nums text-zinc-400 sm:table-cell sm:px-4">
+                          {fmtVol(r.volumeQuote)}
+                        </td>
+                        <td className="hidden px-3 py-3.5 md:table-cell sm:px-4">
+                          <Sparkline points={r.sparkline ?? []} up={up} />
+                        </td>
+                        <td className="px-3 py-3.5 text-end sm:px-5">
+                          <Link
+                            href={`/futures?symbol=${encodeURIComponent(r.symbol)}`}
+                            className="inline-flex h-8 items-center gap-1 rounded-md bg-white/[0.06] px-3 text-[12px] font-semibold text-white transition hover:bg-brand-500 hover:text-[#09090b]"
+                          >
+                            {t(lang, "market.trade")}
+                            <ArrowUpRight size={13} />
+                          </Link>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
-      </section>
-    </div>
+      </div>
+    </section>
   );
 }

@@ -153,4 +153,207 @@ export class RedisService implements OnModuleDestroy {
       return false;
     }
   }
+
+  // ─── Market data (live ticks) ─────────────────────────────────────────
+
+  private tickKey(symbol: string) {
+    return `mkt:tick:${String(symbol).toUpperCase()}`;
+  }
+
+  /** Upsert live ticker/mark snapshot (TTL 2m). Written by WS gateway / polls. */
+  async setMarketTick(
+    symbol: string,
+    snap: Partial<MarketTickSnapshot> & { ts?: number },
+  ): Promise<void> {
+    const sym = String(symbol).toUpperCase();
+    if (!sym) return;
+    try {
+      const prev = await this.getMarketTick(sym);
+      const merged: MarketTickSnapshot = {
+        symbol: sym,
+        last: Number(snap.last ?? prev?.last ?? 0) || 0,
+        mark: Number(snap.mark ?? prev?.mark ?? snap.last ?? prev?.last ?? 0) || 0,
+        bid: snap.bid ?? prev?.bid,
+        ask: snap.ask ?? prev?.ask,
+        high: snap.high ?? prev?.high,
+        low: snap.low ?? prev?.low,
+        change24hPct: snap.change24hPct ?? prev?.change24hPct,
+        volumeQuote: snap.volumeQuote ?? prev?.volumeQuote,
+        venue: snap.venue ?? prev?.venue,
+        ts: snap.ts ?? Date.now(),
+      };
+      await this.client.set(
+        this.tickKey(sym),
+        JSON.stringify(merged),
+        'EX',
+        120,
+      );
+      // Lightweight pub for multi-instance consumers
+      void this.client.publish(
+        'mkt:tick',
+        JSON.stringify({ symbol: sym, ts: merged.ts }),
+      );
+    } catch (e) {
+      this.logger.debug(`setMarketTick ${sym}: ${(e as Error).message}`);
+    }
+  }
+
+  async getMarketTick(symbol: string): Promise<MarketTickSnapshot | null> {
+    try {
+      const raw = await this.client.get(this.tickKey(symbol));
+      if (!raw) return null;
+      return JSON.parse(raw) as MarketTickSnapshot;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Write the same snap under several alias symbols (display + exchange). */
+  async setMarketTickAliases(
+    aliases: string[],
+    snap: Partial<MarketTickSnapshot> & { ts?: number },
+  ): Promise<void> {
+    const unique = [
+      ...new Set(aliases.map((s) => String(s).toUpperCase()).filter(Boolean)),
+    ];
+    await Promise.all(unique.map((s) => this.setMarketTick(s, snap)));
+  }
+
+  // ─── Recent trades tape (not full history — last N prints) ───────────
+
+  private tradesKey(symbol: string) {
+    return `mkt:trades:${String(symbol).toUpperCase()}`;
+  }
+
+  async pushMarketTrade(
+    symbol: string,
+    trade: MarketTradeTapeItem,
+  ): Promise<void> {
+    const sym = String(symbol).toUpperCase();
+    if (!sym || !(trade.price > 0)) return;
+    try {
+      const key = this.tradesKey(sym);
+      await this.client.lpush(key, JSON.stringify(trade));
+      await this.client.ltrim(key, 0, 79);
+      await this.client.expire(key, 300);
+    } catch (e) {
+      this.logger.debug(`pushMarketTrade ${sym}: ${(e as Error).message}`);
+    }
+  }
+
+  async setMarketTradesSnapshot(
+    symbol: string,
+    trades: MarketTradeTapeItem[],
+  ): Promise<void> {
+    const sym = String(symbol).toUpperCase();
+    if (!sym) return;
+    try {
+      const key = this.tradesKey(sym);
+      const pipe = this.client.pipeline();
+      pipe.del(key);
+      for (const t of trades.slice(0, 80)) {
+        pipe.rpush(key, JSON.stringify(t));
+      }
+      pipe.expire(key, 300);
+      await pipe.exec();
+    } catch (e) {
+      this.logger.debug(
+        `setMarketTradesSnapshot ${sym}: ${(e as Error).message}`,
+      );
+    }
+  }
+
+  async getMarketTrades(symbol: string): Promise<MarketTradeTapeItem[]> {
+    try {
+      const raw = await this.client.lrange(this.tradesKey(symbol), 0, 49);
+      return raw
+        .map((item) => {
+          try {
+            return JSON.parse(item) as MarketTradeTapeItem;
+          } catch {
+            return null;
+          }
+        })
+        .filter((t): t is MarketTradeTapeItem => !!t && t.price > 0);
+    } catch {
+      return [];
+    }
+  }
+
+  // ─── Klines short cache (desk chart — avoids BingX rate limits) ────────
+
+  private klinesKey(symbol: string, interval: string, limit: number) {
+    return `mkt:klines:${String(symbol).toUpperCase()}:${interval}:${limit}`;
+  }
+
+  async getCachedKlines(
+    symbol: string,
+    interval: string,
+    limit: number,
+  ): Promise<MarketKlineBar[] | null> {
+    try {
+      const raw = await this.client.get(
+        this.klinesKey(symbol, interval, limit),
+      );
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as MarketKlineBar[];
+      return Array.isArray(parsed) && parsed.length ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async setCachedKlines(
+    symbol: string,
+    interval: string,
+    limit: number,
+    bars: MarketKlineBar[],
+    ttlSeconds = 45,
+  ): Promise<void> {
+    if (!bars.length) return;
+    try {
+      await this.client.set(
+        this.klinesKey(symbol, interval, limit),
+        JSON.stringify(bars),
+        'EX',
+        Math.max(15, ttlSeconds),
+      );
+    } catch (e) {
+      this.logger.debug(
+        `setCachedKlines ${symbol}: ${(e as Error).message}`,
+      );
+    }
+  }
 }
+
+export type MarketTickSnapshot = {
+  symbol: string;
+  last: number;
+  mark: number;
+  bid?: number;
+  ask?: number;
+  high?: number;
+  low?: number;
+  change24hPct?: number;
+  volumeQuote?: number;
+  venue?: string;
+  ts: number;
+};
+
+export type MarketTradeTapeItem = {
+  price: number;
+  qty: number;
+  time: number;
+  isBuyerMaker: boolean;
+  side: 'buy' | 'sell';
+  id?: string;
+};
+
+export type MarketKlineBar = {
+  time: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+};

@@ -1,10 +1,15 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { normalizeFuturesSymbol } from "@/lib/futures-symbol";
+import {
+  getToobitMarketSocket,
+  retainToobitMarketSocket,
+} from "@/lib/toobit-market-socket";
 
 /**
  * Live futures mark for PnL / terminal.
- * Prefer Toobit futures mark so user PnL tracks the exchange.
+ * Prefers Socket.IO push; REST every 10s as fallback.
  */
 const REST_BASE =
   process.env.NEXT_PUBLIC_API_URL ??
@@ -12,7 +17,7 @@ const REST_BASE =
 
 export function useLivePrice(symbol = "BTC-SWAP-USDT"): number | null {
   const [price, setPrice] = useState<number | null>(null);
-  const contract = symbol.trim().toUpperCase() || "BTC-SWAP-USDT";
+  const contract = normalizeFuturesSymbol(symbol);
 
   useEffect(() => {
     let active = true;
@@ -39,11 +44,59 @@ export function useLivePrice(symbol = "BTC-SWAP-USDT"): number | null {
       }
     };
 
+    const release = retainToobitMarketSocket();
+    const sock = getToobitMarketSocket();
+
+    const onMark = (payload: { symbol?: string; price?: number }) => {
+      if (
+        payload?.symbol &&
+        normalizeFuturesSymbol(payload.symbol) !== contract
+      ) {
+        return;
+      }
+      apply(Number(payload?.price));
+    };
+    const onTicker = (payload: { symbol?: string; last?: number }) => {
+      if (
+        payload?.symbol &&
+        normalizeFuturesSymbol(payload.symbol) !== contract
+      ) {
+        return;
+      }
+      apply(Number(payload?.last));
+    };
+    const onTrade = (payload: { symbol?: string; price?: number }) => {
+      if (
+        payload?.symbol &&
+        normalizeFuturesSymbol(payload.symbol) !== contract
+      ) {
+        return;
+      }
+      apply(Number(payload?.price));
+    };
+    const onConnect = () => {
+      sock.emit("subscribe", { symbol: contract });
+    };
+
+    sock.on("connect", onConnect);
+    sock.on("mark", onMark);
+    sock.on("ticker", onTicker);
+    sock.on("trade", onTrade);
+    if (sock.connected) onConnect();
+    else sock.connect();
+
     void poll();
-    const pollTimer = setInterval(() => void poll(), 2500);
+    const pollTimer = setInterval(() => void poll(), 5_000);
+
     return () => {
       active = false;
       clearInterval(pollTimer);
+      sock.emit("unsubscribe", { symbol: contract });
+      sock.off("connect", onConnect);
+      sock.off("mark", onMark);
+      sock.off("ticker", onTicker);
+      sock.off("trade", onTrade);
+      release();
     };
   }, [contract]);
 

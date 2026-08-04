@@ -7,6 +7,7 @@ import {
   updateFuturesMarket,
   uploadFuturesMarketIcon,
   type FuturesMarketDetail,
+  type Venue,
 } from "../../toobit-markets/actions";
 
 export default function FuturesMarketEditClient({
@@ -24,6 +25,7 @@ export default function FuturesMarketEditClient({
   const [website, setWebsite] = useState("");
   const [visible, setVisible] = useState(true);
   const [adminNote, setAdminNote] = useState("");
+  const [preferredVenue, setPreferredVenue] = useState<Venue>("auto");
   const [previewBroken, setPreviewBroken] = useState(false);
 
   const load = useCallback(() => {
@@ -41,8 +43,9 @@ export default function FuturesMarketEditClient({
       setIconUrl(d.iconUrl ?? "");
       setDescription(d.description ?? "");
       setWebsite(d.website ?? "");
-      setVisible(d.visible);
+      setVisible(d.visible !== false);
       setAdminNote(d.adminNote ?? "");
+      setPreferredVenue(d.preferredVenue ?? "auto");
       setPreviewBroken(false);
     });
   }, [symbol]);
@@ -64,12 +67,23 @@ export default function FuturesMarketEditClient({
         website: website.trim() || null,
         visible,
         adminNote: adminNote.trim() || null,
+        preferredVenue,
       });
       if (!res.ok) {
         setErr(res.error);
         return;
       }
-      setOk("Saved");
+      const reload = res.data?.quoteReload;
+      if (reload?.status === "ok") {
+        setOk(
+          `Saved · quote cache from ${reload.venue}: ${reload.bars1h}×1h bars`,
+        );
+      } else if (reload?.status === "error") {
+        setOk("Saved");
+        setErr(`Quote reload failed: ${reload.error ?? "unknown"}`);
+      } else {
+        setOk("Saved");
+      }
       load();
     });
   }
@@ -241,6 +255,57 @@ export default function FuturesMarketEditClient({
             />
           </label>
 
+          <div>
+            <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-zinc-500">
+              Venues · Toobit + BingX + MEXC
+            </p>
+            <dl className="grid gap-2 rounded-lg border border-white/[.08] px-3 py-3 text-xs sm:grid-cols-3">
+              <div>
+                <dt className="text-zinc-500">Toobit</dt>
+                <dd className="font-mono text-zinc-200">
+                  {detail.toobitSymbol ?? "—"}
+                </dd>
+                <dd className="text-zinc-600">{detail.toobitStatus ?? ""}</dd>
+              </div>
+              <div>
+                <dt className="text-zinc-500">BingX</dt>
+                <dd className="font-mono text-zinc-200">
+                  {detail.bingxSymbol ?? "—"}
+                </dd>
+                <dd className="text-zinc-600">{detail.bingxStatus ?? ""}</dd>
+              </div>
+              <div>
+                <dt className="text-zinc-500">MEXC</dt>
+                <dd className="font-mono text-zinc-200">
+                  {detail.mexcSymbol ?? "—"}
+                </dd>
+                <dd className="text-zinc-600">{detail.mexcStatus ?? ""}</dd>
+              </div>
+            </dl>
+          </div>
+
+          <label className="block text-xs text-zinc-400">
+            Preferred execution venue
+            <select
+              value={preferredVenue}
+              onChange={(e) => setPreferredVenue(e.target.value as Venue)}
+              className="mt-1 w-full rounded-lg border border-white/[.12] bg-black/40 px-3 py-2 text-sm text-zinc-100"
+            >
+              <option value="auto">
+                Auto → {detail.executionVenue ?? "—"}
+              </option>
+              <option value="toobit" disabled={!detail.toobitSymbol}>
+                Toobit
+              </option>
+              <option value="bingx" disabled={!detail.bingxSymbol}>
+                BingX
+              </option>
+              <option value="mexc" disabled={!detail.mexcSymbol}>
+                MEXC
+              </option>
+            </select>
+          </label>
+
           <dl className="grid gap-2 rounded-lg border border-white/[.08] px-3 py-3 text-xs text-zinc-400 sm:grid-cols-2">
             <div>
               <dt className="text-zinc-500">Quote</dt>
@@ -257,6 +322,10 @@ export default function FuturesMarketEditClient({
               <dd className="text-zinc-200">{detail.status}</dd>
             </div>
             <div>
+              <dt className="text-zinc-500">Match</dt>
+              <dd className="text-zinc-200">{detail.matchStatus ?? "—"}</dd>
+            </div>
+            <div className="sm:col-span-2">
               <dt className="text-zinc-500">Categories</dt>
               <dd className="text-zinc-200">
                 {detail.categories.length

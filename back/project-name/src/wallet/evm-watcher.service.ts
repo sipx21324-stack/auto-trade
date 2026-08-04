@@ -33,12 +33,13 @@ export class EvmWatcherService implements OnModuleInit {
       config.get<string>('WALLET_WATCHER_ENABLED') !== 'false' &&
       !!config.get<string>('WALLET_MASTER_SEED');
 
-    const raw = (config.get<string>('WALLET_NETWORKS') ?? 'trc20,bep20,erc20,solana')
+    const raw = (config.get<string>('WALLET_NETWORKS') ??
+      'trc20,bep20,erc20,polygon,arbitrum,base,solana')
       .split(',')
       .map((s) => s.trim().toLowerCase());
-    this.networks = (['bep20', 'erc20'] as EvmNetwork[]).filter((n) =>
-      raw.includes(n),
-    );
+    this.networks = (
+      ['bep20', 'erc20', 'polygon', 'arbitrum', 'base'] as EvmNetwork[]
+    ).filter((n) => raw.includes(n));
   }
 
   onModuleInit() {

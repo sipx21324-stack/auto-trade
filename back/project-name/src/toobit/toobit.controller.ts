@@ -119,8 +119,10 @@ export class ToobitController {
 
   @Get('admin/markets/spot')
   @ApiOperation({ summary: 'Admin: Toobit spot symbol list + asset meta' })
-  spotMarkets() {
-    return this.spotAssets.listMerged();
+  spotMarkets(@Query('force') force?: string) {
+    return this.spotAssets.listMerged({
+      force: force === '1' || force === 'true',
+    });
   }
 
   @Get('admin/spot-assets/:baseAsset')
@@ -156,6 +158,34 @@ export class ToobitController {
   })
   futuresMarkets() {
     return this.catalog.listAdminFutures();
+  }
+
+  @Get('admin/markets/futures/chart-health')
+  @ApiOperation({
+    summary:
+      'Admin: audit which futures symbols have complete DB chart/ticker/volume cache',
+  })
+  futuresChartHealth(
+    @Query('assetClass') assetClass?: string,
+    @Query('status') status?: string,
+  ) {
+    return this.catalog.getChartDataCompleteness({ assetClass, status });
+  }
+
+  @Post('admin/markets/futures/backfill-candles')
+  @ApiOperation({
+    summary: 'Admin: prioritize backfill of thin (&lt;24) 1h candle histories',
+  })
+  backfillCandles(@Query('limit') limitRaw?: string) {
+    return this.catalog.backfillIncompleteCandles(Number(limitRaw ?? 80));
+  }
+
+  @Post('admin/markets/futures/sync')
+  @ApiOperation({
+    summary: 'Admin: force-sync Toobit futures catalog from exchange',
+  })
+  async syncFuturesMarkets() {
+    return this.catalog.syncMarkets();
   }
 
   @Get('admin/futures-markets/:symbol')

@@ -7,7 +7,14 @@ const BACKEND_URL =
   process.env.NEXT_PUBLIC_API_URL ??
   "http://localhost:5000";
 
-export type DepositNetwork = "trc20" | "bep20" | "erc20" | "solana";
+export type DepositNetwork =
+  | "trc20"
+  | "bep20"
+  | "erc20"
+  | "polygon"
+  | "arbitrum"
+  | "base"
+  | "solana";
 export type DepositAsset = "USDT" | "ETH" | "BTC" | "GOLD" | "SOL";
 
 export type NetworkDepositStatus = {

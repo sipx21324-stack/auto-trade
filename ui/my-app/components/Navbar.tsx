@@ -10,7 +10,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import {
   ArrowRight,
   Bot,
@@ -36,6 +36,7 @@ import WalletBalanceBadge from "@/components/WalletBalanceBadge";
 import UserMenu from "@/components/UserMenu";
 import NavOrdersMenu from "@/components/NavOrdersMenu";
 import NavNotifications from "@/components/NavNotifications";
+import SymbolSearch from "@/components/SymbolSearch";
 import { api } from "@/lib/api-client";
 import { useLanguage } from "@/lib/i18n/context";
 import { t } from "@/lib/i18n/register";
@@ -176,7 +177,6 @@ function MegaMenuPanel({
 }) {
   const pathname = usePathname();
   const { lang } = useLanguage();
-  const [hoverHref, setHoverHref] = useState(items[0]?.href ?? "");
   const [q, setQ] = useState("");
   const [cat, setCat] = useState<MarketCategory | "all">("all");
   const [quoteMarket, setQuoteMarket] = useState<QuoteMarket>("USDT");
@@ -326,75 +326,64 @@ function MegaMenuPanel({
             : "nav.catForex",
     );
 
-  const activeHref =
-    items.find((c) => c.href === hoverHref)?.href ??
-    items.find((c) => pathMatches(c.href, pathname))?.href ??
-    items[0]?.href;
-
   return (
     <div
-      className="isolate grid h-full min-h-0 w-full max-h-full flex-1 grid-cols-1 overflow-hidden rounded-2xl border border-white/12 md:grid-cols-[minmax(340px,0.95fr)_minmax(420px,1.15fr)]"
+      className="isolate grid h-full min-h-0 w-full max-h-full flex-1 grid-cols-1 overflow-hidden rounded-sm md:grid-cols-[minmax(340px,0.95fr)_minmax(420px,1.15fr)]"
       style={{ backgroundColor: "#1c1c1e" }}
     >
       <div
-        className="flex flex-col gap-1 border-white/10 p-3 md:border-e md:p-4"
+        className="flex flex-col gap-0.5 border-white/10 p-2 md:border-e md:p-3"
         style={{ backgroundColor: "#1c1c1e" }}
       >
         {items.map((child) => {
           const Icon = child.icon;
-          const selected = child.href === activeHref;
           const routeActive = pathMatches(child.href, pathname);
           return (
             <Link
               key={child.href}
               href={child.href}
               onClick={onNavigate}
-              onMouseEnter={() => setHoverHref(child.href)}
-              className={`group flex items-center gap-3.5 rounded-2xl px-3.5 py-3.5 transition ${
-                selected || routeActive
+              className={`group flex items-center gap-3.5 rounded-sm px-3 py-3 transition-colors duration-75 ${
+                routeActive
                   ? "bg-white/[0.08]"
-                  : "hover:bg-white/[0.05]"
+                  : "hover:bg-white/[0.06]"
               }`}
             >
               <span
-                className={`grid h-12 w-12 shrink-0 place-items-center rounded-2xl ring-1 transition ${
-                  selected || routeActive
-                    ? "bg-brand-500/15 text-brand-400 ring-brand-500/25"
-                    : "bg-white/[0.05] text-zinc-300 ring-white/10 group-hover:text-white"
+                className={`grid h-11 w-11 shrink-0 place-items-center rounded-sm transition-colors duration-75 ${
+                  routeActive
+                    ? "bg-brand-500/20 text-brand-400"
+                    : "bg-white/[0.06] text-zinc-300 group-hover:bg-brand-500/15 group-hover:text-brand-400"
                 }`}
               >
-                <Icon size={22} strokeWidth={1.7} />
+                <Icon size={20} strokeWidth={1.7} />
               </span>
               <span className="min-w-0 flex-1">
                 <span className="flex flex-wrap items-center gap-2">
-                  <span className="text-[15px] font-semibold tracking-tight text-white">
+                  <span className="text-[14px] font-semibold tracking-tight text-white">
                     {child.label}
                   </span>
                   {child.badge === "new" && (
                     <span
-                      className="rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-[#09090b]"
+                      className="rounded-sm px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-[#09090b]"
                       style={{ background: "#F7A600" }}
                     >
                       {t(lang, "nav.badgeNew")}
                     </span>
                   )}
                   {child.badge === "soon" && (
-                    <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-zinc-400">
+                    <span className="rounded-sm bg-white/10 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-zinc-400">
                       {t(lang, "nav.badgeSoon")}
                     </span>
                   )}
                 </span>
-                <span className="mt-1 block text-[13px] leading-relaxed text-zinc-400">
+                <span className="mt-0.5 block text-[12px] leading-relaxed text-zinc-400">
                   {child.desc}
                 </span>
               </span>
               <ArrowRight
                 size={16}
-                className={`shrink-0 text-zinc-500 transition ${
-                  selected
-                    ? "translate-x-0 opacity-100"
-                    : "-translate-x-1 opacity-0 group-hover:translate-x-0 group-hover:opacity-70"
-                }`}
+                className="-translate-x-0.5 shrink-0 text-zinc-500 opacity-0 transition duration-75 group-hover:translate-x-0 group-hover:opacity-70"
               />
             </Link>
           );
@@ -580,7 +569,7 @@ function MegaMenuPanel({
             </div>
             {megaLeaders.length === 0 ? (
               <div
-                className="flex flex-1 flex-col items-center justify-center rounded-2xl border border-white/10 px-4 py-8 text-center"
+                className="flex flex-1 flex-col items-center justify-center rounded-sm border border-white/10 px-4 py-8 text-center"
                 style={{ backgroundColor: "#0f0f11" }}
               >
                 <p className="text-[13px] text-zinc-400">
@@ -662,11 +651,11 @@ function MegaMenuPanel({
           </div>
         ) : panel === "company" ? (
           <div
-            className="flex flex-1 flex-col justify-between gap-5 rounded-2xl border border-white/10 p-5"
+            className="flex flex-1 flex-col justify-between gap-5 rounded-sm border border-white/10 p-5"
             style={{ backgroundColor: "#0f0f11" }}
           >
             <div>
-              <span className="grid h-12 w-12 place-items-center rounded-2xl bg-brand-500/15 text-brand-400 ring-1 ring-brand-500/25">
+              <span className="grid h-12 w-12 place-items-center rounded-sm bg-brand-500/15 text-brand-400 ring-1 ring-brand-500/25">
                 <Landmark size={22} strokeWidth={1.7} />
               </span>
               <p className="mt-4 text-[15px] font-semibold tracking-tight text-white">
@@ -687,11 +676,11 @@ function MegaMenuPanel({
           </div>
         ) : (
           <div
-            className="flex flex-1 flex-col justify-between gap-5 rounded-2xl border border-white/10 p-5"
+            className="flex flex-1 flex-col justify-between gap-5 rounded-sm border border-white/10 p-5"
             style={{ backgroundColor: "#0f0f11" }}
           >
             <div>
-              <span className="grid h-12 w-12 place-items-center rounded-2xl bg-brand-500/15 text-brand-400 ring-1 ring-brand-500/25">
+              <span className="grid h-12 w-12 place-items-center rounded-sm bg-brand-500/15 text-brand-400 ring-1 ring-brand-500/25">
                 <Bot size={22} strokeWidth={1.7} />
               </span>
               <p className="mt-4 text-[15px] font-semibold tracking-tight text-white">
@@ -737,7 +726,19 @@ function DesktopMega({
   const triggerRef = useRef<HTMLLIElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const pathname = usePathname();
+  const openTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearTimers = useCallback(() => {
+    if (openTimer.current) {
+      clearTimeout(openTimer.current);
+      openTimer.current = null;
+    }
+    if (closeTimer.current) {
+      clearTimeout(closeTimer.current);
+      closeTimer.current = null;
+    }
+  }, []);
 
   const place = useCallback(() => {
     const el = triggerRef.current;
@@ -749,14 +750,15 @@ function DesktopMega({
     const width = Math.min(980, vw - pad * 2);
     let left = r.left + r.width / 2 - width / 2;
     left = Math.max(pad, Math.min(left, vw - width - pad));
-    const top = r.bottom + 12;
+    const top = Math.round(r.bottom + 8);
     const maxHeight = Math.max(260, Math.min(520, vh - top - pad));
     setCoords({ top, left, width, maxHeight });
   }, []);
 
   useEffect(() => {
+    clearTimers();
     setOpen(false);
-  }, [pathname]);
+  }, [pathname, clearTimers]);
 
   useEffect(() => {
     if (!open) {
@@ -780,10 +782,14 @@ function DesktopMega({
       if (triggerRef.current?.contains(t) || menuRef.current?.contains(t)) {
         return;
       }
+      clearTimers();
       setOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
+      if (e.key === "Escape") {
+        clearTimers();
+        setOpen(false);
+      }
     };
     document.addEventListener("mousedown", onDoc);
     window.addEventListener("keydown", onKey);
@@ -791,17 +797,69 @@ function DesktopMega({
       document.removeEventListener("mousedown", onDoc);
       window.removeEventListener("keydown", onKey);
     };
-  }, [open]);
+  }, [open, clearTimers]);
 
-  function openNow() {
+  useEffect(() => () => clearTimers(), [clearTimers]);
+
+  function openSoon() {
+    if (closeTimer.current) {
+      clearTimeout(closeTimer.current);
+      closeTimer.current = null;
+    }
+    if (open) {
+      place();
+      return;
+    }
+    if (openTimer.current) return;
+    openTimer.current = setTimeout(() => {
+      openTimer.current = null;
+      window.dispatchEvent(
+        new CustomEvent("celorax:mega-open", { detail: { id: panel } }),
+      );
+      place();
+      setOpen(true);
+    }, 140);
+  }
+
+  function closeSoon() {
+    if (openTimer.current) {
+      clearTimeout(openTimer.current);
+      openTimer.current = null;
+    }
     if (closeTimer.current) clearTimeout(closeTimer.current);
+    closeTimer.current = setTimeout(() => {
+      closeTimer.current = null;
+      setOpen(false);
+    }, 240);
+  }
+
+  function closeNow() {
+    clearTimers();
+    setOpen(false);
+  }
+
+  function toggleClick() {
+    clearTimers();
+    if (open) {
+      setOpen(false);
+      return;
+    }
+    window.dispatchEvent(
+      new CustomEvent("celorax:mega-open", { detail: { id: panel } }),
+    );
     place();
     setOpen(true);
   }
-  function closeSoon() {
-    if (closeTimer.current) clearTimeout(closeTimer.current);
-    closeTimer.current = setTimeout(() => setOpen(false), 160);
-  }
+
+  useEffect(() => {
+    const onPeer = (e: Event) => {
+      const id = (e as CustomEvent<{ id: string }>).detail?.id;
+      if (id && id !== panel) closeNow();
+    };
+    window.addEventListener("celorax:mega-open", onPeer);
+    return () => window.removeEventListener("celorax:mega-open", onPeer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [panel]);
 
   const portal =
     open &&
@@ -811,12 +869,21 @@ function DesktopMega({
       <>
         <div
           aria-hidden
-          className="fixed inset-0"
+          className="pointer-events-none fixed inset-0 bg-black/35"
+          style={{ zIndex: 2147483000 }}
+        />
+        <div
+          aria-hidden
+          className="fixed"
           style={{
-            zIndex: 2147483000,
-            backgroundColor: "rgba(0,0,0,0.6)",
+            top: Math.max(0, coords.top - 12),
+            left: coords.left,
+            width: coords.width,
+            height: 16,
+            zIndex: 2147483001,
           }}
-          onClick={() => setOpen(false)}
+          onMouseEnter={openSoon}
+          onMouseLeave={closeSoon}
         />
         <div
           ref={menuRef}
@@ -825,18 +892,16 @@ function DesktopMega({
             left: coords.left,
             width: coords.width,
             maxHeight: coords.maxHeight,
-            zIndex: 2147483001,
-            backgroundColor: "#1c1c1e",
-            boxShadow: "0 32px 100px -16px rgba(0,0,0,0.95)",
+            zIndex: 2147483002,
           }}
-          className="fixed flex flex-col overflow-hidden rounded-2xl"
-          onMouseEnter={openNow}
+          className="fixed flex flex-col overflow-hidden rounded-2xl bg-[#1c1c1e] shadow-[0_1px_2px_rgba(0,0,0,0.35),0_12px_32px_rgba(0,0,0,0.5)]"
+          onMouseEnter={openSoon}
           onMouseLeave={closeSoon}
         >
           <MegaMenuPanel
             items={items}
             panel={panel}
-            onNavigate={() => setOpen(false)}
+            onNavigate={closeNow}
           />
         </div>
       </>,
@@ -847,27 +912,24 @@ function DesktopMega({
     <li
       ref={triggerRef}
       className="relative"
-      onMouseEnter={openNow}
+      onMouseEnter={openSoon}
       onMouseLeave={closeSoon}
     >
       <button
         type="button"
         aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
-        className={`relative flex items-center gap-1 px-3.5 py-2 text-[13px] font-medium tracking-wide transition-colors ${
+        onClick={toggleClick}
+        className={`relative flex items-center gap-1 rounded-xl px-3.5 py-2 text-[13px] font-medium tracking-wide transition-colors duration-150 ${
           active || open
-            ? "text-foreground"
-            : "text-muted hover:text-foreground"
+            ? "bg-white/[0.08] text-foreground"
+            : "text-muted hover:bg-white/[0.05] hover:text-foreground"
         }`}
       >
         {label}
         <ChevronDown
           size={14}
-          className={`opacity-70 transition ${open ? "rotate-180" : ""}`}
+          className={`opacity-70 transition-transform duration-200 ${open ? "rotate-180" : ""}`}
         />
-        {(active || open) && (
-          <span className="absolute inset-x-3.5 -bottom-[0.85rem] h-px rounded-full bg-gradient-to-r from-transparent via-brand-400 to-transparent" />
-        )}
       </button>
       {portal}
     </li>
@@ -912,14 +974,14 @@ function MobileMegaGroup({
                 <Link
                   href={child.href}
                   onClick={onNavigate}
-                  className={`flex items-start gap-3.5 rounded-2xl px-3.5 py-3.5 transition ${
+                  className={`flex items-start gap-3.5 rounded-lg px-3.5 py-3 transition-colors duration-75 ${
                     childActive
                       ? "bg-surface-sunken"
                       : "hover:bg-surface-sunken/60"
                   }`}
                 >
-                  <span className="mt-0.5 grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-white/[0.04] text-brand-400 ring-1 ring-white/[0.08]">
-                    <Icon size={20} strokeWidth={1.7} />
+                  <span className="mt-0.5 grid h-10 w-10 shrink-0 place-items-center rounded-md bg-white/[0.04] text-brand-400 ring-1 ring-white/[0.08]">
+                    <Icon size={18} strokeWidth={1.7} />
                   </span>
                   <span className="min-w-0">
                     <span className="flex flex-wrap items-center gap-2 text-[15px] font-semibold text-foreground">
@@ -954,11 +1016,25 @@ function MobileMegaGroup({
 
 export default function Navbar({ user }: { user?: NavbarUser }) {
   const pathname = usePathname();
+  const router = useRouter();
   const { lang } = useLanguage();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [symbolSearchOpen, setSymbolSearchOpen] = useState(false);
 
   const isActive = (href: string) =>
     href === "/" ? pathname === "/" : pathname.startsWith(href);
+
+  const openSymbolSearch = useCallback(() => {
+    setMobileOpen(false);
+    setSymbolSearchOpen(true);
+  }, []);
+
+  const onSymbolSelect = useCallback(
+    (symbol: string) => {
+      router.push(`/futures?symbol=${encodeURIComponent(symbol)}`);
+    },
+    [router],
+  );
 
   const items: NavItem[] = [
     {
@@ -1004,8 +1080,18 @@ export default function Navbar({ user }: { user?: NavbarUser }) {
     },
     {
       type: "link",
+      href: "/intelligence",
+      label: t(lang, "nav.intelligence"),
+    },
+    {
+      type: "link",
       href: "/bonuses",
       label: t(lang, "nav.bonuses"),
+    },
+    {
+      type: "link",
+      href: "/news",
+      label: t(lang, "nav.news"),
     },
     {
       type: "mega",
@@ -1115,53 +1201,87 @@ export default function Navbar({ user }: { user?: NavbarUser }) {
     };
   }, [mobileOpen]);
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || (e.target as HTMLElement)?.isContentEditable) {
+        return;
+      }
+      e.preventDefault();
+      openSymbolSearch();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [openSymbolSearch]);
+
+  const navLinks = (
+    <ul className="flex items-center gap-0.5">
+      {items.map((item) => {
+        if (item.type === "link") {
+          return (
+            <li key={item.href}>
+              <Link
+                href={item.href}
+                className={`relative rounded-xl px-2.5 py-2 text-[13px] font-medium tracking-wide transition-colors duration-150 xl:px-3.5 ${
+                  isActive(item.href)
+                    ? "bg-white/[0.08] text-foreground"
+                    : "text-muted hover:bg-white/[0.05] hover:text-foreground"
+                }`}
+              >
+                {item.label}
+              </Link>
+            </li>
+          );
+        }
+        const groupActive = item.children.some((c) =>
+          pathMatches(c.href, pathname),
+        );
+        return (
+          <DesktopMega
+            key={item.id}
+            label={item.label}
+            items={item.children}
+            panel={item.panel}
+            active={groupActive}
+          />
+        );
+      })}
+    </ul>
+  );
+
   return (
     <header
       data-site-navbar="1"
       className="relative z-[200] shrink-0 border-b border-border-subtle bg-background backdrop-blur-2xl"
     >
-      <nav className="flex h-14 w-full min-w-0 items-center justify-between gap-2 px-3 sm:px-6">
+      <nav className="flex h-14 w-full min-w-0 items-center gap-2 px-3 sm:gap-3 sm:px-6">
         <Link href="/" className="flex min-w-0 shrink-0 items-center gap-2.5">
           <Logo size={32} showWordmark wordmarkClassName="hidden sm:flex" />
         </Link>
 
-        <ul className="absolute left-1/2 top-1/2 hidden -translate-x-1/2 -translate-y-1/2 items-center gap-0.5 md:flex">
-          {items.map((item) => {
-            if (item.type === "link") {
-              return (
-                <li key={item.href}>
-                  <Link
-                    href={item.href}
-                    className={`relative px-3.5 py-2 text-[13px] font-medium tracking-wide transition-colors ${
-                      isActive(item.href)
-                        ? "text-foreground"
-                        : "text-muted hover:text-foreground"
-                    }`}
-                  >
-                    {item.label}
-                    {isActive(item.href) && (
-                      <span className="absolute inset-x-3.5 -bottom-[0.85rem] h-px rounded-full bg-gradient-to-r from-transparent via-brand-400 to-transparent" />
-                    )}
-                  </Link>
-                </li>
-              );
-            }
-            const groupActive = item.children.some((c) =>
-              pathMatches(c.href, pathname),
-            );
-            return (
-              <DesktopMega
-                key={item.id}
-                label={item.label}
-                items={item.children}
-                panel={item.panel}
-                active={groupActive}
-              />
-            );
-          })}
-        </ul>
+        <div className="hidden min-w-0 shrink-0 items-center md:flex">
+          {navLinks}
+        </div>
 
-        <div className="hidden min-w-0 items-center gap-1.5 sm:gap-2 md:flex">
+        <div className="ms-auto hidden min-w-0 shrink-0 items-center gap-1.5 md:flex sm:gap-2">
+          <button
+            type="button"
+            onClick={openSymbolSearch}
+            className="group flex h-9 w-[180px] shrink-0 items-center gap-2 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2.5 text-start transition hover:border-white/16 hover:bg-white/[0.05] lg:w-[200px]"
+            aria-label={t(lang, "symbolSearch.title")}
+          >
+            <Search
+              size={14}
+              className="shrink-0 text-zinc-500 transition group-hover:text-zinc-300"
+            />
+            <span className="min-w-0 flex-1 truncate text-[13px] text-zinc-500 group-hover:text-zinc-400">
+              {t(lang, "nav.symbolSearch")}
+            </span>
+            <kbd className="shrink-0 rounded border border-white/[0.08] bg-white/[0.04] px-1.5 py-0.5 font-mono text-[10px] text-zinc-600">
+              /
+            </kbd>
+          </button>
           <WalletBalanceBadge loggedIn={Boolean(user)} />
           <NavOrdersMenu />
           <NavNotifications />
@@ -1190,7 +1310,15 @@ export default function Navbar({ user }: { user?: NavbarUser }) {
           )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-0.5 md:hidden">
+        <div className="ms-auto flex shrink-0 items-center gap-0.5 md:hidden">
+          <button
+            type="button"
+            onClick={openSymbolSearch}
+            aria-label={t(lang, "symbolSearch.title")}
+            className="grid h-9 w-9 place-items-center rounded-lg text-muted transition hover:bg-surface-sunken/60 hover:text-foreground"
+          >
+            <Search size={18} />
+          </button>
           <WalletBalanceBadge loggedIn={Boolean(user)} compact />
           <NavOrdersMenu />
           <NavNotifications />
@@ -1300,6 +1428,12 @@ export default function Navbar({ user }: { user?: NavbarUser }) {
           </div>
         </>
       )}
+
+      <SymbolSearch
+        open={symbolSearchOpen}
+        onOpenChange={setSymbolSearchOpen}
+        onSelect={onSymbolSelect}
+      />
     </header>
   );
 }

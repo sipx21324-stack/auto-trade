@@ -30,20 +30,26 @@ const BOT =
 export function GoogleLoginButton({
   returnTo = "/dashboard",
   label = "Continue with Google",
+  className,
 }: {
   returnTo?: string;
   label?: string;
+  className?: string;
 }) {
   const [pending, start] = useTransition();
   return (
     <button
       type="button"
       disabled={pending}
+      aria-label={label || "Continue with Google"}
       onClick={() => start(() => startGoogleOAuth(returnTo))}
-      className="flex w-full items-center justify-center gap-2 rounded-lg border border-border-strong bg-surface py-2.5 text-sm font-medium text-foreground transition hover:bg-surface-sunken disabled:opacity-60"
+      className={
+        className ??
+        "flex w-full items-center justify-center gap-2 rounded-lg border border-border-strong bg-surface py-2.5 text-sm font-medium text-foreground transition hover:bg-surface-sunken disabled:opacity-60"
+      }
     >
       <GoogleIcon />
-      {label}
+      {label ? <span>{label}</span> : null}
     </button>
   );
 }

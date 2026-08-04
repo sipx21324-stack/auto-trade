@@ -78,6 +78,31 @@ export class AiEnsureRequestDto {
   model?: string;
 }
 
+export class AiDeskStrategyRequestDto {
+  @IsString()
+  symbol: string;
+
+  @IsOptional()
+  @IsNumber()
+  markPrice?: number;
+
+  @IsOptional()
+  @IsNumber()
+  change24hPct?: number;
+
+  @IsOptional()
+  @IsNumber()
+  high24h?: number;
+
+  @IsOptional()
+  @IsNumber()
+  low24h?: number;
+
+  @IsOptional()
+  @IsString()
+  model?: string;
+}
+
 // ─── OpenRouter Response ────────────────────────────────────────────────
 export interface OpenRouterChoice {
   index: number;

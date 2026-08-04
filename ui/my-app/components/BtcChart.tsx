@@ -12,6 +12,7 @@ import ChartModeMenu, {
   type DeskChartMode,
 } from "@/components/desk-chart/ChartModeMenu";
 import { createToobitDatafeed } from "@/lib/toobit-datafeed";
+import { normalizeFuturesSymbol } from "@/lib/futures-symbol";
 import type { AutotradeSignal } from "@/lib/signals";
 
 declare global {
@@ -423,10 +424,10 @@ export default function BtcChart({
   signalRef.current = signal ?? null;
   positionsRef.current = positions;
   void _symbolId;
-  const contract =
-    futuresSymbol.trim().toUpperCase() || "BTC-SWAP-USDT";
-  const tvTicker =
-    contract.replace(/-SWAP-USDT$/i, "").replace(/USDT$/i, "") + "USDT";
+  const contract = normalizeFuturesSymbol(futuresSymbol);
+  const tvTicker = contract.includes("-")
+    ? contract
+    : `${contract.replace(/(USDT|USDC)$/i, "")}USDT`;
   const resMinutes = resolutionMinutes(chartInterval);
   const posKey = positionsKey(positions);
 
@@ -675,6 +676,7 @@ export default function BtcChart({
   return (
     <div
       ref={shellRef}
+      dir="ltr"
       className="relative flex h-full min-h-0 w-full flex-col bg-[#09090b]"
       data-futures-symbol={contract}
     >

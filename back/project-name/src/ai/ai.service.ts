@@ -293,6 +293,246 @@ export class AiService {
   }
 
   /**
+   * Desk AI Strategy pack for futures ticket (MEXC-style).
+   * Uses OpenRouter/DeepSeek — no quant snapshot required.
+   */
+  async deskStrategies(input: {
+    symbol: string;
+    markPrice?: number;
+    change24hPct?: number;
+    high24h?: number;
+    low24h?: number;
+    model?: string;
+  }): Promise<{
+    popular: {
+      name: string;
+      pair: string;
+      leverage: number;
+      winRate7d: number;
+      pnl7d: number;
+      summary: string;
+      side: 'long' | 'short';
+      stopLossPct: number;
+      takeProfitPct: number;
+    };
+    strategies: Array<{
+      id: string;
+      name: string;
+      blurb: string;
+      heat: number;
+      side: 'long' | 'short';
+      leverage: number;
+      stopLossPct: number;
+      takeProfitPct: number;
+    }>;
+    insight: string;
+    model: string;
+    source: 'ai' | 'fallback';
+  }> {
+    const symbol = (input.symbol || 'BTC-SWAP-USDT').toUpperCase();
+    const base =
+      symbol.replace(/-SWAP-USDT$/i, '').replace(/-SWAP-USDC$/i, '') || 'BTC';
+    const fallback = this.fallbackDeskStrategies(symbol, base, input.markPrice);
+
+    if (!this.openRouter.isConfigured) {
+      return { ...fallback, source: 'fallback' as const };
+    }
+
+    const system = `You are CELORAX AI Strategy for USDT-M perpetual futures desks.
+Return ONLY valid JSON (no markdown) with this exact shape:
+{
+  "popular": {
+    "name": string,
+    "pair": string,
+    "leverage": number,
+    "winRate7d": number,
+    "pnl7d": number,
+    "summary": string,
+    "side": "long" | "short",
+    "stopLossPct": number,
+    "takeProfitPct": number
+  },
+  "strategies": [
+    {
+      "id": string,
+      "name": string,
+      "blurb": string,
+      "heat": number,
+      "side": "long" | "short",
+      "leverage": number,
+      "stopLossPct": number,
+      "takeProfitPct": number
+    }
+  ],
+  "insight": string
+}
+Rules:
+- 4 strategies max, educational/template style (MACD, Bollinger, RSI, Candle, etc.)
+- leverage 5–50, stopLossPct/takeProfitPct as positive percents (e.g. 1.5, 3)
+- heat is popularity score 100–600
+- reply insight in the user's market language (English is fine)
+- do NOT invent live win rates as factual history; treat winRate7d/pnl7d as illustrative model estimates`;
+
+    const user = `Futures contract: ${symbol}
+Underlying: ${base}
+Mark price: ${input.markPrice ?? 'unknown'}
+24h change %: ${input.change24hPct ?? 'unknown'}
+24h high: ${input.high24h ?? 'unknown'}
+24h low: ${input.low24h ?? 'unknown'}
+
+Generate a Popular Pick plus 4 starter AI strategies tailored to this market.`;
+
+    try {
+      const resolvedModel = input.model ?? this.openRouter.model;
+      const wantsJsonMode =
+        this.openRouter.providerName === 'deepseek' ||
+        !/hy3/i.test(resolvedModel);
+      const response = await this.openRouter.prompt(system, user, {
+        model: resolvedModel,
+        maxTokens: 2048,
+        temperature: 0.35,
+        ...(wantsJsonMode
+          ? { responseFormat: { type: 'json_object' as const } }
+          : {}),
+      });
+
+      const parsed = this.parseDeskStrategiesJson(response.content, symbol, base);
+      if (!parsed) {
+        this.logger.warn('deskStrategies parse failed — using fallback');
+        return { ...fallback, model: response.model, source: 'fallback' };
+      }
+      return { ...parsed, model: response.model, source: 'ai' };
+    } catch (err) {
+      this.logger.warn(
+        `deskStrategies AI failed: ${(err as Error).message}`,
+      );
+      return { ...fallback, source: 'fallback' };
+    }
+  }
+
+  private parseDeskStrategiesJson(
+    raw: string,
+    symbol: string,
+    base: string,
+  ): Omit<
+    Awaited<ReturnType<AiService['deskStrategies']>>,
+    'model' | 'source'
+  > | null {
+    const start = raw.indexOf('{');
+    const end = raw.lastIndexOf('}');
+    if (start < 0 || end <= start) return null;
+    try {
+      const obj = JSON.parse(raw.slice(start, end + 1)) as any;
+      const pop = obj?.popular;
+      const list = Array.isArray(obj?.strategies) ? obj.strategies : [];
+      if (!pop || !list.length) return null;
+      const normSide = (s: unknown): 'long' | 'short' =>
+        String(s).toLowerCase() === 'short' ? 'short' : 'long';
+      const num = (v: unknown, d: number) => {
+        const n = Number(v);
+        return Number.isFinite(n) ? n : d;
+      };
+      return {
+        popular: {
+          name: String(pop.name || 'AI Trend Strategy'),
+          pair: String(pop.pair || `${base}USDT Perpetual`),
+          leverage: Math.min(50, Math.max(1, Math.round(num(pop.leverage, 20)))),
+          winRate7d: num(pop.winRate7d, 48),
+          pnl7d: num(pop.pnl7d, 12),
+          summary: String(pop.summary || ''),
+          side: normSide(pop.side),
+          stopLossPct: Math.max(0.2, num(pop.stopLossPct, 1.5)),
+          takeProfitPct: Math.max(0.4, num(pop.takeProfitPct, 3)),
+        },
+        strategies: list.slice(0, 4).map((s: any, i: number) => ({
+          id: String(s.id || `s${i + 1}`),
+          name: String(s.name || `Strategy ${i + 1}`),
+          blurb: String(s.blurb || ''),
+          heat: Math.round(num(s.heat, 300 + i * 40)),
+          side: normSide(s.side),
+          leverage: Math.min(50, Math.max(1, Math.round(num(s.leverage, 10)))),
+          stopLossPct: Math.max(0.2, num(s.stopLossPct, 1.5)),
+          takeProfitPct: Math.max(0.4, num(s.takeProfitPct, 3)),
+        })),
+        insight: String(obj.insight || `Strategies ready for ${symbol}.`),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private fallbackDeskStrategies(
+    symbol: string,
+    base: string,
+    markPrice?: number,
+  ) {
+    return {
+      popular: {
+        name: 'KDJ Momentum',
+        pair: `${base}USDT Perpetual`,
+        leverage: 20,
+        winRate7d: 46.2,
+        pnl7d: 18.5,
+        summary:
+          markPrice != null && markPrice > 0
+            ? `Template KDJ cross strategy near mark ${markPrice}.`
+            : 'Template KDJ golden/death cross for perpetual momentum.',
+        side: 'long' as const,
+        stopLossPct: 1.5,
+        takeProfitPct: 3,
+      },
+      strategies: [
+        {
+          id: 'macd',
+          name: 'MACD Strategy',
+          blurb:
+            'Classic MACD golden cross and death cross — widely used in high-frequency quant setups.',
+          heat: 438,
+          side: 'long' as const,
+          leverage: 15,
+          stopLossPct: 1.2,
+          takeProfitPct: 2.5,
+        },
+        {
+          id: 'boll',
+          name: 'Bollinger Band Strategy',
+          blurb:
+            'Watch Bollinger breakouts, ride momentum, and exit on the pullback.',
+          heat: 469,
+          side: 'long' as const,
+          leverage: 10,
+          stopLossPct: 1.8,
+          takeProfitPct: 3.5,
+        },
+        {
+          id: 'candle',
+          name: 'Candle Pattern Strategy',
+          blurb:
+            'After consecutive red candles, buy the dip. After consecutive greens, fade the top.',
+          heat: 500,
+          side: 'long' as const,
+          leverage: 12,
+          stopLossPct: 1.5,
+          takeProfitPct: 3,
+        },
+        {
+          id: 'rsi',
+          name: 'RSI Strategy',
+          blurb:
+            'Use RSI overbought and oversold levels to spot mean-reversion turns.',
+          heat: 330,
+          side: 'short' as const,
+          leverage: 10,
+          stopLossPct: 1.4,
+          takeProfitPct: 2.8,
+        },
+      ],
+      insight: `Starter pack for ${symbol}. Refine with live AI when the model is available.`,
+      model: this.openRouter.model || 'fallback',
+    };
+  }
+
+  /**
    * Chat with AI using quant context — free-form Q&A.
    */
   async chat(

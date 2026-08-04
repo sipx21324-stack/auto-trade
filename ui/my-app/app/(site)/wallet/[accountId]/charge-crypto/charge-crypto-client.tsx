@@ -60,7 +60,15 @@ const ASSET_META: Record<
   },
 };
 
-const NETWORK_ORDER: DepositNetwork[] = ["trc20", "bep20", "erc20", "solana"];
+const NETWORK_ORDER: DepositNetwork[] = [
+  "trc20",
+  "bep20",
+  "erc20",
+  "polygon",
+  "arbitrum",
+  "base",
+  "solana",
+];
 
 const NETWORK_META: Record<
   DepositNetwork,
@@ -83,6 +91,24 @@ const NETWORK_META: Record<
     chain: "Ethereum",
     fee: "~3–25+ USD",
     feeNote: "گاز Ethereum با ETH",
+  },
+  polygon: {
+    code: "Polygon",
+    chain: "Polygon PoS",
+    fee: "~0.01–0.05 USD",
+    feeNote: "گاز با POL/MATIC",
+  },
+  arbitrum: {
+    code: "Arbitrum",
+    chain: "Arbitrum One",
+    fee: "~0.05–0.50 USD",
+    feeNote: "گاز L2 با ETH",
+  },
+  base: {
+    code: "Base",
+    chain: "Base",
+    fee: "~0.01–0.20 USD",
+    feeNote: "گاز L2 با ETH",
   },
   solana: {
     code: "SOL",

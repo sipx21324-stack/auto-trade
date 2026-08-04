@@ -51,15 +51,16 @@ export default function DeskChartPanel({
   };
 
   // Always fill the desk chart cell — absolute parents need an explicit height chain.
+  // Force LTR: TradingView / canvas charts break under document dir=rtl (fa).
   const shell = "h-full min-h-0 w-full";
 
   if (!hydrated) {
-    return <div className={`${shell} bg-[#09090b]`} />;
+    return <div className={`${shell} bg-[#09090b]`} dir="ltr" />;
   }
 
   if (mode === "original") {
     return (
-      <div className={shell}>
+      <div className={shell} dir="ltr">
         <OriginalChart
           symbol={futuresSymbol}
           mode={mode}
@@ -71,7 +72,7 @@ export default function DeskChartPanel({
 
   if (mode === "depth") {
     return (
-      <div className={shell}>
+      <div className={shell} dir="ltr">
         <DepthChart
           bids={bids}
           asks={asks}
@@ -83,7 +84,7 @@ export default function DeskChartPanel({
   }
 
   return (
-    <div className={shell}>
+    <div className={shell} dir="ltr">
       <BtcChart
         key={futuresSymbol}
         timeframe={timeframe}

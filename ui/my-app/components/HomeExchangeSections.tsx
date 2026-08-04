@@ -36,11 +36,11 @@ function SectionHead({
 }) {
   return (
     <header className="max-w-2xl">
-      <p className="text-[11px] font-semibold uppercase tracking-[0.22em] text-brand-400">
+      <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-brand-400">
         {tag}
       </p>
       <h2
-        className={`mt-3 ${headingFont} text-[clamp(1.5rem,3.4vw,2rem)] font-semibold tracking-tight text-white`}
+        className={`mt-2 ${headingFont} text-[clamp(1.55rem,3.4vw,2.05rem)] font-semibold tracking-tight text-white`}
       >
         {title}
       </h2>
@@ -60,8 +60,7 @@ export default function HomeExchangeSections() {
 
   return (
     <div className="bg-background text-zinc-200" dir={dir}>
-      {/* Path: wallet → trade → funding */}
-      <section className="border-t border-white/[0.06]">
+      <section className="bg-surface-sunken">
         <div className="mx-auto max-w-6xl px-5 py-14 sm:px-8 sm:py-20">
           <motion.div
             initial={reduceMotion ? false : fadeUp.initial}
@@ -77,29 +76,27 @@ export default function HomeExchangeSections() {
             />
           </motion.div>
 
-          <ol className="mt-12 grid border-t border-white/[0.07] sm:grid-cols-3">
-            {FLOW.map((step, i) => (
-              <li
-                key={step.n}
-                className={`group border-b border-white/[0.07] py-8 sm:border-b-0 sm:px-7 sm:py-11 sm:first:ps-0 sm:last:pe-0 ${
-                  i < FLOW.length - 1 ? "sm:border-e" : ""
-                }`}
-              >
-                <Link href={step.href} className="block">
+          <ol className="mt-10 grid gap-px overflow-hidden rounded-lg border border-white/[0.06] bg-white/[0.06] sm:grid-cols-3">
+            {FLOW.map((step) => (
+              <li key={step.n} className="bg-[#0c0c0e]">
+                <Link
+                  href={step.href}
+                  className="group flex h-full flex-col px-5 py-6 transition hover:bg-white/[0.025]"
+                >
                   <span
-                    className={`${headingFont} text-[1.75rem] font-bold tabular-nums tracking-tight text-brand-400/90 transition group-hover:text-brand-300`}
+                    className={`${headingFont} text-[1.35rem] font-bold tabular-nums tracking-tight text-brand-400 transition group-hover:text-brand-300`}
                   >
                     {step.n}
                   </span>
                   <h3
-                    className={`mt-4 ${headingFont} text-lg font-semibold tracking-tight text-white transition group-hover:text-brand-300`}
+                    className={`mt-4 ${headingFont} text-[1.05rem] font-semibold tracking-tight text-white transition group-hover:text-brand-300`}
                   >
                     {t(lang, step.title)}
                   </h3>
-                  <p className="mt-3 text-[14px] leading-relaxed text-zinc-400">
+                  <p className="mt-2.5 flex-1 text-[13px] leading-relaxed text-zinc-400">
                     {t(lang, step.body)}
                   </p>
-                  <span className="mt-5 inline-flex items-center gap-1.5 text-[12px] font-semibold text-brand-400/70 transition group-hover:text-brand-400">
+                  <span className="mt-5 inline-flex items-center gap-1.5 text-[12px] font-semibold text-brand-400">
                     {arrow}
                   </span>
                 </Link>
@@ -109,8 +106,7 @@ export default function HomeExchangeSections() {
         </div>
       </section>
 
-      {/* Prize pools / funding ladder */}
-      <section className="relative border-t border-white/[0.06] bg-surface-sunken">
+      <section className="relative">
         <div
           className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_48%_65%_at_0%_100%,rgba(245,158,11,0.05),transparent_50%)]"
           aria-hidden
@@ -123,36 +119,36 @@ export default function HomeExchangeSections() {
             headingFont={headingFont}
           />
 
-          <div className="mt-10 overflow-hidden rounded-2xl border border-white/[0.07] bg-surface">
-            <div className="hidden grid-cols-[1fr_8rem_6.5rem] gap-6 border-b border-white/[0.07] px-5 py-3 text-[10px] font-semibold uppercase tracking-[0.18em] text-zinc-600 sm:grid">
+          <div className="mt-10 overflow-hidden rounded-lg border border-white/[0.06] bg-[#0c0c0e]">
+            <div className="hidden grid-cols-[1fr_8rem_6.5rem] gap-6 border-b border-white/[0.06] px-5 py-3 text-[10px] font-semibold uppercase tracking-[0.14em] text-zinc-500 sm:grid">
               <span>{t(lang, "landing.poolsColPlan")}</span>
               <span className="text-end">{t(lang, "landing.poolsColCapital")}</span>
               <span className="text-end">{t(lang, "landing.poolsColEntry")}</span>
             </div>
-            {FUNDING_PLANS.map((pool) => (
+            {FUNDING_PLANS.map((pool, i) => (
               <Link
                 key={pool.id}
                 href="/funding#prize-pools"
-                className={`group grid grid-cols-[1fr_auto] items-baseline gap-x-4 gap-y-1 border-b border-white/[0.07] px-5 py-5 last:border-b-0 transition hover:bg-white/[0.025] sm:grid-cols-[1fr_8rem_6.5rem] sm:gap-6 ${
-                  pool.popular ? "bg-brand-500/[0.035]" : ""
-                }`}
+                className={`group grid grid-cols-[1fr_auto] items-baseline gap-x-4 gap-y-1 px-5 py-4 transition hover:bg-white/[0.025] sm:grid-cols-[1fr_8rem_6.5rem] sm:gap-6 ${
+                  i > 0 ? "border-t border-white/[0.04]" : ""
+                } ${pool.popular ? "bg-brand-500/[0.04]" : ""}`}
               >
                 <span className="flex items-baseline gap-3">
                   <span
-                    className={`${headingFont} text-base font-semibold tracking-tight text-white transition group-hover:text-brand-300`}
+                    className={`${headingFont} text-[15px] font-semibold tracking-tight text-white transition group-hover:text-brand-300`}
                   >
                     {t(lang, pool.nameKey)}
                   </span>
                   {pool.popular ? (
-                    <span className="text-[10px] font-semibold uppercase tracking-[0.16em] text-brand-400">
+                    <span className="rounded-sm bg-brand-500/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-brand-400">
                       {t(lang, "funding.popular")}
                     </span>
                   ) : null}
                 </span>
-                <span className="hidden font-mono text-[14px] tabular-nums text-zinc-300 sm:block sm:text-end">
+                <span className="hidden font-mono text-[13px] tabular-nums text-zinc-300 sm:block sm:text-end">
                   {pool.capitalLabel}
                 </span>
-                <span className="text-end font-mono text-[15px] font-semibold tabular-nums text-white">
+                <span className="text-end font-mono text-[14px] font-semibold tabular-nums text-white">
                   {pool.price}
                   <span className="ms-1 text-[11px] font-medium text-zinc-500">
                     USDT
@@ -165,10 +161,10 @@ export default function HomeExchangeSections() {
             ))}
           </div>
 
-          <div className="mt-8">
+          <div className="mt-6">
             <Link
               href="/funding"
-              className="inline-flex items-center gap-2 text-[13px] font-semibold text-brand-400 transition hover:text-brand-300"
+              className="inline-flex items-center gap-2 rounded-md border border-brand-500/25 bg-brand-500/10 px-3.5 py-2 text-[13px] font-semibold text-brand-400 transition hover:border-brand-500/40 hover:bg-brand-500/15"
             >
               {t(lang, "landing.poolsCta")}
               <span aria-hidden>{arrow}</span>
@@ -177,8 +173,7 @@ export default function HomeExchangeSections() {
         </div>
       </section>
 
-      {/* Products index */}
-      <section className="border-t border-white/[0.06]">
+      <section className="bg-surface-sunken">
         <div className="mx-auto max-w-6xl px-5 py-14 sm:px-8 sm:py-20">
           <SectionHead
             tag={t(lang, "landing.pillarsTag")}
@@ -187,27 +182,24 @@ export default function HomeExchangeSections() {
             headingFont={headingFont}
           />
 
-          <ul className="mt-10 overflow-hidden rounded-2xl border border-white/[0.07] bg-surface">
-            {PRODUCTS.map((item, i) => (
-              <li
-                key={item.href}
-                className={i > 0 ? "border-t border-white/[0.07]" : undefined}
-              >
+          <ul className="mt-10 grid gap-px overflow-hidden rounded-lg border border-white/[0.06] bg-white/[0.06] sm:grid-cols-2 lg:grid-cols-3">
+            {PRODUCTS.map((item) => (
+              <li key={item.href} className="bg-[#0c0c0e]">
                 <Link
                   href={item.href}
-                  className="group grid gap-2 px-5 py-6 transition hover:bg-white/[0.025] sm:grid-cols-[9.5rem_1fr_auto] sm:items-baseline sm:gap-10"
+                  className="group flex h-full flex-col px-5 py-5 transition hover:bg-white/[0.025]"
                 >
                   <span
-                    className={`${headingFont} text-[1.05rem] font-semibold tracking-tight text-white transition group-hover:text-brand-300`}
+                    className={`${headingFont} text-[15px] font-semibold tracking-tight text-white transition group-hover:text-brand-300`}
                   >
                     {t(lang, item.title)}
                   </span>
-                  <span className="text-[14px] leading-relaxed text-zinc-400">
+                  <span className="mt-2 flex-1 text-[13px] leading-relaxed text-zinc-400">
                     {t(lang, item.body)}
                   </span>
                   <span
                     aria-hidden
-                    className="text-brand-400/45 transition group-hover:translate-x-0.5 group-hover:text-brand-400 rtl:group-hover:-translate-x-0.5"
+                    className="mt-4 text-[13px] text-brand-400/70 transition group-hover:text-brand-400"
                   >
                     {arrow}
                   </span>
@@ -218,8 +210,7 @@ export default function HomeExchangeSections() {
         </div>
       </section>
 
-      {/* Closing CTA */}
-      <section className="relative border-t border-white/[0.06]">
+      <section className="relative">
         <div
           className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_70%_90%_at_50%_110%,rgba(4,172,121,0.14),transparent_55%)]"
           aria-hidden
@@ -239,20 +230,20 @@ export default function HomeExchangeSections() {
           <div className="mt-9 flex flex-wrap items-center gap-3">
             <Link
               href="/futures"
-              className="inline-flex h-12 items-center gap-2 rounded-xl bg-brand-500 px-8 text-[13px] font-semibold text-[#09090b] transition hover:bg-brand-400"
+              className="inline-flex h-11 items-center gap-2 rounded-md bg-brand-500 px-6 text-[13px] font-semibold text-[#09090b] transition hover:bg-brand-400"
             >
               {t(lang, "landing.ctaPrimary")}
               <span aria-hidden>{arrow}</span>
             </Link>
             <Link
               href="/register"
-              className="inline-flex h-12 items-center justify-center rounded-xl border border-white/14 px-8 text-[13px] font-semibold text-white transition hover:border-brand-400/45 hover:bg-brand-500/10"
+              className="inline-flex h-11 items-center justify-center rounded-md border border-white/[0.12] bg-transparent px-6 text-[13px] font-semibold text-white transition hover:border-white/20 hover:bg-white/[0.05]"
             >
               {t(lang, "landing.ctaRegister")}
             </Link>
             <Link
               href="/practice"
-              className="inline-flex h-12 items-center px-3 text-[13px] font-medium text-zinc-500 transition hover:text-zinc-300"
+              className="inline-flex h-11 items-center px-3 text-[13px] font-medium text-zinc-500 transition hover:text-zinc-300"
             >
               {t(lang, "landing.ctaPractice")}
             </Link>

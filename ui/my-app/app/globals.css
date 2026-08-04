@@ -622,6 +622,26 @@ body {
 }
 
 
+@keyframes home-hero-float {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-10px);
+  }
+}
+
+.home-hero-float {
+  animation: home-hero-float 5.5s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .home-hero-float {
+    animation: none !important;
+  }
+}
+
 /* Bullet chat (danmaku) over futures chart */
 @keyframes bullet-slide {
   0% {
@@ -654,5 +674,75 @@ body {
 @media (prefers-reduced-motion: reduce) {
   .bullet-fly {
     animation-duration: 8s !important;
+  }
+}
+
+/* Futures desk — trades tape flash (slightly stronger) */
+@keyframes desk-tick-up {
+  0% {
+    background-color: rgb(4 172 121 / 0.22);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+@keyframes desk-tick-down {
+  0% {
+    background-color: rgb(244 63 94 / 0.22);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+.desk-tick-up {
+  animation: desk-tick-up 0.35s ease-out;
+}
+
+.desk-tick-down {
+  animation: desk-tick-down 0.35s ease-out;
+}
+
+/* Order book — very soft so BTC depth updates don't strobe */
+@keyframes desk-book-tick-up {
+  0% {
+    background-color: rgb(14 203 129 / 0.08);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+@keyframes desk-book-tick-down {
+  0% {
+    background-color: rgb(246 70 93 / 0.08);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+.desk-book-tick-up {
+  animation: desk-book-tick-up 0.28s ease-out;
+}
+
+.desk-book-tick-down {
+  animation: desk-book-tick-down 0.28s ease-out;
+}
+
+.desk-depth-bar {
+  transition: width 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .desk-tick-up,
+  .desk-tick-down,
+  .desk-book-tick-up,
+  .desk-book-tick-down {
+    animation: none !important;
+  }
+  .desk-depth-bar {
+    transition: none !important;
   }
 }

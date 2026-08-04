@@ -5,13 +5,14 @@ import {
   DepositNetwork,
   USDT_CONTRACT,
   USDT_DECIMALS,
+  type EvmDepositNetwork,
 } from './networks';
 
 /** ERC-20 Transfer(address,address,uint256) topic0 */
 export const TRANSFER_TOPIC =
   '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
 
-export type EvmNetwork = Extract<DepositNetwork, 'bep20' | 'erc20'>;
+export type EvmNetwork = EvmDepositNetwork;
 
 export interface EvmTransfer {
   txId: string;
@@ -45,6 +46,23 @@ export class EvmRpcService {
         'https://bsc-dataseed.binance.org'
       );
     }
+    if (network === 'polygon') {
+      return (
+        this.config.get<string>('POLYGON_RPC_URL') ??
+        'https://polygon-rpc.com'
+      );
+    }
+    if (network === 'arbitrum') {
+      return (
+        this.config.get<string>('ARBITRUM_RPC_URL') ??
+        'https://arb1.arbitrum.io/rpc'
+      );
+    }
+    if (network === 'base') {
+      return (
+        this.config.get<string>('BASE_RPC_URL') ?? 'https://mainnet.base.org'
+      );
+    }
     return (
       this.config.get<string>('ETH_RPC_URL') ??
       'https://ethereum.publicnode.com'
@@ -53,27 +71,47 @@ export class EvmRpcService {
 
   private rpcUrls(network: EvmNetwork): string[] {
     const primary = this.rpcUrl(network);
-    const key =
-      network === 'bep20' ? 'BSC_RPC_FALLBACKS' : 'ETH_RPC_FALLBACKS';
-    const extras = (this.config.get<string>(key) ?? '')
+    const envKey: Record<EvmNetwork, string> = {
+      bep20: 'BSC_RPC_FALLBACKS',
+      erc20: 'ETH_RPC_FALLBACKS',
+      polygon: 'POLYGON_RPC_FALLBACKS',
+      arbitrum: 'ARBITRUM_RPC_FALLBACKS',
+      base: 'BASE_RPC_FALLBACKS',
+    };
+    const extras = (this.config.get<string>(envKey[network]) ?? '')
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
-    const defaults =
-      network === 'bep20'
-        ? [
-            'https://bsc-dataseed.binance.org',
-            'https://bsc-dataseed1.binance.org',
-            'https://bsc-dataseed2.binance.org',
-            'https://bsc-dataseed3.defibit.io',
-            'https://bsc-dataseed4.ninicoin.io',
-          ]
-        : [
-            'https://ethereum.publicnode.com',
-            'https://cloudflare-eth.com',
-            'https://rpc.ankr.com/eth',
-          ];
-    return [...new Set([primary, ...extras, ...defaults])];
+    const defaults: Record<EvmNetwork, string[]> = {
+      bep20: [
+        'https://bsc-dataseed.binance.org',
+        'https://bsc-dataseed1.binance.org',
+        'https://bsc-dataseed2.binance.org',
+        'https://bsc-dataseed3.defibit.io',
+        'https://bsc-dataseed4.ninicoin.io',
+      ],
+      erc20: [
+        'https://ethereum.publicnode.com',
+        'https://cloudflare-eth.com',
+        'https://rpc.ankr.com/eth',
+      ],
+      polygon: [
+        'https://polygon-rpc.com',
+        'https://rpc.ankr.com/polygon',
+        'https://polygon-bor.publicnode.com',
+      ],
+      arbitrum: [
+        'https://arb1.arbitrum.io/rpc',
+        'https://rpc.ankr.com/arbitrum',
+        'https://arbitrum-one.publicnode.com',
+      ],
+      base: [
+        'https://mainnet.base.org',
+        'https://base.publicnode.com',
+        'https://rpc.ankr.com/base',
+      ],
+    };
+    return [...new Set([primary, ...extras, ...defaults[network]])];
   }
 
   private async rpc<T>(
@@ -220,10 +258,14 @@ export class EvmRpcService {
     network: EvmNetwork,
     address: string,
   ): Promise<string[]> {
-    const url =
-      network === 'bep20'
-        ? `https://bscscan.com/tokentxns?a=${address}`
-        : `https://etherscan.io/tokentxns?a=${address}`;
+    const explorers: Record<EvmNetwork, string> = {
+      bep20: `https://bscscan.com/tokentxns?a=${address}`,
+      erc20: `https://etherscan.io/tokentxns?a=${address}`,
+      polygon: `https://polygonscan.com/tokentxns?a=${address}`,
+      arbitrum: `https://arbiscan.io/tokentxns?a=${address}`,
+      base: `https://basescan.org/tokentxns?a=${address}`,
+    };
+    const url = explorers[network];
     try {
       const res = await this.http.get<string>(url, {
         responseType: 'text',

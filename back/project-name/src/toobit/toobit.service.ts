@@ -6,6 +6,11 @@ import {
 import axios, { type AxiosInstance } from 'axios';
 import * as crypto from 'crypto';
 import { ToobitConfig } from './toobit.config';
+import {
+  classifyTradFiCode,
+  isFxPairCode,
+  normalizeFuturesIdentity,
+} from '../markets/tradfi-normalize';
 
 /** Never inherit process HTTP(S)_PROXY — sandbox proxies break exchange REST. */
 const http: AxiosInstance = axios.create({
@@ -199,6 +204,8 @@ export class ToobitService {
   /**
    * Public spot/futures 24hr tickers.
    * Without symbol, Toobit usually returns the full book (array).
+   * Note: bare `/quote/v1/ticker/24hr` is spot-only; futures live under
+   * `/quote/v1/contract/ticker/24hr`.
    */
   async getTickers24hBulk(): Promise<
     Array<{
@@ -212,11 +219,42 @@ export class ToobitService {
       volumeQuote: number;
     }>
   > {
-    const url = `${ToobitConfig.restBaseUrl}/quote/v1/ticker/24hr`;
+    const [spot, futures] = await Promise.all([
+      this.fetchTickerBook(`${ToobitConfig.restBaseUrl}/quote/v1/ticker/24hr`),
+      this.fetchTickerBook(
+        `${ToobitConfig.restBaseUrl}/quote/v1/contract/ticker/24hr`,
+      ),
+    ]);
+    const bySym = new Map<string, (typeof spot)[number]>();
+    for (const t of [...spot, ...futures]) {
+      bySym.set(t.symbol, t);
+    }
+    return [...bySym.values()];
+  }
+
+  /** Futures / perpetual tickers only. */
+  async getFuturesTickers24hBulk() {
+    return this.fetchTickerBook(
+      `${ToobitConfig.restBaseUrl}/quote/v1/contract/ticker/24hr`,
+    );
+  }
+
+  private async fetchTickerBook(url: string): Promise<
+    Array<{
+      symbol: string;
+      last: number;
+      bid: number;
+      ask: number;
+      change24hPct: number;
+      high: number;
+      low: number;
+      volumeQuote: number;
+    }>
+  > {
     const res = await http.get(url);
     if (res.status >= 400 || res.data == null) {
       throw new BadRequestException(
-        `Toobit bulk ticker failed: HTTP ${res.status}`,
+        `Toobit ticker book failed (${url}): HTTP ${res.status}`,
       );
     }
     const rows = Array.isArray(res.data) ? res.data : [res.data];
@@ -225,7 +263,7 @@ export class ToobitService {
         const pcp = Number(row.pcp ?? 0);
         return {
           symbol: String(row.s ?? row.symbol ?? '').toUpperCase(),
-          last: Number(row.c ?? 0) || 0,
+          last: Number(row.c ?? row.p ?? 0) || 0,
           bid: Number(row.b ?? row.c ?? 0) || 0,
           ask: Number(row.a ?? row.c ?? 0) || 0,
           change24hPct: Math.abs(pcp) < 1 && pcp !== 0 ? pcp * 100 : pcp,
@@ -277,6 +315,103 @@ export class ToobitService {
       change: Number(row.p ?? row.cp ?? 0) || 0,
       raw: row,
     };
+  }
+
+  /** Futures / perpetual 24hr ticker (contract book). */
+  async getFuturesTicker(symbol = 'BTC-SWAP-USDT'): Promise<{
+    symbol: string;
+    last: number;
+    bid: number;
+    ask: number;
+    change24hPct: number;
+    high: number;
+    low: number;
+    volumeBase: number;
+    volumeQuote: number;
+    change: number;
+    raw: unknown;
+  }> {
+    const sym = symbol.toUpperCase();
+    const url = `${ToobitConfig.restBaseUrl}/quote/v1/contract/ticker/24hr?symbol=${encodeURIComponent(sym)}`;
+    const res = await http.get(url);
+    const row = Array.isArray(res.data) ? res.data[0] : res.data;
+    if (!row || res.status >= 400) {
+      throw new BadRequestException(
+        `Toobit futures ticker failed for ${sym}: HTTP ${res.status}`,
+      );
+    }
+    const pcp = Number(row.pcp ?? 0);
+    return {
+      symbol: String(row.s ?? row.symbol ?? sym),
+      last: Number(row.c ?? row.p ?? 0) || 0,
+      bid: Number(row.b ?? row.c ?? 0) || 0,
+      ask: Number(row.a ?? row.c ?? 0) || 0,
+      change24hPct: Math.abs(pcp) < 1 && pcp !== 0 ? pcp * 100 : pcp,
+      high: Number(row.h ?? 0) || 0,
+      low: Number(row.l ?? 0) || 0,
+      volumeBase: Number(row.v ?? 0) || 0,
+      volumeQuote: Number(row.qv ?? 0) || 0,
+      change: Number(row.p ?? row.cp ?? 0) || 0,
+      raw: row,
+    };
+  }
+
+  /**
+   * Recent market trades (spot or USDT-M futures).
+   * Docs: GET /quote/v1/trades?symbol=BTC-SWAP-USDT&limit=60
+   */
+  async getRecentTrades(
+    symbol = 'BTC-SWAP-USDT',
+    limit = 40,
+  ): Promise<{
+    symbol: string;
+    trades: Array<{
+      price: number;
+      qty: number;
+      time: number;
+      /** true = buyer is maker → aggressive sell */
+      isBuyerMaker: boolean;
+      side: 'buy' | 'sell';
+    }>;
+  }> {
+    const sym = symbol.toUpperCase().replace('/', '');
+    const lim = Math.min(60, Math.max(1, Math.floor(Number(limit) || 40)));
+    const url = `${ToobitConfig.restBaseUrl}/quote/v1/trades?symbol=${encodeURIComponent(sym)}&limit=${lim}`;
+    const res = await http.get(url);
+    if (res.status >= 400 || res.data == null) {
+      throw new BadRequestException(
+        `Toobit trades failed for ${sym}: HTTP ${res.status}`,
+      );
+    }
+    const rows = Array.isArray(res.data) ? res.data : [];
+    const trades = rows
+      .map((row: any) => {
+        const price = Number(row.p ?? row.price ?? 0);
+        const qty = Number(row.q ?? row.qty ?? 0);
+        const time = Number(row.t ?? row.time ?? 0);
+        const isBuyerMaker = Boolean(row.ibm ?? row.isBuyerMaker ?? false);
+        if (!(price > 0) || !(qty > 0) || !(time > 0)) return null;
+        return {
+          price,
+          qty,
+          time,
+          isBuyerMaker,
+          side: (isBuyerMaker ? 'sell' : 'buy') as 'buy' | 'sell',
+        };
+      })
+      .filter(
+        (
+          t,
+        ): t is {
+          price: number;
+          qty: number;
+          time: number;
+          isBuyerMaker: boolean;
+          side: 'buy' | 'sell';
+        } => t != null,
+      )
+      .sort((a, b) => b.time - a.time);
+    return { symbol: sym, trades };
   }
 
   /**
@@ -490,20 +625,30 @@ export class ToobitService {
           ? c.categories.map((x: unknown) => String(x)).filter(Boolean)
           : [];
         categories.forEach((x) => catSet.add(x));
-        const underlying = String(c.underlying ?? '');
+        const symbol = String(c.symbol ?? '');
+        const rawUnderlying = String(c.underlying ?? '');
+        const rawQuote = String(c.quoteAsset ?? '');
+        const id = normalizeFuturesIdentity({
+          symbol,
+          underlying: rawUnderlying,
+          quoteAsset: rawQuote,
+          categories,
+        });
         const assetClass = this.classifyFuturesAsset({
-          underlying,
+          underlying: id.base,
           categories,
           isRwa: Boolean(c.isRwa),
           rwaType: c.rwaType != null ? String(c.rwaType) : null,
-          symbol: String(c.symbol ?? ''),
+          symbol,
+          hintedClass: id.assetClass,
         });
         assetClasses[assetClass] = (assetClasses[assetClass] ?? 0) + 1;
+        const quoteAsset = isFxPairCode(id.base) ? 'USD' : id.quote || rawQuote;
         return {
-          symbol: String(c.symbol ?? ''),
+          symbol,
           status: String(c.status ?? ''),
-          underlying,
-          quoteAsset: String(c.quoteAsset ?? ''),
+          underlying: id.base || rawUnderlying,
+          quoteAsset,
           marginToken: String(c.marginToken ?? ''),
           inverse: Boolean(c.inverse),
           index: String(c.index ?? ''),
@@ -535,55 +680,23 @@ export class ToobitService {
     isRwa: boolean;
     rwaType: string | null;
     symbol: string;
+    hintedClass?: string;
   }): string {
     const u = params.underlying.toUpperCase();
-    const METAL = new Set([
-      'XAU',
-      'XAG',
-      'XPT',
-      'XPD',
-      'XAUT',
-      'COPPER',
-      'XAL',
-      'XNI',
-    ]);
-    const FOREX = new Set([
-      'EUR',
-      'GBPUSD',
-      'EURUSD',
-      'USDJPY',
-      'AUDUSD',
-      'USDCAD',
-      'USDCHF',
-      'NZDUSD',
-      'GBPJPY',
-      'EURJPY',
-      'EURGBP',
-    ]);
-    const INDEX = new Set([
-      'US30',
-      'SPX500',
-      'NAS100',
-      'US2000',
-      'TW88',
-      'JPN225',
-      'AUS200',
-      'UK100',
-      'GER40',
-      'VIX',
-      'QQQ',
-      'SPY',
-      'TQQQX',
-      'EWJ',
-    ]);
-    const COMMODITY = new Set(['XTI', 'XBR', 'NG']);
+    const fromCode = classifyTradFiCode(u);
+    if (fromCode) return fromCode;
 
-    if (METAL.has(u)) return 'metal';
-    if (FOREX.has(u) || (/^[A-Z]{6}$/.test(u) && u.includes('USD'))) {
-      return 'forex';
+    // ETF-like index proxies listed under TradFi on Toobit
+    const INDEX_PROXY = new Set(['QQQ', 'SPY', 'TQQQX', 'EWJ', 'TW88']);
+    if (INDEX_PROXY.has(u)) return 'index';
+
+    if (
+      params.hintedClass &&
+      params.hintedClass !== 'crypto' &&
+      params.hintedClass !== 'stock'
+    ) {
+      return params.hintedClass;
     }
-    if (INDEX.has(u)) return 'index';
-    if (COMMODITY.has(u)) return 'commodity';
 
     const tradfi =
       params.categories.includes('TradFi') ||

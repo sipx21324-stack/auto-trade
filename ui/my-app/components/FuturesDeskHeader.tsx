@@ -3,7 +3,14 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Star } from "lucide-react";
 import FuturesSymbolSearch from "@/components/FuturesSymbolSearch";
+import { displayTicker } from "@/components/SymbolSearch";
 import { api } from "@/lib/api-client";
+import { normalizeFuturesSymbol } from "@/lib/futures-symbol";
+import {
+  getToobitMarketSocket,
+  retainToobitMarketSocket,
+  type LiveTicker,
+} from "@/lib/toobit-market-socket";
 
 type TickerSnap = {
   last: number;
@@ -25,15 +32,23 @@ type MetaSnap = {
   iconUrl: string | null;
   underlying: string;
   quoteAsset: string;
+  assetClass: string;
+  displayName: string | null;
 };
 
-function pairLabel(symbol: string, meta: MetaSnap | null) {
-  const base =
-    meta?.underlying ||
-    symbol.replace(/-SWAP-USDT$/i, "").replace(/-SWAP-USDC$/i, "") ||
-    "—";
-  const quote = (meta?.quoteAsset || "USDT").toUpperCase();
-  return `${base}${quote}`;
+/** Compact desk ticker: BTCUSDT / USDJPYUSDT (never …-USDTUSDT). */
+function deskTickerLabel(symbol: string, meta: MetaSnap | null) {
+  const underlying = meta?.underlying?.replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+  if (underlying) {
+    const settlement =
+      meta?.quoteAsset &&
+      /^(USDT|USDC)$/i.test(meta.quoteAsset) &&
+      meta.quoteAsset.toUpperCase() !== "USD"
+        ? meta.quoteAsset.toUpperCase()
+        : "USDT";
+    return `${underlying}${settlement}`;
+  }
+  return displayTicker(normalizeFuturesSymbol(symbol));
 }
 
 function fmtHeaderPrice(n: number) {
@@ -123,30 +138,42 @@ export default function FuturesDeskHeader({
     setTicker(null);
     setFunding(null);
     setMeta(null);
+    const contract = normalizeFuturesSymbol(symbol);
 
     const loadMeta = async () => {
       try {
-        const base = symbol.replace(/-SWAP-.*$/i, "");
+        const searchQ = contract
+          .replace(/-SWAP-(USDT|USDC|USD)$/i, "")
+          .replace(/-(USDT|USDC|USD)$/i, "");
         const res = await api.get<{
           rows?: Array<{
             symbol: string;
             underlying: string;
             quoteAsset: string;
             iconUrl: string | null;
+            assetClass?: string;
+            displayName?: string | null;
           }>;
         }>("/toobit/market/overview", {
-          params: { status: "TRADING", q: base, limit: 12 },
+          params: { status: "TRADING", q: searchQ, limit: 24 },
         });
         if (!alive) return;
+        const rows = res.data?.rows ?? [];
         const hit =
-          (res.data?.rows ?? []).find(
-            (r) => r.symbol.toUpperCase() === symbol.toUpperCase(),
-          ) ?? res.data?.rows?.[0];
+          rows.find(
+            (r) => normalizeFuturesSymbol(r.symbol) === contract,
+          ) ??
+          rows.find((r) =>
+            r.underlying?.toUpperCase() === searchQ.toUpperCase(),
+          ) ??
+          rows[0];
         if (hit) {
           setMeta({
             iconUrl: hit.iconUrl,
-            underlying: hit.underlying || base,
+            underlying: hit.underlying || searchQ,
             quoteAsset: hit.quoteAsset || "USDT",
+            assetClass: (hit.assetClass || "").toLowerCase(),
+            displayName: hit.displayName ?? null,
           });
         }
       } catch {
@@ -164,7 +191,7 @@ export default function FuturesDeskHeader({
           low?: number;
           volumeBase?: number;
           volumeQuote?: number;
-        }>("/toobit/market/ticker", { params: { symbol } });
+        }>("/toobit/market/ticker", { params: { symbol: contract } });
         if (!alive || !res.data) return;
         setTicker({
           last: Number(res.data.last) || 0,
@@ -182,14 +209,20 @@ export default function FuturesDeskHeader({
 
     const loadFunding = async () => {
       try {
-        const res = await api.get<FundingSnap>("/toobit/market/funding-rate", {
-          params: { symbol },
+        const res = await api.get<{
+          rate?: number;
+          fundingRate?: string | number;
+          period?: string;
+          nextFundingTime?: number | null;
+        }>("/toobit/market/funding-rate", {
+          params: { symbol: contract },
         });
         if (!alive || !res.data) return;
+        const rateRaw = res.data.rate ?? res.data.fundingRate;
         setFunding({
-          rate: Number(res.data.rate) || 0,
+          rate: Number(rateRaw) || 0,
           period: res.data.period || "8H",
-          nextFundingTime: res.data.nextFundingTime,
+          nextFundingTime: res.data.nextFundingTime ?? null,
         });
       } catch {
         if (alive) setFunding(null);
@@ -199,13 +232,71 @@ export default function FuturesDeskHeader({
     void loadMeta();
     void loadTicker();
     void loadFunding();
+
+    const release = retainToobitMarketSocket();
+    const sock = getToobitMarketSocket();
+    const onTicker = (payload: LiveTicker) => {
+      if (!alive) return;
+      if (normalizeFuturesSymbol(payload.symbol) !== contract) return;
+      setTicker({
+        last: payload.last || 0,
+        change24hPct: payload.change24hPct || 0,
+        change:
+          payload.open > 0 ? payload.last - payload.open : 0,
+        high: payload.high || 0,
+        low: payload.low || 0,
+        volumeBase: payload.volumeBase || 0,
+        volumeQuote: payload.volumeQuote || 0,
+      });
+    };
+    const onTrade = (payload: {
+      symbol?: string;
+      price?: number;
+      side?: string;
+    }) => {
+      if (!alive) return;
+      if (
+        payload.symbol &&
+        normalizeFuturesSymbol(payload.symbol) !== contract
+      ) {
+        return;
+      }
+      const px = Number(payload.price);
+      if (!(px > 0)) return;
+      setTicker((prev) =>
+        prev
+          ? { ...prev, last: px }
+          : {
+              last: px,
+              change24hPct: 0,
+              change: 0,
+              high: px,
+              low: px,
+              volumeBase: 0,
+              volumeQuote: 0,
+            },
+      );
+    };
+    const onConnect = () => {
+      sock.emit("subscribe", { symbol: contract });
+    };
+    sock.on("connect", onConnect);
+    sock.on("ticker", onTicker);
+    sock.on("trade", onTrade);
+    if (sock.connected) onConnect();
+
     const id = setInterval(() => {
       void loadTicker();
       void loadFunding();
-    }, 5_000);
+    }, 15_000);
     return () => {
       alive = false;
       clearInterval(id);
+      sock.emit("unsubscribe", { symbol: contract });
+      sock.off("connect", onConnect);
+      sock.off("ticker", onTicker);
+      sock.off("trade", onTrade);
+      release();
     };
   }, [symbol]);
 
@@ -224,9 +315,9 @@ export default function FuturesDeskHeader({
         : 0;
   const up = changePct >= 0;
   const priceColor = up ? "text-brand-400" : "text-loss-500";
-  const base = meta?.underlying || symbol.replace(/-SWAP-.*$/i, "") || "—";
-  const quote = (meta?.quoteAsset || "USDT").toUpperCase();
-  const label = pairLabel(symbol, meta);
+  const base = meta?.underlying || symbol.replace(/-SWAP-.*$/i, "").replace(/-(USDT|USDC|USD)$/i, "") || "—";
+  const settlementAsset = (meta && meta.quoteAsset) || "USDT";
+  const label = deskTickerLabel(symbol, meta);
   const markPx = mark && mark > 0 ? mark : last;
   const fundingMs =
     funding?.nextFundingTime != null
@@ -269,6 +360,19 @@ export default function FuturesDeskHeader({
               onChange={onSymbolChange}
               variant="desk"
               deskLabel={label}
+              initialCategory={
+                meta?.assetClass === "forex"
+                  ? "forex"
+                  : meta?.assetClass === "stock"
+                    ? "stock"
+                    : meta?.assetClass === "metal"
+                      ? "metal"
+                      : meta?.assetClass === "commodity"
+                        ? "commodity"
+                        : meta?.assetClass === "index"
+                          ? "index"
+                          : "crypto"
+              }
             />
             <button
               type="button"
@@ -332,7 +436,7 @@ export default function FuturesDeskHeader({
         <Stat label={`24h Vol (${base})`} className="hidden lg:block">
           {fmtCompact(ticker?.volumeBase ?? 0)}
         </Stat>
-        <Stat label={`24h Vol (${quote})`} className="hidden xl:block">
+        <Stat label={"24h Vol (" + settlementAsset + ")"} className="hidden xl:block">
           {fmtCompact(ticker?.volumeQuote ?? 0)}
         </Stat>
       </div>

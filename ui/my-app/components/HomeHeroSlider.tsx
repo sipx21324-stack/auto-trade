@@ -121,7 +121,7 @@ export default function HomeHeroSlider() {
 
   return (
     <div
-      className="relative mx-auto flex min-h-[min(100dvh,920px)] w-full max-w-6xl flex-col justify-between px-5 pb-0 pt-10 sm:px-8 sm:pt-14"
+      className="relative mx-auto w-full max-w-6xl px-5 pb-5 pt-10 sm:px-8 sm:pb-6 sm:pt-12"
       onMouseEnter={() => setPaused(true)}
       onMouseLeave={() => setPaused(false)}
       onFocusCapture={() => setPaused(true)}
@@ -177,13 +177,13 @@ export default function HomeHeroSlider() {
           <div className="mt-7 flex flex-wrap items-center gap-3">
             <Link
               href={slide.href}
-              className="landing-cta-pulse inline-flex h-12 min-w-[9.5rem] items-center justify-center rounded-xl bg-brand-500 px-7 text-[14px] font-semibold text-[#09090b] transition hover:bg-brand-400"
+              className="landing-cta-pulse inline-flex h-11 min-w-[9.5rem] items-center justify-center rounded-md bg-brand-500 px-6 text-[14px] font-semibold text-[#09090b] transition-colors duration-75 hover:bg-brand-400"
             >
               {copy.cta}
             </Link>
             <Link
               href={secondaryHref}
-              className="inline-flex h-12 min-w-[9.5rem] items-center justify-center rounded-xl border border-white/16 bg-white/[0.04] px-7 text-[14px] font-semibold text-white backdrop-blur-sm transition hover:border-brand-400/50 hover:bg-brand-500/10"
+              className="inline-flex h-11 min-w-[9.5rem] items-center justify-center rounded-md border border-white/16 bg-transparent px-6 text-[14px] font-semibold text-white transition-colors duration-75 hover:bg-white/[0.06]"
             >
               {secondaryLabel}
             </Link>
@@ -194,7 +194,7 @@ export default function HomeHeroSlider() {
               type="button"
               aria-label={t(lang, "home.slide.prev")}
               onClick={() => go(index - 1)}
-              className="grid h-9 w-9 place-items-center rounded-xl bg-white/[0.05] text-zinc-400 transition hover:bg-white/[0.1] hover:text-white"
+              className="grid h-9 w-9 place-items-center rounded-sm bg-white/[0.05] text-zinc-400 transition-colors duration-75 hover:bg-white/[0.1] hover:text-white"
             >
               {dir === "rtl" ? (
                 <ChevronRight size={16} />
@@ -231,7 +231,7 @@ export default function HomeHeroSlider() {
               type="button"
               aria-label={t(lang, "home.slide.next")}
               onClick={() => go(index + 1)}
-              className="grid h-9 w-9 place-items-center rounded-xl bg-white/[0.05] text-zinc-400 transition hover:bg-white/[0.1] hover:text-white"
+              className="grid h-9 w-9 place-items-center rounded-sm bg-white/[0.05] text-zinc-400 transition-colors duration-75 hover:bg-white/[0.1] hover:text-white"
             >
               {dir === "rtl" ? (
                 <ChevronLeft size={16} />
@@ -266,7 +266,7 @@ export default function HomeHeroSlider() {
       </div>
 
       {mounted && !reduceMotionPref ? (
-        <div className="pointer-events-none absolute inset-x-5 bottom-3 h-0.5 overflow-hidden rounded-full bg-white/[0.06] sm:inset-x-8 lg:bottom-6">
+        <div className="pointer-events-none mt-6 h-0.5 overflow-hidden bg-white/[0.06]">
           <motion.div
             key={`progress-${index}-${paused}`}
             className="h-full bg-brand-500/80"

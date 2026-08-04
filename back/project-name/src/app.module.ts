@@ -27,7 +27,9 @@ import { DerafeedModule } from './v2/derafeed/derafeed.module';
 import { TelegramModule } from './telegram/telegram.module';
 import { NotificationModule } from './notification/notification.module';
 import { BulletChatModule } from './bullet-chat/bullet-chat.module';
-
+import { MarketsModule } from './markets/markets.module';
+import { NewsModule } from './news/news.module';
+import { IntelligenceModule } from './intelligence/intelligence.module';
 import { ScheduleModule } from '@nestjs/schedule';
 
 @Module({
@@ -67,6 +69,9 @@ import { ScheduleModule } from '@nestjs/schedule';
     StakingModule,
     DerafeedModule,
     BulletChatModule,
+    MarketsModule,
+    NewsModule,
+    IntelligenceModule,
   ],
   controllers: [AppController, HealthController],
   providers: [AppService],

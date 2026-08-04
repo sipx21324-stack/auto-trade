@@ -205,24 +205,26 @@ export function AssetListSkeleton({
 /** Matches home FX buy cards (3-up). */
 export function FxBoardSkeleton({ className }: SkeletonProps) {
   return (
-    <div className={cn("grid grid-cols-1 gap-3 sm:grid-cols-3", className)}>
+    <div
+      className={cn(
+        "grid grid-cols-1 gap-px overflow-hidden rounded-lg border border-white/[0.06] bg-white/[0.06] sm:grid-cols-3",
+        className,
+      )}
+    >
       {Array.from({ length: 3 }).map((_, i) => (
-        <div
-          key={i}
-          className="rounded-2xl border border-white/[0.08] bg-white/[0.03] px-4 py-4"
-        >
+        <div key={i} className="bg-[#0c0c0e] px-5 py-5">
           <div className="flex items-start justify-between gap-3">
             <div className="flex items-center gap-3">
-              <Skeleton className="h-10 w-10 rounded-full" />
+              <Skeleton className="h-10 w-10 rounded-md" />
               <div className="space-y-1.5">
                 <Skeleton className="h-3.5 w-24" />
                 <Skeleton className="h-2.5 w-14" />
               </div>
             </div>
-            <Skeleton className="h-7 w-7 rounded-full" />
+            <Skeleton className="h-8 w-8 rounded-md" />
           </div>
-          <Skeleton className="mt-4 h-7 w-32" />
-          <Skeleton className="mt-2 h-3 w-12" />
+          <Skeleton className="mt-6 h-7 w-32" />
+          <Skeleton className="mt-4 h-3 w-12" />
         </div>
       ))}
     </div>

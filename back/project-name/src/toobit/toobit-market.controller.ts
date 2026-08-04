@@ -2,18 +2,31 @@ import {
   BadRequestException,
   Controller,
   Get,
+  Inject,
   NotFoundException,
+  Optional,
   Param,
   Query,
+  forwardRef,
 } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { ToobitService } from './toobit.service';
 import { ToobitMarketCatalogService } from './toobit-market-catalog.service';
 import { ToobitSpotAssetService } from './toobit-spot-asset.service';
+import { BingxService } from '../bingx/bingx.service';
+import { MexcService } from '../mexc/mexc.service';
+import { BrokerMarketService } from '../markets/broker-market.service';
+import {
+  isBingxFuturesSymbol,
+  normalizeFuturesSymbol,
+} from '../markets/futures-symbol';
+import type { ExchangeVenue } from '../markets/symbol-normalize';
+import { RedisService } from '../redis/redis.service';
 
 /**
- * Public Toobit market data (no auth) — chart candles + mark for live PnL.
- * Kept separate from admin ToobitController so guards stay on trading ops.
+ * Public market data (no auth) — chart candles + mark for live PnL.
+ * Routes by admin preferredVenue when the symbol is in broker_markets;
+ * otherwise falls back to BingX/Toobit heuristics.
  */
 @ApiTags('toobit-market')
 @Controller('toobit/market')
@@ -22,7 +35,54 @@ export class ToobitMarketController {
     private readonly toobit: ToobitService,
     private readonly catalog: ToobitMarketCatalogService,
     private readonly spotAssets: ToobitSpotAssetService,
+    private readonly bingx: BingxService,
+    private readonly mexc: MexcService,
+    private readonly redis: RedisService,
+    @Optional()
+    @Inject(forwardRef(() => BrokerMarketService))
+    private readonly brokers?: BrokerMarketService,
   ) {}
+
+  private quoteSymbol(raw?: string): string {
+    return normalizeFuturesSymbol(raw?.trim() || 'BTC-SWAP-USDT');
+  }
+
+  private async resolveVenue(raw?: string): Promise<{
+    venue: ExchangeVenue | 'auto';
+    exchangeSymbol: string;
+    displaySymbol: string;
+  }> {
+    const displaySymbol = this.quoteSymbol(raw);
+    const route = await this.brokers
+      ?.resolveQuoteRoute(raw?.trim() || displaySymbol)
+      .catch(() => null);
+    if (route) {
+      return {
+        venue: route.venue,
+        exchangeSymbol: route.exchangeSymbol,
+        displaySymbol,
+      };
+    }
+    if (isBingxFuturesSymbol(displaySymbol)) {
+      return {
+        venue: 'bingx',
+        exchangeSymbol: displaySymbol,
+        displaySymbol,
+      };
+    }
+    if (displaySymbol.includes('-SWAP-')) {
+      return {
+        venue: 'toobit',
+        exchangeSymbol: displaySymbol,
+        displaySymbol,
+      };
+    }
+    return {
+      venue: 'auto',
+      exchangeSymbol: displaySymbol,
+      displaySymbol,
+    };
+  }
 
   @Get('spot')
   @ApiOperation({
@@ -91,13 +151,32 @@ export class ToobitMarketController {
   }
 
   @Get('ticker')
-  @ApiOperation({ summary: 'Toobit spot/futures ticker 24hr (public)' })
+  @ApiOperation({ summary: 'Spot/futures ticker 24hr (public)' })
   async ticker(@Query('symbol') symbol?: string) {
     try {
-      return await this.toobit.getSpotTicker(symbol?.trim() || 'BTCUSDT');
+      const raw = symbol?.trim() || 'BTCUSDT';
+      if (/^[A-Z0-9]+(USDT|USDC)$/i.test(raw) && !raw.includes('-')) {
+        return await this.toobit.getSpotTicker(raw.toUpperCase());
+      }
+      const route = await this.resolveVenue(raw);
+      if (route.venue === 'bingx') {
+        return await this.bingx.getSwapTicker(route.exchangeSymbol);
+      }
+      if (route.venue === 'mexc') {
+        return await this.mexc.getContractTicker(route.exchangeSymbol);
+      }
+      if (route.venue === 'toobit' || route.exchangeSymbol.includes('-SWAP-')) {
+        return await this.toobit.getFuturesTicker(route.exchangeSymbol);
+      }
+      if (isBingxFuturesSymbol(route.exchangeSymbol)) {
+        return await this.bingx.getSwapTicker(route.exchangeSymbol);
+      }
+      return await this.toobit.getSpotTicker(
+        raw.replace(/-/g, '').toUpperCase(),
+      );
     } catch (e) {
       throw new BadRequestException(
-        e instanceof Error ? e.message : 'Toobit spot ticker failed',
+        e instanceof Error ? e.message : 'Market ticker failed',
       );
     }
   }
@@ -116,40 +195,130 @@ export class ToobitMarketController {
 
   @Get('depth')
   @ApiOperation({
-    summary: 'Toobit order book depth — spot or futures (public)',
+    summary: 'Order book depth — venue-aware (public)',
   })
   async depth(
     @Query('symbol') symbol?: string,
     @Query('limit') limitRaw?: string,
   ) {
     try {
-      return await this.toobit.getSpotDepth(
-        symbol?.trim() || 'BTC-SWAP-USDT',
-        Number(limitRaw ?? 20),
-      );
+      const route = await this.resolveVenue(symbol);
+      const limit = Number(limitRaw ?? 20);
+      if (route.venue === 'bingx') {
+        return await this.bingx.getDepth(route.exchangeSymbol, limit);
+      }
+      if (route.venue === 'mexc') {
+        // No MEXC depth helper yet — try BingX alias if present via route fallback
+        if (isBingxFuturesSymbol(route.displaySymbol)) {
+          return await this.bingx.getDepth(route.displaySymbol, limit);
+        }
+        return {
+          symbol: route.exchangeSymbol,
+          bids: [],
+          asks: [],
+          ts: Date.now(),
+        };
+      }
+      return await this.toobit.getSpotDepth(route.exchangeSymbol, limit);
     } catch (e) {
       throw new BadRequestException(
-        e instanceof Error ? e.message : 'Toobit depth failed',
+        e instanceof Error ? e.message : 'Market depth failed',
+      );
+    }
+  }
+
+  @Get('trades')
+  @ApiOperation({
+    summary: 'Recent market trades — venue-aware (public)',
+  })
+  async trades(
+    @Query('symbol') symbol?: string,
+    @Query('limit') limitRaw?: string,
+  ) {
+    try {
+      const route = await this.resolveVenue(symbol);
+      const limit = Number(limitRaw ?? 40);
+      if (route.venue === 'bingx') {
+        return await this.bingx.getRecentTrades(route.exchangeSymbol, limit);
+      }
+      if (route.venue === 'mexc') {
+        return { symbol: route.exchangeSymbol, trades: [] };
+      }
+      return await this.toobit.getRecentTrades(route.exchangeSymbol, limit);
+    } catch (e) {
+      throw new BadRequestException(
+        e instanceof Error ? e.message : 'Market trades failed',
       );
     }
   }
 
   @Get('mark-price')
-  @ApiOperation({ summary: 'Toobit futures mark price (public)' })
+  @ApiOperation({ summary: 'Futures mark price — venue-aware (public)' })
   async markPrice(@Query('symbol') symbol?: string) {
-    const price = await this.toobit.getMarkPrice(
-      symbol?.trim() || 'BTC-SWAP-USDT',
-    );
-    return { symbol: symbol?.trim() || 'BTC-SWAP-USDT', price: String(price) };
+    try {
+      const route = await this.resolveVenue(symbol);
+      // Fast path: Redis live tick
+      const cached =
+        (await this.redis.getMarketTick(route.displaySymbol)) ||
+        (await this.redis.getMarketTick(route.exchangeSymbol));
+      if (cached && (cached.mark > 0 || cached.last > 0)) {
+        const age = Date.now() - (cached.ts || 0);
+        if (age < 15_000) {
+          return {
+            symbol: route.displaySymbol,
+            price: String(cached.mark || cached.last),
+            venue: route.venue,
+            source: 'redis',
+          };
+        }
+      }
+
+      let price = 0;
+      if (route.venue === 'bingx') {
+        price = await this.bingx.getMarkPrice(route.exchangeSymbol);
+      } else if (route.venue === 'mexc') {
+        const t = await this.mexc.getContractTicker(route.exchangeSymbol);
+        price = t.last;
+      } else if (route.venue === 'toobit') {
+        price = await this.toobit.getMarkPrice(route.exchangeSymbol);
+      } else if (isBingxFuturesSymbol(route.exchangeSymbol)) {
+        price = await this.bingx.getMarkPrice(route.exchangeSymbol);
+      } else {
+        price = await this.toobit.getMarkPrice(route.exchangeSymbol);
+      }
+      if (price > 0) {
+        void this.redis.setMarketTickAliases(
+          [route.displaySymbol, route.exchangeSymbol],
+          { mark: price, last: price, venue: String(route.venue) },
+        );
+      }
+      return {
+        symbol: route.displaySymbol,
+        price: String(price),
+        venue: route.venue,
+        source: 'rest',
+      };
+    } catch (e) {
+      throw new BadRequestException(
+        e instanceof Error ? e.message : 'Mark price failed',
+      );
+    }
   }
 
   @Get('funding-rate')
-  @ApiOperation({ summary: 'Toobit futures funding rate (public)' })
+  @ApiOperation({ summary: 'Futures funding rate (public)' })
   async fundingRate(@Query('symbol') symbol?: string) {
     try {
-      return await this.toobit.getFundingRate(
-        symbol?.trim() || 'BTC-SWAP-USDT',
-      );
+      const route = await this.resolveVenue(symbol);
+      if (route.venue === 'bingx' || route.venue === 'mexc') {
+        return {
+          symbol: route.displaySymbol,
+          rate: 0,
+          period: '8H',
+          nextFundingTime: null,
+        };
+      }
+      return await this.toobit.getFundingRate(route.exchangeSymbol);
     } catch (e) {
       throw new BadRequestException(
         e instanceof Error ? e.message : 'Toobit funding rate failed',
@@ -158,7 +327,7 @@ export class ToobitMarketController {
   }
 
   @Get('klines')
-  @ApiOperation({ summary: 'Toobit futures klines (public)' })
+  @ApiOperation({ summary: 'Futures klines — venue-aware (public)' })
   async klines(
     @Query('symbol') symbol?: string,
     @Query('interval') interval?: string,
@@ -177,17 +346,99 @@ export class ToobitMarketController {
           : endTime
         : undefined;
 
+    const route = await this.resolveVenue(symbol);
+    const lim = Number.isFinite(limit) ? limit : 500;
+    const cacheSym = route.displaySymbol || route.exchangeSymbol;
+
+    // Hot path: serve recent successful fetch (TradingView hammers getBars)
+    if (endMs == null) {
+      const cached = await this.redis.getCachedKlines(cacheSym, iv, lim);
+      if (cached?.length) {
+        return { bars: cached, interval: iv, venue: 'cache' };
+      }
+    }
+
+    const live = async () => {
+      if (route.venue === 'bingx') {
+        return {
+          bars: await this.bingx.getKlines({
+            symbol: route.exchangeSymbol,
+            interval: iv,
+            limit: lim,
+            endTime: endMs,
+          }),
+          venue: 'bingx' as const,
+        };
+      }
+      if (route.venue === 'mexc') {
+        return {
+          bars: await this.mexc.getKlines({
+            symbol: route.exchangeSymbol,
+            interval: iv,
+            limit: lim,
+          }),
+          venue: 'mexc' as const,
+        };
+      }
+      if (
+        route.venue === 'toobit' ||
+        route.exchangeSymbol.includes('-SWAP-')
+      ) {
+        return {
+          bars: await this.toobit.getKlines({
+            symbol: route.exchangeSymbol,
+            interval: iv,
+            limit: lim,
+            endTime: endMs,
+          }),
+          venue: 'toobit' as const,
+        };
+      }
+      if (isBingxFuturesSymbol(route.exchangeSymbol)) {
+        return {
+          bars: await this.bingx.getKlines({
+            symbol: route.exchangeSymbol,
+            interval: iv,
+            limit: lim,
+            endTime: endMs,
+          }),
+          venue: 'bingx' as const,
+        };
+      }
+      return {
+        bars: await this.toobit.getKlines({
+          symbol: route.exchangeSymbol,
+          interval: iv,
+          limit: lim,
+          endTime: endMs,
+        }),
+        venue: 'toobit' as const,
+      };
+    };
+
     try {
-      const bars = await this.toobit.getKlines({
-        symbol: symbol?.trim() || 'BTC-SWAP-USDT',
+      const { bars, venue } = await live();
+      if (bars.length && endMs == null) {
+        void this.redis.setCachedKlines(cacheSym, iv, lim, bars, 60);
+      }
+      return { bars, interval: iv, venue };
+    } catch (e) {
+      // BingX TradFi (USDJPY etc.) often rate-limits — fall back to Redis then DB
+      const soft = await this.redis.getCachedKlines(cacheSym, iv, lim);
+      if (soft?.length) {
+        return { bars: soft, interval: iv, venue: 'cache' };
+      }
+      const dbBars = await this.catalog.getDbKlines({
+        symbol: cacheSym,
         interval: iv,
-        limit: Number.isFinite(limit) ? limit : 500,
+        limit: lim,
         endTime: endMs,
       });
-      return { bars, interval: iv };
-    } catch (e) {
+      if (dbBars.length) {
+        return { bars: dbBars, interval: iv, venue: 'db' };
+      }
       throw new BadRequestException(
-        e instanceof Error ? e.message : 'Toobit klines failed',
+        e instanceof Error ? e.message : 'Market klines failed',
       );
     }
   }

@@ -3,7 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { mkdir, writeFile } from 'fs/promises';
 import { extname, join } from 'path';
 import { Repository } from 'typeorm';
-import { ToobitService } from './toobit.service';
+import { BingxService } from '../bingx/bingx.service';
 import { ToobitSpotAsset } from './toobit-spot-asset.entity';
 import { resolveMarketIconUrl } from './market-icon';
 import { UpdateSpotAssetDto } from './dto/update-spot-asset.dto';
@@ -28,9 +28,19 @@ export type SpotMarketWithMeta = {
 @Injectable()
 export class ToobitSpotAssetService {
   private readonly logger = new Logger(ToobitSpotAssetService.name);
+  /** Avoid hammering Toobit exchangeInfo on every admin refresh. */
+  private listCache: {
+    at: number;
+    payload: {
+      count: number;
+      serverTime: number | null;
+      symbols: SpotMarketWithMeta[];
+    };
+  } | null = null;
+  private static readonly LIST_CACHE_MS = 60_000;
 
   constructor(
-    private readonly toobit: ToobitService,
+    private readonly bingx: BingxService,
     @InjectRepository(ToobitSpotAsset)
     private readonly repo: Repository<ToobitSpotAsset>,
   ) {}
@@ -46,61 +56,89 @@ export class ToobitSpotAssetService {
     return resolveMarketIconUrl(baseAsset, 'crypto');
   }
 
+  private invalidateListCache() {
+    this.listCache = null;
+  }
+
   async listMerged(opts?: {
     publicOnly?: boolean;
+    /** Bypass TTL cache (admin hard refresh). */
+    force?: boolean;
   }): Promise<{
     count: number;
     serverTime: number | null;
     symbols: SpotMarketWithMeta[];
   }> {
-    const live = await this.toobit.listSpotMarkets();
-    const overrides = await this.repo.find();
-    const byBase = new Map(overrides.map((o) => [o.baseAsset, o]));
+    const now = Date.now();
+    const fresh =
+      !opts?.force &&
+      this.listCache &&
+      now - this.listCache.at < ToobitSpotAssetService.LIST_CACHE_MS
+        ? this.listCache.payload
+        : null;
 
-    const symbols: SpotMarketWithMeta[] = [];
-    for (const s of live.symbols) {
-      const base = this.normBase(s.baseAsset);
-      if (!base) continue;
-      const o = byBase.get(base);
-      if (opts?.publicOnly && o?.visible === false) continue;
+    let payload = fresh;
+    if (!payload) {
+      const live = await this.bingx.listSpotMarkets();
+      const overrides = await this.repo.find();
+      const byBase = new Map(overrides.map((o) => [o.baseAsset, o]));
 
-      const defaultIcon = this.defaultIcon(base);
-      const iconUrl = o?.iconUrl?.trim() || defaultIcon;
-      const displayName =
-        o?.displayName?.trim() ||
-        s.baseAssetName?.trim() ||
-        base;
+      const symbols: SpotMarketWithMeta[] = [];
+      for (const s of live.symbols) {
+        const base = this.normBase(s.baseAsset);
+        if (!base) continue;
+        const o = byBase.get(base);
 
-      symbols.push({
-        ...s,
-        baseAsset: base,
-        displayName,
-        iconUrl,
-        hasCustomIcon: Boolean(o?.iconUrl?.trim()),
-        hasCustomName: Boolean(o?.displayName?.trim()),
-        visible: o?.visible ?? true,
-        description: o?.description ?? null,
-        website: o?.website ?? null,
-      });
+        const defaultIcon = this.defaultIcon(base);
+        const iconUrl = o?.iconUrl?.trim() || defaultIcon;
+        const displayName =
+          o?.displayName?.trim() ||
+          s.baseAssetName?.trim() ||
+          base;
+
+        symbols.push({
+          ...s,
+          baseAsset: base,
+          displayName,
+          iconUrl,
+          hasCustomIcon: Boolean(o?.iconUrl?.trim()),
+          hasCustomName: Boolean(o?.displayName?.trim()),
+          visible: o?.visible ?? true,
+          description: o?.description ?? null,
+          website: o?.website ?? null,
+        });
+      }
+
+      payload = {
+        count: symbols.length,
+        serverTime: live.serverTime,
+        symbols,
+      };
+      this.listCache = { at: now, payload };
     }
 
-    return {
-      count: symbols.length,
-      serverTime: live.serverTime,
-      symbols,
-    };
+    if (opts?.publicOnly) {
+      const symbols = payload.symbols.filter((s) => s.visible !== false);
+      return {
+        count: symbols.length,
+        serverTime: payload.serverTime,
+        symbols,
+      };
+    }
+
+    return payload;
   }
 
   async getDetail(baseAssetRaw: string) {
     const baseAsset = this.normBase(baseAssetRaw);
     if (!baseAsset) throw new NotFoundException('Invalid asset');
 
-    const live = await this.toobit.listSpotMarkets();
+    const live = await this.bingx.listSpotMarkets();
     const pairs = live.symbols.filter(
       (s) => this.normBase(s.baseAsset) === baseAsset,
     );
     if (pairs.length === 0) {
-      throw new NotFoundException(`Spot asset ${baseAsset} not found on Toobit`);
+      throw new NotFoundException(`Spot asset ${baseAsset} not found on BingX`);
     }
 
     const override = await this.repo.findOne({ where: { baseAsset } });
@@ -170,7 +208,9 @@ export class ToobitSpotAssetService {
       row.adminNote = dto.adminNote?.trim() || null;
     }
 
-    return this.repo.save(row);
+    const saved = await this.repo.save(row);
+    this.invalidateListCache();
+    return saved;
   }
 
   async saveUploadedIcon(

@@ -22,6 +22,7 @@ import {
   DEPOSIT_NETWORKS,
   DepositAsset,
   DepositNetwork,
+  EVM_DEPOSIT_NETWORKS,
   ERC20_EXTRA_TOKENS,
   EXPLORER_ADDRESS_URL,
   EXPLORER_TX_URL,
@@ -29,6 +30,7 @@ import {
   NETWORK_LABELS,
   creditNote,
   isDepositNetwork,
+  isEvmDepositNetwork,
 } from './networks';
 
 export type AssetOnChainBalances = Partial<Record<DepositAsset, number>>;
@@ -94,7 +96,7 @@ export class WalletService {
     private readonly config: ConfigService,
   ) {
     const raw = (this.config.get<string>('WALLET_NETWORKS') ??
-      'trc20,bep20,erc20,solana')
+      'trc20,bep20,erc20,polygon,arbitrum,base,solana')
       .split(',')
       .map((s) => s.trim().toLowerCase())
       .filter(isDepositNetwork);
@@ -365,6 +367,56 @@ export class WalletService {
     userId: number,
     network: DepositNetwork,
   ): Promise<DepositAddress> {
+    // Reuse the same 0x across EVM chains for one account (exchange UX).
+    if (isEvmDepositNetwork(network)) {
+      const existing = await this.addressRepo.find({ where: { accountId } });
+      const sibling = existing.find((a) => isEvmDepositNetwork(a.network));
+      if (sibling) {
+        const saved = await this.addressRepo.save(
+          this.addressRepo.create({
+            index: sibling.index,
+            network,
+            address: sibling.address,
+            accountId,
+            userId,
+            scanned: false,
+          }),
+        );
+        this.logger.log(
+          `Reused EVM address ${sibling.address} (index ${sibling.index}) as ${network} for account #${accountId}`,
+        );
+        return saved;
+      }
+
+      let index = 0;
+      for (const n of EVM_DEPOSIT_NETWORKS) {
+        const st = await this.ensureState(n);
+        index = Math.max(index, st.nextIndex);
+      }
+      const derived = this.hd.deriveForNetwork(this.masterSeed, network, index);
+      const saved = await this.addressRepo.save(
+        this.addressRepo.create({
+          index,
+          network,
+          address: derived.address,
+          accountId,
+          userId,
+          scanned: false,
+        }),
+      );
+      for (const n of EVM_DEPOSIT_NETWORKS) {
+        const st = await this.ensureState(n);
+        if (st.nextIndex <= index) {
+          st.nextIndex = index + 1;
+          await this.stateRepo.save(st);
+        }
+      }
+      this.logger.log(
+        `Assigned ${network} address ${derived.address} (index ${index}) to account #${accountId}`,
+      );
+      return saved;
+    }
+
     const state = await this.ensureState(network);
     const index = state.nextIndex;
     const derived = this.hd.deriveForNetwork(this.masterSeed, network, index);

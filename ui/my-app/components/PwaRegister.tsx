@@ -42,6 +42,19 @@ export default function PwaRegister() {
   useEffect(() => {
     if (typeof window === "undefined" || !("serviceWorker" in navigator)) return;
 
+    // Turbopack HMR + a controlling SW causes "module factory is not available"
+    // recoverable errors (stale chunk graphs). Never register in development, and
+    // tear down any leftover SW from a prior production session on this origin.
+    if (process.env.NODE_ENV !== "production") {
+      void navigator.serviceWorker
+        .getRegistrations()
+        .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+        .then(() => caches.keys())
+        .then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
+        .catch(() => undefined);
+      return;
+    }
+
     const onBeforeInstall = (e: Event) => {
       e.preventDefault();
       deferred.current = e as BeforeInstallPromptEvent;

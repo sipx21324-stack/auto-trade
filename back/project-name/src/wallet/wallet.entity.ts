@@ -14,7 +14,7 @@ import type { DepositNetwork } from './networks';
  * Private keys are NEVER stored. They are re-derived from
  * `WALLET_MASTER_SEED`:
  *  - TRC20:  m/44'/195'/0'/0/<index>
- *  - BEP20 / ERC20: m/44'/60'/0'/0/<index>
+ *  - BEP20 / ERC20 / Polygon / Arbitrum / Base: m/44'/60'/0'/0/<index>
  */
 @Entity('deposit_addresses')
 @Index(['network', 'index'], { unique: true })

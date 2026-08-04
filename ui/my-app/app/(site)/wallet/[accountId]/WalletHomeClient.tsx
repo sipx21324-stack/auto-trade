@@ -36,12 +36,23 @@ type Props = {
   initial: { data?: DepositStatus; error?: string };
 };
 
-const NETWORK_ORDER: DepositNetwork[] = ["trc20", "bep20", "erc20", "solana"];
+const NETWORK_ORDER: DepositNetwork[] = [
+  "trc20",
+  "bep20",
+  "erc20",
+  "polygon",
+  "arbitrum",
+  "base",
+  "solana",
+];
 
 const NETWORK_META: Record<DepositNetwork, { code: string; chain: string }> = {
   trc20: { code: "TRC20", chain: "TRON" },
   bep20: { code: "BEP20", chain: "BNB Smart Chain" },
   erc20: { code: "ERC20", chain: "Ethereum" },
+  polygon: { code: "Polygon", chain: "Polygon PoS" },
+  arbitrum: { code: "Arbitrum", chain: "Arbitrum One" },
+  base: { code: "Base", chain: "Base" },
   solana: { code: "SOL", chain: "Solana" },
 };
 

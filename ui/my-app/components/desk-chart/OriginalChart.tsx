@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Maximize2, Minimize2 } from "lucide-react";
+import { useLivePrice } from "@/lib/useLivePrice";
 import ChartModeMenu, { type DeskChartMode } from "./ChartModeMenu";
 
 type Kline = {
@@ -123,6 +124,7 @@ export default function OriginalChart({
   const [viewSize, setViewSize] = useState(DEFAULT_BARS);
   const [viewEnd, setViewEnd] = useState(0);
   const [followLive, setFollowLive] = useState(true);
+  const livePx = useLivePrice(symbol);
 
   viewRef.current = { size: viewSize, end: viewEnd, follow: followLive };
 
@@ -186,9 +188,27 @@ export default function OriginalChart({
 
   useEffect(() => {
     void load();
-    const t = window.setInterval(() => void load(), 12_000);
+    const t = window.setInterval(() => void load(), 60_000);
     return () => window.clearInterval(t);
   }, [load]);
+
+  // Live tip: morph last candle from mark stream
+  useEffect(() => {
+    if (!(livePx != null && livePx > 0)) return;
+    setKlines((prev) => {
+      if (prev.length === 0) return prev;
+      const last = prev[prev.length - 1]!;
+      if (last.close === livePx) return prev;
+      const next = prev.slice();
+      next[next.length - 1] = {
+        ...last,
+        close: livePx,
+        high: Math.max(last.high, livePx),
+        low: Math.min(last.low, livePx),
+      };
+      return next;
+    });
+  }, [livePx]);
 
   // Reset / pin view when data or interval changes
   useEffect(() => {
@@ -571,6 +591,7 @@ export default function OriginalChart({
   return (
     <div
       ref={shellRef}
+      dir="ltr"
       className="flex h-full min-h-0 w-full flex-col bg-[#09090b] text-zinc-200"
     >
       <div className="relative z-50 flex h-9 shrink-0 items-center justify-between gap-2 border-b border-white/[0.06] bg-[#0b0b0d] px-2 pe-4">

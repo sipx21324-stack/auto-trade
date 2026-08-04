@@ -5,6 +5,7 @@ import { getUserToken } from "@/lib/session";
 import { isFuturesDeskAccount } from "@/lib/account-types";
 import { getUserAccounts } from "@/lib/accounts";
 import FuturesDesk from "./futures-desk";
+import { normalizeFuturesSymbol } from "@/lib/futures-symbol";
 import type { ProfileUser } from "@/lib/types";
 
 export const metadata: Metadata = {
@@ -33,17 +34,6 @@ async function getProfile(): Promise<ProfileUser | null> {
   }
 }
 
-function normalizeSymbol(raw: unknown): string {
-  const s = String(raw ?? "")
-    .trim()
-    .toUpperCase();
-  if (!s) return "BTC-SWAP-USDT";
-  if (s.includes("-SWAP-")) return s;
-  if (/^[A-Z0-9]+USDT$/.test(s)) return `${s.replace(/USDT$/, "")}-SWAP-USDT`;
-  if (/^[A-Z0-9]+\/USDT$/.test(s)) return `${s.split("/")[0]}-SWAP-USDT`;
-  return s.endsWith("-USDT") ? s : `${s}-SWAP-USDT`;
-}
-
 export default async function FuturesPage({
   searchParams,
 }: {
@@ -51,7 +41,7 @@ export default async function FuturesPage({
 }) {
   const user = await getProfile();
   const sp = await searchParams;
-  const symbol = normalizeSymbol(sp.symbol);
+  const symbol = normalizeFuturesSymbol(sp.symbol);
   const accountIdRaw = Number(sp.accountId);
   const initialAccountId =
     Number.isFinite(accountIdRaw) && accountIdRaw > 0 ? accountIdRaw : null;

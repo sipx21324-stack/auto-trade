@@ -182,3 +182,42 @@ export async function fetchAiModels(): Promise<
   const res = await api.get("/ai/models");
   return res.data;
 }
+
+export type DeskStrategyPack = {
+  popular: {
+    name: string;
+    pair: string;
+    leverage: number;
+    winRate7d: number;
+    pnl7d: number;
+    summary: string;
+    side: "long" | "short";
+    stopLossPct: number;
+    takeProfitPct: number;
+  };
+  strategies: Array<{
+    id: string;
+    name: string;
+    blurb: string;
+    heat: number;
+    side: "long" | "short";
+    leverage: number;
+    stopLossPct: number;
+    takeProfitPct: number;
+  }>;
+  insight: string;
+  model: string;
+  source: "ai" | "fallback";
+};
+
+/** Futures desk AI Strategy pack (OpenRouter / DeepSeek). */
+export async function fetchDeskStrategies(input: {
+  symbol: string;
+  markPrice?: number;
+  change24hPct?: number;
+  high24h?: number;
+  low24h?: number;
+}): Promise<DeskStrategyPack> {
+  const res = await api.post<DeskStrategyPack>("/ai/desk-strategy", input);
+  return res.data;
+}

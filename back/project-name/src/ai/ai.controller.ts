@@ -26,6 +26,7 @@ import {
   AiChatRequestDto,
   AiAnalysisRequestDto,
   AiEnsureRequestDto,
+  AiDeskStrategyRequestDto,
 } from './dto/ai.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { OptionalJwtGuard } from '../auth/guards/optional-jwt.guard';
@@ -217,6 +218,30 @@ export class AiController {
       this.logger.error(`Chat failed: ${(err as Error).message}`);
       throw new HttpException(
         `AI chat failed: ${(err as Error).message}`,
+        HttpStatus.INTERNAL_SERVER_ERROR,
+      );
+    }
+  }
+
+  @Post('desk-strategy')
+  @ApiOperation({
+    summary: 'Futures desk AI Strategy pack (OpenRouter / DeepSeek)',
+  })
+  @ApiBody({ type: AiDeskStrategyRequestDto })
+  async deskStrategy(@Body() body: AiDeskStrategyRequestDto) {
+    try {
+      return await this.aiService.deskStrategies({
+        symbol: body.symbol,
+        markPrice: body.markPrice,
+        change24hPct: body.change24hPct,
+        high24h: body.high24h,
+        low24h: body.low24h,
+        model: body.model,
+      });
+    } catch (err) {
+      this.logger.error(`Desk strategy failed: ${(err as Error).message}`);
+      throw new HttpException(
+        `AI desk strategy failed: ${(err as Error).message}`,
         HttpStatus.INTERNAL_SERVER_ERROR,
       );
     }
