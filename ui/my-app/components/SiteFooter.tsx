@@ -1,8 +1,17 @@
 "use client";
 
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import { useLanguage } from "@/lib/i18n/context";
 import { langMeta, t } from "@/lib/i18n/register";
+
+/** Full-viewport trading desks — no marketing footer. */
+function isTradingDeskPath(pathname: string): boolean {
+  if (/^\/(futures|practice)(\/|$)/.test(pathname)) return true;
+  // /spot/BTCUSDT etc. — not /spot alone (market list)
+  if (/^\/spot\/[^/]+/.test(pathname)) return true;
+  return false;
+}
 
 const COLS: {
   titleKey: string;
@@ -41,8 +50,11 @@ const COLS: {
 ];
 
 export default function SiteFooter() {
+  const pathname = usePathname();
   const { lang } = useLanguage();
   const dir = langMeta[lang].dir;
+
+  if (isTradingDeskPath(pathname)) return null;
 
   return (
     <footer

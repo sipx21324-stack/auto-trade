@@ -3,12 +3,18 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import AccountSelector from "@/components/AccountSelector";
-import DeskChartPanel from "@/components/desk-chart/DeskChartPanel";
 import DeskAccountPicker from "@/components/DeskAccountPicker";
 import FuturesDeskHeader from "@/components/FuturesDeskHeader";
-import DeskMarketSidebar from "@/components/desk-market/DeskMarketSidebar";
-import DeskTradePanel from "@/components/desk-trade/DeskTradePanel";
-import { BulletChatLayer } from "@/components/bullet-chat/BulletChatLayer";
+import {
+  DeskRuntimeProvider,
+  type DeskRuntime,
+} from "@/components/workspace/desk/DeskRuntimeContext";
+import MarketGateway from "@/components/workspace/desk/MarketGateway";
+import WorkspaceHost from "@/components/workspace/engine/WorkspaceHost";
+import ChartWidget from "@/components/workspace/widgets/ChartWidget";
+import OrderBookWidget from "@/components/workspace/widgets/OrderBookWidget";
+import TicketWidget from "@/components/workspace/widgets/TicketWidget";
+import PositionsWidget from "@/components/workspace/widgets/PositionsWidget";
 import { api } from "@/lib/api-client";
 import {
   isCopyAccount,
@@ -23,8 +29,11 @@ import {
 } from "@/lib/trading-account-storage";
 import { normalizeFuturesSymbol } from "@/lib/futures-symbol";
 import { useLivePrice } from "@/lib/useLivePrice";
-import { useToobitMarketStream } from "@/lib/useToobitMarketStream";
 import type { Account, Position } from "@/lib/types";
+import { useTerminalStore } from "@/stores/terminalStore";
+import { useMarketStore } from "@/stores/marketStore";
+import { useOrderStore } from "@/stores/orderStore";
+import { useWalletStore } from "@/stores/walletStore";
 
 const MAX_LEVERAGE = 200;
 const LEVERAGE_PRESETS = [1, 5, 10, 25, 50, 75, 100, 125, 150, 200] as const;
@@ -160,23 +169,6 @@ function validateProtectiveLevels(
   return null;
 }
 
-function PanelHead({
-  title,
-  end,
-}: {
-  title: string;
-  end?: React.ReactNode;
-}) {
-  return (
-    <div className="flex h-8 shrink-0 items-center justify-between border-b border-white/[0.06] bg-[#0a0a0c] px-3">
-      <span className="text-[10px] font-semibold uppercase tracking-[0.08em] text-zinc-500">
-        {title}
-      </span>
-      {end}
-    </div>
-  );
-}
-
 export default function PracticeBrokerDesk({
   accounts,
   symbol: symbolProp,
@@ -203,11 +195,14 @@ export default function PracticeBrokerDesk({
   const positionSymbol = toPositionSymbol(futuresSymbol);
   const baseAsset = positionSymbol.split("/")[0] || "BTC";
   const liveMark = useLivePrice(futuresSymbol);
-  const marketStream = useToobitMarketStream(futuresSymbol);
+  const storeMark = useMarketStore((s) => s.mark);
+  const storeLast = useMarketStore((s) => s.last);
+  const storeMid = useMarketStore((s) => s.mid);
+  const storeDepth = useMarketStore((s) => s.depth);
+  const storeTrades = useMarketStore((s) => s.trades);
+  const storeTicker = useMarketStore((s) => s.ticker);
   const mark =
-    marketStream.mark != null && marketStream.mark > 0
-      ? marketStream.mark
-      : liveMark;
+    storeMark != null && storeMark > 0 ? storeMark : liveMark;
   const [side, setSide] = useState<"long" | "short">("long");
   const [leverage, setLeverage] = useState(10);
   const [sizeMode, setSizeMode] = useState<"margin" | "qty">("margin");
@@ -272,20 +267,23 @@ export default function PracticeBrokerDesk({
 
   // Prefer last print / book mid — venue mark alone barely moves
   const bookBid =
-    marketStream.depth?.bids?.[0]?.price ?? depth?.bids?.[0]?.price ?? 0;
+    storeDepth?.bids?.[0]?.price ?? depth?.bids?.[0]?.price ?? 0;
   const bookAsk =
-    marketStream.depth?.asks?.[0]?.price ?? depth?.asks?.[0]?.price ?? 0;
+    storeDepth?.asks?.[0]?.price ?? depth?.asks?.[0]?.price ?? 0;
   const bookMid =
     bookBid > 0 && bookAsk > 0
       ? (bookBid + bookAsk) / 2
       : bookBid || bookAsk || 0;
   const liveLast =
-    marketStream.last != null && marketStream.last > 0
-      ? marketStream.last
-      : marketStream.ticker?.last != null && marketStream.ticker.last > 0
-        ? marketStream.ticker.last
+    storeLast != null && storeLast > 0
+      ? storeLast
+      : storeTicker?.last != null && storeTicker.last > 0
+        ? storeTicker.last
         : 0;
-  const mid = liveLast || bookMid || (mark != null && mark > 0 ? mark : 0) || 0;
+  const mid =
+    storeMid > 0
+      ? storeMid
+      : liveLast || bookMid || (mark != null && mark > 0 ? mark : 0) || 0;
 
   const marginInput = Number(marginStr) || 0;
   const qtyInput = Number(qtyStr) || 0;
@@ -499,10 +497,25 @@ export default function PracticeBrokerDesk({
     };
   }, []);
 
-  // Depth from Socket.IO stream; light REST fallback if socket quiet
+  // Mirror gateway depth into local state once per ts; REST fallback if quiet
   useEffect(() => {
-    if (marketStream.depth) {
-      setDepth(marketStream.depth);
+    if (storeDepth) {
+      setDepth((prev) => {
+        if (
+          prev &&
+          prev.ts === storeDepth.ts &&
+          prev.bids === storeDepth.bids &&
+          prev.asks === storeDepth.asks
+        ) {
+          return prev;
+        }
+        return {
+          symbol: futuresSymbol,
+          bids: storeDepth.bids,
+          asks: storeDepth.asks,
+          ts: storeDepth.ts,
+        };
+      });
       return;
     }
     let alive = true;
@@ -522,7 +535,7 @@ export default function PracticeBrokerDesk({
       alive = false;
       clearInterval(id);
     };
-  }, [futuresSymbol, marketStream.depth]);
+  }, [futuresSymbol, storeDepth]);
 
   useEffect(() => {
     void refreshAccount();
@@ -793,19 +806,122 @@ export default function PracticeBrokerDesk({
     qty > 0 &&
     mid > 0;
 
-  const orderBook = (
-    <DeskMarketSidebar
-      symbol={futuresSymbol}
-      bids={depth?.bids ?? []}
-      asks={depth?.asks ?? []}
-      mid={mid}
-      mark={mark}
-      trades={marketStream.trades}
-      onSelectSymbol={(next) => {
-        const sym = normalizeFuturesSymbol(next);
-        router.replace(`${basePath}?symbol=${encodeURIComponent(sym)}`);
-      }}
-      labels={{
+  const historyRealized = useMemo(() => {
+    return positionHistory.reduce(
+      (s, p) => s + (Number(p.realizedPnl) || 0),
+      0,
+    );
+  }, [positionHistory]);
+
+  // Sync desk state into Zustand stores (widgets + future consumers)
+  useEffect(() => {
+    useTerminalStore.getState().hydrate({
+      symbol: futuresSymbol,
+      accountId,
+      leverage,
+      basePath,
+      variant,
+    });
+  }, [futuresSymbol, accountId, leverage, basePath, variant]);
+
+  // REST depth only — never write mid/mark back (avoids store feedback loops)
+  useEffect(() => {
+    if (!depth || storeDepth) return;
+    useMarketStore.getState().patch({
+      depth: { bids: depth.bids, asks: depth.asks, ts: depth.ts },
+    });
+  }, [depth, storeDepth]);
+
+  useEffect(() => {
+    useOrderStore.getState().hydrate({
+      side,
+      sizeMode,
+      marginStr,
+      qtyStr,
+      slStr,
+      tpStr,
+      busy,
+      err,
+      ok,
+    });
+  }, [side, sizeMode, marginStr, qtyStr, slStr, tpStr, busy, err, ok]);
+
+  useEffect(() => {
+    useWalletStore.getState().hydrate({
+      accounts: liveAccounts,
+      activeAccountId: accountId,
+      balanceUsdt,
+      tradingLocked: accountTradingLocked,
+    });
+  }, [liveAccounts, accountId, balanceUsdt, accountTradingLocked]);
+
+  const deskRuntime: DeskRuntime = {
+    lang,
+    futuresSymbol,
+    basePath,
+    baseAsset,
+    positionSymbol,
+    mid,
+    mark,
+    bids: depth?.bids ?? storeDepth?.bids ?? [],
+    asks: depth?.asks ?? storeDepth?.asks ?? [],
+    trades: storeTrades ?? [],
+    chartPositions,
+    positions,
+    positionHistory,
+    positionRows,
+    positionsTab,
+    setPositionsTab,
+    totalUnreal,
+    historyRealized,
+    levelDrafts,
+    draftLevels,
+    setDraftLevel,
+    savingLevelsId,
+    closingId,
+    onClose: (pos) => void onClose(pos),
+    onSaveLevels: (pos) => void onSaveLevels(pos),
+    onSelectSymbol: (next) => {
+      const sym = normalizeFuturesSymbol(next);
+      router.replace(`${basePath}?symbol=${encodeURIComponent(sym)}`);
+    },
+    side,
+    setSide,
+    leverage,
+    setLeverage,
+    sizeMode,
+    switchSizeMode,
+    marginStr,
+    setMarginStr,
+    qtyStr,
+    setQtyStr,
+    setMarginPct,
+    margin,
+    qty,
+    notional,
+    ticketLiq,
+    slStr,
+    setSlStr,
+    tpStr,
+    setTpStr,
+    applyTicketTpslPct,
+    sanitizeDecimal,
+    formatPriceInput,
+    priceFromOffset,
+    clampLeverage,
+    err,
+    ok,
+    busy,
+    canSubmit,
+    accountTradingLocked,
+    balanceUsdt,
+    onOpen: () => void onOpen(),
+    onOpenSide: (s) => void onOpen(s),
+    fmtQty,
+    fmtPrice,
+    fmtSigned,
+    labels: {
+      market: {
         orderBook: t(lang, "practice.orderBook"),
         trades: t(lang, "practice.marketTrades"),
         movers: t(lang, "practice.marketMovers"),
@@ -821,51 +937,8 @@ export default function PracticeBrokerDesk({
         filterRally: t(lang, "practice.moversRally"),
         filterNewHigh: t(lang, "practice.moversNewHigh"),
         filterNewLow: t(lang, "practice.moversNewLow"),
-      }}
-    />
-  );
-
-  const ticket = (
-    <DeskTradePanel
-      baseAsset={baseAsset}
-      balanceUsdt={balanceUsdt}
-      side={side}
-      setSide={setSide}
-      leverage={leverage}
-      setLeverage={setLeverage}
-      sizeMode={sizeMode}
-      switchSizeMode={switchSizeMode}
-      marginStr={marginStr}
-      setMarginStr={setMarginStr}
-      qtyStr={qtyStr}
-      setQtyStr={setQtyStr}
-      setMarginPct={setMarginPct}
-      margin={margin}
-      qty={qty}
-      notional={notional}
-      mid={mid}
-      ticketLiq={ticketLiq}
-      slStr={slStr}
-      setSlStr={setSlStr}
-      tpStr={tpStr}
-      setTpStr={setTpStr}
-      applyTicketTpslPct={applyTicketTpslPct}
-      sanitizeDecimal={sanitizeDecimal}
-      formatPriceInput={formatPriceInput}
-      priceFromOffset={priceFromOffset}
-      clampLeverage={clampLeverage}
-      err={err}
-      ok={ok}
-      busy={busy}
-      canSubmit={canSubmit}
-      accountTradingLocked={accountTradingLocked}
-      onOpen={() => void onOpen()}
-      onOpenSide={(s) => void onOpen(s)}
-      futuresSymbol={futuresSymbol}
-      mark={mark}
-      fmtQty={fmtQty}
-      fmtPrice={fmtPrice}
-      labels={{
+      },
+      trade: {
         tradeTab: t(lang, "practice.tradeTab"),
         aiTab: t(lang, "practice.aiTab"),
         openMode: t(lang, "practice.openMode"),
@@ -896,576 +969,117 @@ export default function PracticeBrokerDesk({
         aiInsight: t(lang, "practice.aiInsight"),
         aiPolicy: t(lang, "practice.aiPolicy"),
         aiLoading: t(lang, "practice.aiLoading"),
-      }}
-    />
-  );
-
-  const historyRealized = useMemo(() => {
-    return positionHistory.reduce(
-      (s, p) => s + (Number(p.realizedPnl) || 0),
-      0,
-    );
-  }, [positionHistory]);
-
-  const positionsPanel = (
-    <section className="flex min-h-0 flex-1 flex-col bg-[#0c0c0e]">
-      <div className="flex h-9 shrink-0 items-center justify-between gap-3 border-b border-white/[0.06] bg-[#0a0a0c] px-3">
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() => setPositionsTab("open")}
-            className={`inline-flex h-7 items-center rounded-sm px-2.5 text-[10px] font-semibold uppercase tracking-[0.08em] transition ${
-              positionsTab === "open"
-                ? "bg-white/[0.08] text-white"
-                : "text-zinc-500 hover:text-zinc-300"
-            }`}
-          >
-            {t(lang, "practice.positions")}
-            <span className="ms-1.5 font-mono tabular-nums text-zinc-400">
-              {positions.length}
-            </span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setPositionsTab("history")}
-            className={`inline-flex h-7 items-center rounded-sm px-2.5 text-[10px] font-semibold uppercase tracking-[0.08em] transition ${
-              positionsTab === "history"
-                ? "bg-white/[0.08] text-white"
-                : "text-zinc-500 hover:text-zinc-300"
-            }`}
-          >
-            {t(lang, "practice.history")}
-            <span className="ms-1.5 font-mono tabular-nums text-zinc-400">
-              {positionHistory.length}
-            </span>
-          </button>
-          <span className="ms-2 hidden text-[10px] uppercase tracking-wide text-zinc-600 sm:inline">
-            {t(lang, "practice.isolated")} · USDT-M
-          </span>
-        </div>
-        <div className="flex items-center gap-3">
-          {positionsTab === "open" && positions.length > 0 && (
-            <div className="flex items-baseline gap-1.5">
-              <span className="text-[9px] uppercase tracking-wide text-zinc-600">
-                {t(lang, "practice.unrealized")}
-              </span>
-              <span
-                className={`font-mono text-[12px] font-semibold tabular-nums ${
-                  totalUnreal >= 0 ? "text-brand-400" : "text-loss-500"
-                }`}
-              >
-                {fmtSigned(totalUnreal, 2)} USDT
-              </span>
-            </div>
-          )}
-          {positionsTab === "history" && positionHistory.length > 0 && (
-            <div className="flex items-baseline gap-1.5">
-              <span className="text-[9px] uppercase tracking-wide text-zinc-600">
-                {t(lang, "practice.realized")}
-              </span>
-              <span
-                className={`font-mono text-[12px] font-semibold tabular-nums ${
-                  historyRealized >= 0 ? "text-brand-400" : "text-loss-500"
-                }`}
-              >
-                {fmtSigned(historyRealized, 2)} USDT
-              </span>
-            </div>
-          )}
-        </div>
-      </div>
-
-      {positionsTab === "open" ? (
-        positions.length === 0 ? (
-          <div className="flex flex-1 flex-col items-center justify-center gap-1 px-4 py-8">
-            <p className="text-[12px] text-zinc-500">
-              {t(lang, "practice.noPositions")}
-            </p>
-            <p className="text-[11px] text-zinc-700">
-              {t(lang, "practice.noPositionsHint")}
-            </p>
-          </div>
-        ) : (
-          <div className="min-h-0 flex-1 overflow-auto scroll-thin">
-            <table className="w-full min-w-[1100px] border-collapse text-start text-[12px]">
-              <thead className="sticky top-0 z-10 bg-[#111114] text-[9px] uppercase tracking-[0.06em] text-zinc-500">
-                <tr className="border-b border-white/[0.06]">
-                  <th className="px-3 py-2 font-medium">
-                    {t(lang, "practice.contracts")}
-                  </th>
-                  <th className="px-3 py-2 font-medium">
-                    {t(lang, "practice.size")}
-                  </th>
-                  <th className="px-3 py-2 font-medium">
-                    {t(lang, "practice.entry")}
-                  </th>
-                  <th className="px-3 py-2 font-medium">
-                    {t(lang, "practice.mark")}
-                  </th>
-                  <th className="px-3 py-2 font-medium">
-                    {t(lang, "practice.margin")}
-                  </th>
-                  <th className="px-3 py-2 font-medium">
-                    {t(lang, "practice.stopLoss")}
-                  </th>
-                  <th className="px-3 py-2 font-medium">
-                    {t(lang, "practice.takeProfit")}
-                  </th>
-                  <th className="px-3 py-2 font-medium">
-                    {t(lang, "practice.estLiq")}
-                  </th>
-                  <th className="px-3 py-2 font-medium">
-                    {t(lang, "practice.pnl")} / {t(lang, "practice.roe")}
-                  </th>
-                  <th className="px-3 py-2 font-medium text-end">
-                    {t(lang, "practice.actions")}
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {positionRows.map(
-                  ({
-                    pos,
-                    entry,
-                    q,
-                    lev,
-                    posMargin,
-                    unreal,
-                    roe,
-                    liq,
-                    notionalPos,
-                    markPx,
-                    base,
-                    contract,
-                  }) => {
-                    const positive = (unreal ?? 0) >= 0;
-                    const symLabel = String(pos.symbol ?? positionSymbol);
-                    const draft = draftLevels(pos);
-                    const savedSl =
-                      pos.stopLoss != null && Number(pos.stopLoss) > 0
-                        ? Number(pos.stopLoss)
-                        : null;
-                    const savedTp =
-                      pos.takeProfit != null && Number(pos.takeProfit) > 0
-                        ? Number(pos.takeProfit)
-                        : null;
-                    const draftSl = parseOptionalPrice(draft.sl);
-                    const draftTp = parseOptionalPrice(draft.tp);
-                    const dirty =
-                      draftSl !== savedSl ||
-                      draftTp !== savedTp ||
-                      (draft.sl.trim() === "") !== (savedSl == null) ||
-                      (draft.tp.trim() === "") !== (savedTp == null);
-                    const saving = savingLevelsId === pos.id;
-                    const onActiveChart = positionMatchesContract(
-                      String(pos.symbol ?? ""),
-                      futuresSymbol,
-                    );
-                    return (
-                      <tr
-                        key={pos.id}
-                        className="border-b border-white/[0.04] text-zinc-200 transition hover:bg-white/[0.025]"
-                      >
-                        <td className="px-3 py-2.5">
-                          <div className="flex flex-col gap-1">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (onActiveChart) return;
-                                router.replace(
-                                  `${basePath}?symbol=${encodeURIComponent(contract)}`,
-                                );
-                              }}
-                              className={`text-start font-medium tracking-wide transition ${
-                                onActiveChart
-                                  ? "text-brand-400"
-                                  : "text-zinc-100 hover:text-white"
-                              }`}
-                              title={t(lang, "practice.switchSymbol")}
-                            >
-                              {symLabel}
-                            </button>
-                            <span className="flex items-center gap-1.5">
-                              <span
-                                className={`inline-flex h-5 items-center rounded-sm px-1.5 text-[10px] font-bold uppercase ${
-                                  pos.side === "long"
-                                    ? "bg-brand-500/15 text-brand-400"
-                                    : "bg-loss-500/15 text-loss-500"
-                                }`}
-                              >
-                                {pos.side === "long"
-                                  ? t(lang, "practice.long")
-                                  : t(lang, "practice.short")}
-                              </span>
-                              <span className="font-mono text-[10px] tabular-nums text-zinc-500">
-                                {lev}x
-                              </span>
-                            </span>
-                          </div>
-                        </td>
-                        <td className="px-3 py-2.5">
-                          <div className="font-mono tabular-nums text-zinc-100">
-                            {fmtQty(q, 6)}{" "}
-                            <span className="text-zinc-500">{base}</span>
-                          </div>
-                          <div className="mt-0.5 font-mono text-[10px] tabular-nums text-zinc-600">
-                            ≈ ${fmtQty(notionalPos, 2)}
-                          </div>
-                        </td>
-                        <td className="px-3 py-2.5 font-mono tabular-nums">
-                          {fmtPrice(entry)}
-                        </td>
-                        <td className="px-3 py-2.5 font-mono tabular-nums text-zinc-400">
-                          {markPx > 0 ? fmtPrice(markPx) : "—"}
-                        </td>
-                        <td className="px-3 py-2.5 font-mono tabular-nums text-zinc-300">
-                          {fmtQty(posMargin, 2)}{" "}
-                          <span className="text-zinc-600">USDT</span>
-                        </td>
-                        <td className="px-2 py-2">
-                          <input
-                            type="text"
-                            inputMode="decimal"
-                            autoComplete="off"
-                            value={draft.sl}
-                            onChange={(e) =>
-                              setDraftLevel(pos.id, "sl", e.target.value, pos)
-                            }
-                            placeholder="—"
-                            className="h-8 w-[7.5rem] rounded-sm border border-loss-500/20 bg-[#09090b] px-2 font-mono text-[11px] tabular-nums text-loss-500 outline-none placeholder:text-zinc-700 focus:border-loss-500/50"
-                          />
-                        </td>
-                        <td className="px-2 py-2">
-                          <input
-                            type="text"
-                            inputMode="decimal"
-                            autoComplete="off"
-                            value={draft.tp}
-                            onChange={(e) =>
-                              setDraftLevel(pos.id, "tp", e.target.value, pos)
-                            }
-                            placeholder="—"
-                            className="h-8 w-[7.5rem] rounded-sm border border-brand-500/20 bg-[#09090b] px-2 font-mono text-[11px] tabular-nums text-brand-400 outline-none placeholder:text-zinc-700 focus:border-brand-500/50"
-                          />
-                        </td>
-                        <td className="px-3 py-2.5 font-mono tabular-nums text-amber-400/85">
-                          {liq != null ? fmtPrice(liq) : "—"}
-                        </td>
-                        <td className="px-3 py-2.5">
-                          <div
-                            className={`font-mono text-[12px] font-semibold tabular-nums ${
-                              positive ? "text-brand-400" : "text-loss-500"
-                            }`}
-                          >
-                            {unreal == null
-                              ? "—"
-                              : `${fmtSigned(unreal, 2)} USDT`}
-                          </div>
-                          <div
-                            className={`mt-0.5 font-mono text-[10px] tabular-nums ${
-                              positive
-                                ? "text-brand-400/70"
-                                : "text-loss-500/70"
-                            }`}
-                          >
-                            {roe == null ? "—" : `${fmtSigned(roe, 2)}%`}
-                          </div>
-                        </td>
-                        <td className="px-3 py-2.5">
-                          <div className="flex items-center justify-end gap-1.5">
-                            <button
-                              type="button"
-                              disabled={!dirty || saving}
-                              onClick={() => void onSaveLevels(pos)}
-                              className="h-7 rounded-sm border border-brand-500/30 bg-brand-500/10 px-2.5 text-[11px] font-semibold text-brand-400 transition hover:bg-brand-500/20 disabled:cursor-not-allowed disabled:opacity-35"
-                            >
-                              {saving
-                                ? "…"
-                                : t(lang, "practice.saveLevels")}
-                            </button>
-                            <button
-                              type="button"
-                              disabled={closingId === pos.id}
-                              onClick={() => void onClose(pos)}
-                              className="h-7 rounded-sm border border-white/[0.1] bg-white/[0.02] px-2.5 text-[11px] font-semibold text-zinc-300 transition hover:border-loss-500/50 hover:bg-loss-500/10 hover:text-loss-500 disabled:opacity-50"
-                            >
-                              {closingId === pos.id
-                                ? "…"
-                                : t(lang, "practice.close")}
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  },
-                )}
-              </tbody>
-            </table>
-          </div>
-        )
-      ) : positionHistory.length === 0 ? (
-        <div className="flex flex-1 flex-col items-center justify-center gap-1 px-4 py-8">
-          <p className="text-[12px] text-zinc-500">
-            {t(lang, "practice.noHistory")}
-          </p>
-        </div>
-      ) : (
-        <div className="min-h-0 flex-1 overflow-auto scroll-thin">
-          <table className="w-full min-w-[900px] border-collapse text-start text-[12px]">
-            <thead className="sticky top-0 z-10 bg-[#111114] text-[9px] uppercase tracking-[0.06em] text-zinc-500">
-              <tr className="border-b border-white/[0.06]">
-                <th className="px-3 py-2 font-medium">
-                  {t(lang, "practice.contracts")}
-                </th>
-                <th className="px-3 py-2 font-medium">
-                  {t(lang, "practice.size")}
-                </th>
-                <th className="px-3 py-2 font-medium">
-                  {t(lang, "practice.entry")}
-                </th>
-                <th className="px-3 py-2 font-medium">
-                  {t(lang, "practice.closePrice")}
-                </th>
-                <th className="px-3 py-2 font-medium">
-                  {t(lang, "practice.leverage")}
-                </th>
-                <th className="px-3 py-2 font-medium">
-                  {t(lang, "practice.pnl")}
-                </th>
-                <th className="px-3 py-2 font-medium text-end">
-                  {t(lang, "practice.closedAt")}
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {positionHistory.map((pos) => {
-                const entry = Number(pos.entryPrice);
-                const close = Number(pos.closePrice);
-                const q = Number(pos.quantity);
-                const pnl = Number(pos.realizedPnl);
-                const positive = pnl >= 0;
-                const base =
-                  String(pos.symbol ?? "")
-                    .split("/")[0]
-                    ?.replace(/USDT$/i, "") || baseAsset;
-                return (
-                  <tr
-                    key={pos.id}
-                    className="border-b border-white/[0.04] text-zinc-200 transition hover:bg-white/[0.025]"
-                  >
-                    <td className="px-3 py-2.5">
-                      <div className="flex flex-col gap-1">
-                        <span className="font-medium tracking-wide text-zinc-100">
-                          {String(pos.symbol)}
-                        </span>
-                        <span
-                          className={`inline-flex h-5 w-fit items-center rounded-sm px-1.5 text-[10px] font-bold uppercase ${
-                            pos.side === "long"
-                              ? "bg-brand-500/15 text-brand-400"
-                              : "bg-loss-500/15 text-loss-500"
-                          }`}
-                        >
-                          {pos.side === "long"
-                            ? t(lang, "practice.long")
-                            : t(lang, "practice.short")}
-                        </span>
-                      </div>
-                    </td>
-                    <td className="px-3 py-2.5 font-mono tabular-nums">
-                      {fmtQty(q, 6)}{" "}
-                      <span className="text-zinc-500">{base}</span>
-                    </td>
-                    <td className="px-3 py-2.5 font-mono tabular-nums">
-                      {fmtPrice(entry)}
-                    </td>
-                    <td className="px-3 py-2.5 font-mono tabular-nums text-zinc-300">
-                      {close > 0 ? fmtPrice(close) : "—"}
-                    </td>
-                    <td className="px-3 py-2.5 font-mono tabular-nums text-zinc-400">
-                      {Number(pos.leverage) || 1}x
-                    </td>
-                    <td
-                      className={`px-3 py-2.5 font-mono text-[12px] font-semibold tabular-nums ${
-                        positive ? "text-brand-400" : "text-loss-500"
-                      }`}
-                    >
-                      {Number.isFinite(pnl)
-                        ? `${fmtSigned(pnl, 2)} USDT`
-                        : "—"}
-                    </td>
-                    <td className="px-3 py-2.5 text-end font-mono text-[11px] tabular-nums text-zinc-500">
-                      {new Date(pos.updatedAt).toLocaleString()}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      )}
-    </section>
-  );
-
-  const chart = (
-    <section className="relative h-full min-h-0 w-full flex-1 overflow-hidden bg-[#09090b]">
-      <div className="absolute inset-0 flex h-full w-full flex-col">
-        <div className="relative min-h-0 flex-1">
-          <div className="absolute inset-0 h-full w-full">
-            <DeskChartPanel
-              futuresSymbol={futuresSymbol}
-              timeframe="5"
-              positions={chartPositions}
-              bids={depth?.bids ?? []}
-              asks={depth?.asks ?? []}
-              onTradeSide={(s) => setSide(s)}
-            />
-          </div>
-        </div>
-        {/* Spacer so chart never sits under bullet composer */}
-        <div className="h-14 shrink-0" aria-hidden />
-      </div>
-      <BulletChatLayer symbol={futuresSymbol} />
-    </section>
-  );
+      },
+      positions: {},
+    },
+    accounts: liveAccounts,
+  };
 
   return (
-    <div className="flex h-[calc(100dvh-3.5rem)] min-h-0 w-full flex-col overflow-hidden bg-[#09090b] text-zinc-200">
-      <FuturesDeskHeader
-        symbol={futuresSymbol}
-        onSymbolChange={(next) => {
-          const sym = normalizeFuturesSymbol(next);
-          router.replace(`${basePath}?symbol=${encodeURIComponent(sym)}`);
-        }}
-        mark={mark}
-        mid={mid}
-        leverage={leverage}
-        accountBadge={
-          <span
-            className={`rounded px-1 py-px text-[9px] font-bold uppercase tracking-wide ${
-              isRealAccount
-                ? "bg-amber-500/15 text-amber-400"
-                : isCopyDesk
-                  ? "bg-fuchsia-500/15 text-fuchsia-300"
-                  : isPropDesk
-                    ? "bg-sky-500/15 text-sky-300"
-                    : active?.type === "autotrade"
-                      ? "bg-violet-500/15 text-violet-300"
-                      : "bg-brand-500/15 text-brand-400"
-            }`}
-          >
-            {isRealAccount
-              ? "Real"
-              : isCopyDesk
-                ? t(lang, "account.typeCopy")
-                : isPropDesk
-                  ? t(lang, "account.typeProp")
-                  : active?.type === "autotrade"
-                    ? t(lang, "account.typeAutotrade")
-                    : t(lang, "practice.demoBadge")}
-          </span>
-        }
-        trailing={
-          <>
-            {positions.length > 0 ? (
-              <div className="hidden text-end lg:block">
-                <p className="text-[9px] uppercase tracking-wider text-zinc-600">
-                  uPnL
-                </p>
-                <p
-                  className={`font-mono text-[12px] font-semibold tabular-nums ${
-                    totalUnreal >= 0 ? "text-brand-400" : "text-loss-500"
-                  }`}
-                >
-                  {fmtSigned(totalUnreal, 2)}
-                </p>
-              </div>
-            ) : null}
-            {liveAccounts.length > 0 ? (
-              <DeskAccountPicker
-                accounts={liveAccounts}
-                value={accountId}
-                onChange={(id) => {
-                  setAccountId(id);
-                  const hit = liveAccounts.find((a) => a.id === id);
-                  if (hit) writeStoredTradingAccountId(hit.userId, id);
-                  tryActivateAccount(id);
-                }}
-              />
-            ) : null}
-          </>
-        }
-      />
-
-      {liveAccounts.length === 0 && (
-        <div className="shrink-0 border-b border-white/[0.06] bg-[#0c0c0e] p-3">
-          <AccountSelector
-            accounts={liveAccounts}
-            demoOnly={!allowReal}
-            onAccountChange={(acc) => setAccountId(acc?.id ?? null)}
-          />
-        </div>
-      )}
-
-      {/* Wait for breakpoint — avoid dual-mount of chart */}
-      {isDesktop === null && (
-        <div className="min-h-0 flex-1 bg-[#09090b]" aria-busy="true" />
-      )}
-
-      {/* Desktop only */}
-      {isDesktop === true && (
-        <div
-          className="grid min-h-0 flex-1"
-          style={{
-            gridTemplateColumns: "minmax(0, 1fr) 280px 320px",
-            gridTemplateRows: "minmax(0, 1fr) minmax(260px, 30%)",
-            gridTemplateAreas: `
-              "chart book ticket"
-              "pos   pos  ticket"
-            `,
+    <DeskRuntimeProvider value={deskRuntime}>
+      <MarketGateway symbol={futuresSymbol} />
+      <div className="flex h-[calc(100dvh-3.5rem)] min-h-0 w-full flex-col overflow-hidden bg-[#09090b] text-zinc-200">
+        <FuturesDeskHeader
+          symbol={futuresSymbol}
+          onSymbolChange={(next) => {
+            const sym = normalizeFuturesSymbol(next);
+            router.replace(`${basePath}?symbol=${encodeURIComponent(sym)}`);
           }}
-        >
-          <div
-            className="flex min-h-0 flex-col overflow-hidden border-e border-white/[0.06]"
-            style={{ gridArea: "chart" }}
-          >
-            {chart}
-          </div>
-          <div
-            className="flex min-h-0 flex-col overflow-hidden border-e border-white/[0.06]"
-            style={{ gridArea: "book" }}
-          >
-            {orderBook}
-          </div>
-          <div
-            className="flex min-h-0 flex-col overflow-hidden"
-            style={{ gridArea: "ticket" }}
-          >
-            {ticket}
-          </div>
-          <div
-            className="flex min-h-0 flex-col overflow-hidden border-t border-white/[0.06]"
-            style={{ gridArea: "pos" }}
-          >
-            {positionsPanel}
-          </div>
-        </div>
-      )}
+          mark={mark}
+          mid={mid}
+          leverage={leverage}
+          accountBadge={
+            <span
+              className={`rounded px-1 py-px text-[9px] font-bold uppercase tracking-wide ${
+                isRealAccount
+                  ? "bg-amber-500/15 text-amber-400"
+                  : isCopyDesk
+                    ? "bg-fuchsia-500/15 text-fuchsia-300"
+                    : isPropDesk
+                      ? "bg-sky-500/15 text-sky-300"
+                      : active?.type === "autotrade"
+                        ? "bg-violet-500/15 text-violet-300"
+                        : "bg-brand-500/15 text-brand-400"
+              }`}
+            >
+              {isRealAccount
+                ? "Real"
+                : isCopyDesk
+                  ? t(lang, "account.typeCopy")
+                  : isPropDesk
+                    ? t(lang, "account.typeProp")
+                    : active?.type === "autotrade"
+                      ? t(lang, "account.typeAutotrade")
+                      : t(lang, "practice.demoBadge")}
+            </span>
+          }
+          trailing={
+            <>
+              {positions.length > 0 ? (
+                <div className="hidden text-end lg:block">
+                  <p className="text-[9px] uppercase tracking-wider text-zinc-600">
+                    uPnL
+                  </p>
+                  <p
+                    className={`font-mono text-[12px] font-semibold tabular-nums ${
+                      totalUnreal >= 0 ? "text-brand-400" : "text-loss-500"
+                    }`}
+                  >
+                    {fmtSigned(totalUnreal, 2)}
+                  </p>
+                </div>
+              ) : null}
+              {liveAccounts.length > 0 ? (
+                <DeskAccountPicker
+                  accounts={liveAccounts}
+                  value={accountId}
+                  onChange={(id) => {
+                    setAccountId(id);
+                    const hit = liveAccounts.find((a) => a.id === id);
+                    if (hit) writeStoredTradingAccountId(hit.userId, id);
+                    tryActivateAccount(id);
+                  }}
+                />
+              ) : null}
+            </>
+          }
+        />
 
-      {/* Mobile / tablet only */}
-      {isDesktop === false && (
-        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-          <div className="relative flex h-[42vh] min-h-[280px] shrink-0 flex-col border-b border-white/[0.06]">
-            {chart}
+        {liveAccounts.length === 0 && (
+          <div className="shrink-0 border-b border-white/[0.06] bg-[#0c0c0e] p-3">
+            <AccountSelector
+              accounts={liveAccounts}
+              demoOnly={!allowReal}
+              onAccountChange={(acc) => setAccountId(acc?.id ?? null)}
+            />
           </div>
-          <div className="shrink-0 border-b border-white/[0.06]">{ticket}</div>
-          <div className="flex h-[300px] shrink-0 flex-col border-b border-white/[0.06]">
-            {orderBook}
+        )}
+
+        {isDesktop === null && (
+          <div className="min-h-0 flex-1 bg-[#09090b]" aria-busy="true" />
+        )}
+
+        {isDesktop === true && (
+          <WorkspaceHost showToolbar enableMarketGateway={false} />
+        )}
+
+        {isDesktop === false && (
+          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+            <div className="relative flex h-[42vh] min-h-[280px] shrink-0 flex-col border-b border-white/[0.06]">
+              <ChartWidget />
+            </div>
+            <div className="shrink-0 border-b border-white/[0.06]">
+              <TicketWidget />
+            </div>
+            <div className="flex h-[300px] shrink-0 flex-col border-b border-white/[0.06]">
+              <OrderBookWidget />
+            </div>
+            <div className="flex min-h-[220px] shrink-0 flex-col">
+              <PositionsWidget />
+            </div>
           </div>
-          <div className="flex min-h-[220px] shrink-0 flex-col">
-            {positionsPanel}
-          </div>
-        </div>
-      )}
-    </div>
+        )}
+      </div>
+    </DeskRuntimeProvider>
   );
 }

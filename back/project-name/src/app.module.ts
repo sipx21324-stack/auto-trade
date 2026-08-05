@@ -30,6 +30,7 @@ import { BulletChatModule } from './bullet-chat/bullet-chat.module';
 import { MarketsModule } from './markets/markets.module';
 import { NewsModule } from './news/news.module';
 import { IntelligenceModule } from './intelligence/intelligence.module';
+import { WorkspaceModule } from './workspace/workspace.module';
 import { ScheduleModule } from '@nestjs/schedule';
 
 @Module({
@@ -72,6 +73,7 @@ import { ScheduleModule } from '@nestjs/schedule';
     MarketsModule,
     NewsModule,
     IntelligenceModule,
+    WorkspaceModule,
   ],
   controllers: [AppController, HealthController],
   providers: [AppService],

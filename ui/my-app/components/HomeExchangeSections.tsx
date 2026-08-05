@@ -3,7 +3,13 @@
 import Link from "next/link";
 import { motion, useReducedMotion } from "framer-motion";
 import { FUNDING_PLANS } from "@/lib/funding-plans";
-import { fadeUp } from "@/lib/motion";
+import {
+  fadeUp,
+  fadeUpViewport,
+  listItem,
+  listStagger,
+  motionEase,
+} from "@/lib/motion";
 import { headingFontClass } from "@/lib/typography";
 import { useLanguage } from "@/lib/i18n/context";
 import { langMeta, t } from "@/lib/i18n/register";
@@ -76,9 +82,19 @@ export default function HomeExchangeSections() {
             />
           </motion.div>
 
-          <ol className="mt-10 grid gap-px overflow-hidden rounded-lg border border-white/[0.06] bg-white/[0.06] sm:grid-cols-3">
+          <motion.ol
+            className="mt-10 grid gap-px overflow-hidden rounded-lg border border-white/[0.06] bg-white/[0.06] sm:grid-cols-3"
+            initial="initial"
+            whileInView="animate"
+            viewport={{ once: true, margin: "-40px" }}
+            variants={reduceMotion ? undefined : listStagger}
+          >
             {FLOW.map((step) => (
-              <li key={step.n} className="bg-[#0c0c0e]">
+              <motion.li
+                key={step.n}
+                className="bg-[#0c0c0e]"
+                variants={reduceMotion ? undefined : listItem}
+              >
                 <Link
                   href={step.href}
                   className="group flex h-full flex-col px-5 py-6 transition hover:bg-white/[0.025]"
@@ -96,13 +112,17 @@ export default function HomeExchangeSections() {
                   <p className="mt-2.5 flex-1 text-[13px] leading-relaxed text-zinc-400">
                     {t(lang, step.body)}
                   </p>
-                  <span className="mt-5 inline-flex items-center gap-1.5 text-[12px] font-semibold text-brand-400">
+                  <motion.span
+                    className="mt-5 inline-flex items-center gap-1.5 text-[12px] font-semibold text-brand-400"
+                    whileHover={reduceMotion ? undefined : { x: dir === "rtl" ? -4 : 4 }}
+                    transition={{ duration: 0.2, ease: motionEase }}
+                  >
                     {arrow}
-                  </span>
+                  </motion.span>
                 </Link>
-              </li>
+              </motion.li>
             ))}
-          </ol>
+          </motion.ol>
         </div>
       </section>
 
@@ -112,56 +132,76 @@ export default function HomeExchangeSections() {
           aria-hidden
         />
         <div className="relative mx-auto max-w-6xl px-5 py-14 sm:px-8 sm:py-20">
-          <SectionHead
-            tag={t(lang, "landing.poolsTag")}
-            title={t(lang, "landing.poolsTitle")}
-            body={t(lang, "landing.poolsBody")}
-            headingFont={headingFont}
-          />
+          <motion.div
+            initial={reduceMotion ? false : fadeUpViewport.initial}
+            whileInView={reduceMotion ? undefined : fadeUpViewport.whileInView}
+            viewport={fadeUpViewport.viewport}
+            transition={fadeUpViewport.transition}
+          >
+            <SectionHead
+              tag={t(lang, "landing.poolsTag")}
+              title={t(lang, "landing.poolsTitle")}
+              body={t(lang, "landing.poolsBody")}
+              headingFont={headingFont}
+            />
+          </motion.div>
 
-          <div className="mt-10 overflow-hidden rounded-lg border border-white/[0.06] bg-[#0c0c0e]">
+          <motion.div
+            className="mt-10 overflow-hidden rounded-lg border border-white/[0.06] bg-[#0c0c0e]"
+            initial="initial"
+            whileInView="animate"
+            viewport={{ once: true, margin: "-40px" }}
+            variants={reduceMotion ? undefined : listStagger}
+          >
             <div className="hidden grid-cols-[1fr_8rem_6.5rem] gap-6 border-b border-white/[0.06] px-5 py-3 text-[10px] font-semibold uppercase tracking-[0.14em] text-zinc-500 sm:grid">
               <span>{t(lang, "landing.poolsColPlan")}</span>
               <span className="text-end">{t(lang, "landing.poolsColCapital")}</span>
               <span className="text-end">{t(lang, "landing.poolsColEntry")}</span>
             </div>
             {FUNDING_PLANS.map((pool, i) => (
-              <Link
-                key={pool.id}
-                href="/funding#prize-pools"
-                className={`group grid grid-cols-[1fr_auto] items-baseline gap-x-4 gap-y-1 px-5 py-4 transition hover:bg-white/[0.025] sm:grid-cols-[1fr_8rem_6.5rem] sm:gap-6 ${
-                  i > 0 ? "border-t border-white/[0.04]" : ""
-                } ${pool.popular ? "bg-brand-500/[0.04]" : ""}`}
-              >
-                <span className="flex items-baseline gap-3">
-                  <span
-                    className={`${headingFont} text-[15px] font-semibold tracking-tight text-white transition group-hover:text-brand-300`}
-                  >
-                    {t(lang, pool.nameKey)}
-                  </span>
-                  {pool.popular ? (
-                    <span className="rounded-sm bg-brand-500/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-brand-400">
-                      {t(lang, "funding.popular")}
+              <motion.div key={pool.id} variants={reduceMotion ? undefined : listItem}>
+                <Link
+                  href="/funding#prize-pools"
+                  className={`group grid grid-cols-[1fr_auto] items-baseline gap-x-4 gap-y-1 px-5 py-4 transition hover:bg-white/[0.025] sm:grid-cols-[1fr_8rem_6.5rem] sm:gap-6 ${
+                    i > 0 ? "border-t border-white/[0.04]" : ""
+                  } ${pool.popular ? "bg-brand-500/[0.04]" : ""}`}
+                >
+                  <span className="flex items-baseline gap-3">
+                    <span
+                      className={`${headingFont} text-[15px] font-semibold tracking-tight text-white transition group-hover:text-brand-300`}
+                    >
+                      {t(lang, pool.nameKey)}
                     </span>
-                  ) : null}
-                </span>
-                <span className="hidden font-mono text-[13px] tabular-nums text-zinc-300 sm:block sm:text-end">
-                  {pool.capitalLabel}
-                </span>
-                <span className="text-end font-mono text-[14px] font-semibold tabular-nums text-white">
-                  {pool.price}
-                  <span className="ms-1 text-[11px] font-medium text-zinc-500">
-                    USDT
+                    {pool.popular ? (
+                      <span className="rounded-sm bg-brand-500/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-brand-400">
+                        {t(lang, "funding.popular")}
+                      </span>
+                    ) : null}
                   </span>
-                </span>
-                <span className="col-span-2 font-mono text-[12px] tabular-nums text-zinc-500 sm:hidden">
-                  {pool.capitalLabel} USDT
-                </span>
-              </Link>
+                  <span className="hidden font-mono text-[13px] tabular-nums text-zinc-300 sm:block sm:text-end">
+                    {pool.capitalLabel}
+                  </span>
+                  <span className="text-end font-mono text-[14px] font-semibold tabular-nums text-white">
+                    {pool.price}
+                    <span className="ms-1 text-[11px] font-medium text-zinc-500">
+                      USDT
+                    </span>
+                  </span>
+                  <span className="col-span-2 font-mono text-[12px] tabular-nums text-zinc-500 sm:hidden">
+                    {pool.capitalLabel} USDT
+                  </span>
+                </Link>
+              </motion.div>
             ))}
-          </div>
+          </motion.div>
 
-          <div className="mt-6">
+          <motion.div
+            className="mt-6"
+            initial={reduceMotion ? false : { opacity: 0, y: 8 }}
+            whileInView={reduceMotion ? undefined : { opacity: 1, y: 0 }}
+            viewport={{ once: true }}
+            transition={{ duration: 0.3, ease: motionEase, delay: 0.1 }}
+          >
             <Link
               href="/funding"
               className="inline-flex items-center gap-2 rounded-md border border-brand-500/25 bg-brand-500/10 px-3.5 py-2 text-[13px] font-semibold text-brand-400 transition hover:border-brand-500/40 hover:bg-brand-500/15"
@@ -169,22 +209,42 @@ export default function HomeExchangeSections() {
               {t(lang, "landing.poolsCta")}
               <span aria-hidden>{arrow}</span>
             </Link>
-          </div>
+          </motion.div>
         </div>
       </section>
 
       <section className="bg-surface-sunken">
         <div className="mx-auto max-w-6xl px-5 py-14 sm:px-8 sm:py-20">
-          <SectionHead
-            tag={t(lang, "landing.pillarsTag")}
-            title={t(lang, "landing.pillarsTitle")}
-            body={t(lang, "landing.pillarsBody")}
-            headingFont={headingFont}
-          />
+          <motion.div
+            initial={reduceMotion ? false : fadeUpViewport.initial}
+            whileInView={reduceMotion ? undefined : fadeUpViewport.whileInView}
+            viewport={fadeUpViewport.viewport}
+            transition={fadeUpViewport.transition}
+          >
+            <SectionHead
+              tag={t(lang, "landing.pillarsTag")}
+              title={t(lang, "landing.pillarsTitle")}
+              body={t(lang, "landing.pillarsBody")}
+              headingFont={headingFont}
+            />
+          </motion.div>
 
-          <ul className="mt-10 grid gap-px overflow-hidden rounded-lg border border-white/[0.06] bg-white/[0.06] sm:grid-cols-2 lg:grid-cols-3">
+          <motion.ul
+            className="mt-10 grid gap-px overflow-hidden rounded-lg border border-white/[0.06] bg-white/[0.06] sm:grid-cols-2 lg:grid-cols-3"
+            initial="initial"
+            whileInView="animate"
+            viewport={{ once: true, margin: "-40px" }}
+            variants={reduceMotion ? undefined : listStagger}
+          >
             {PRODUCTS.map((item) => (
-              <li key={item.href} className="bg-[#0c0c0e]">
+              <motion.li
+                key={item.href}
+                className="bg-[#0c0c0e]"
+                variants={reduceMotion ? undefined : listItem}
+                whileHover={
+                  reduceMotion ? undefined : { backgroundColor: "rgba(255,255,255,0.03)" }
+                }
+              >
                 <Link
                   href={item.href}
                   className="group flex h-full flex-col px-5 py-5 transition hover:bg-white/[0.025]"
@@ -204,9 +264,9 @@ export default function HomeExchangeSections() {
                     {arrow}
                   </span>
                 </Link>
-              </li>
+              </motion.li>
             ))}
-          </ul>
+          </motion.ul>
         </div>
       </section>
 
@@ -215,7 +275,13 @@ export default function HomeExchangeSections() {
           className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_70%_90%_at_50%_110%,rgba(4,172,121,0.14),transparent_55%)]"
           aria-hidden
         />
-        <div className="relative mx-auto flex max-w-6xl flex-col items-start px-5 py-16 sm:px-8 sm:py-24">
+        <motion.div
+          className="relative mx-auto flex max-w-6xl flex-col items-start px-5 py-16 sm:px-8 sm:py-24"
+          initial={reduceMotion ? false : { opacity: 0, y: 24 }}
+          whileInView={reduceMotion ? undefined : { opacity: 1, y: 0 }}
+          viewport={{ once: true, margin: "-60px" }}
+          transition={{ duration: 0.5, ease: motionEase }}
+        >
           <p className="font-latin-display text-sm font-semibold tracking-[0.22em] text-brand-400">
             CELORAX
           </p>
@@ -228,13 +294,18 @@ export default function HomeExchangeSections() {
             {t(lang, "landing.ctaBody")}
           </p>
           <div className="mt-9 flex flex-wrap items-center gap-3">
-            <Link
-              href="/futures"
-              className="inline-flex h-11 items-center gap-2 rounded-md bg-brand-500 px-6 text-[13px] font-semibold text-[#09090b] transition hover:bg-brand-400"
+            <motion.div
+              whileHover={reduceMotion ? undefined : { scale: 1.03 }}
+              whileTap={reduceMotion ? undefined : { scale: 0.97 }}
             >
-              {t(lang, "landing.ctaPrimary")}
-              <span aria-hidden>{arrow}</span>
-            </Link>
+              <Link
+                href="/futures"
+                className="inline-flex h-11 items-center gap-2 rounded-md bg-brand-500 px-6 text-[13px] font-semibold text-[#09090b] transition hover:bg-brand-400"
+              >
+                {t(lang, "landing.ctaPrimary")}
+                <span aria-hidden>{arrow}</span>
+              </Link>
+            </motion.div>
             <Link
               href="/register"
               className="inline-flex h-11 items-center justify-center rounded-md border border-white/[0.12] bg-transparent px-6 text-[13px] font-semibold text-white transition hover:border-white/20 hover:bg-white/[0.05]"
@@ -248,7 +319,7 @@ export default function HomeExchangeSections() {
               {t(lang, "landing.ctaPractice")}
             </Link>
           </div>
-        </div>
+        </motion.div>
       </section>
     </div>
   );

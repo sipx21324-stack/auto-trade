@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   type MarketTrade,
   fmtBookPrice,
@@ -9,6 +10,8 @@ import {
 } from "./types";
 
 type Row = MarketTrade & { key: string; flash?: "up" | "down" };
+
+const ROW_H = 26;
 
 function tradeKey(tr: MarketTrade & { id?: string }) {
   return (
@@ -30,6 +33,7 @@ export default function DeskMarketTrades({
   const [rows, setRows] = useState<Row[]>([]);
   const primed = useRef(false);
   const seen = useRef<Set<string>>(new Set());
+  const parentRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     primed.current = false;
@@ -67,6 +71,13 @@ export default function DeskMarketTrades({
     }
   }, [trades]);
 
+  const virtualizer = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => parentRef.current,
+    estimateSize: () => ROW_H,
+    overscan: 12,
+  });
+
   return (
     <div className="flex h-full min-h-0 flex-col" dir="ltr">
       <div className="flex shrink-0 items-center border-b border-white/[0.04] px-2.5 py-1.5 text-[9px] font-medium uppercase tracking-wide text-zinc-600">
@@ -74,25 +85,36 @@ export default function DeskMarketTrades({
         <span className="w-[30%] text-end">{labels.qty}</span>
         <span className="w-[30%] text-end">{labels.time}</span>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto scroll-thin">
+      <div
+        ref={parentRef}
+        className="min-h-0 flex-1 overflow-y-auto scroll-thin"
+      >
         {rows.length === 0 ? (
           <p className="px-3 py-10 text-center text-[11px] text-zinc-600">
             Waiting for prints…
           </p>
         ) : (
-          <ul className="flex flex-col font-mono text-[11px] leading-none tabular-nums">
-            {rows.map((tr) => {
+          <div
+            className="relative w-full font-mono text-[11px] leading-none tabular-nums"
+            style={{ height: virtualizer.getTotalSize() }}
+          >
+            {virtualizer.getVirtualItems().map((vRow) => {
+              const tr = rows[vRow.index]!;
               const buy = tr.side === "buy";
               return (
-                <li
+                <div
                   key={tr.key}
-                  className={`flex items-center px-2.5 py-[6px] transition-colors hover:bg-white/[0.03] ${
+                  className={`absolute start-0 top-0 flex w-full items-center px-2.5 transition-colors hover:bg-white/[0.03] ${
                     tr.flash === "up"
                       ? "desk-tick-up"
                       : tr.flash === "down"
                         ? "desk-tick-down"
                         : ""
                   }`}
+                  style={{
+                    height: vRow.size,
+                    transform: `translateY(${vRow.start}px)`,
+                  }}
                 >
                   <span
                     className={`w-[40%] font-medium ${
@@ -107,10 +129,10 @@ export default function DeskMarketTrades({
                   <span className="w-[30%] text-end text-zinc-600">
                     {fmtTradeTime(tr.time)}
                   </span>
-                </li>
+                </div>
               );
             })}
-          </ul>
+          </div>
         )}
       </div>
     </div>

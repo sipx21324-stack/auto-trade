@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { ChevronDown, Flame } from "lucide-react";
 import { api } from "@/lib/api-client";
 import { useLanguage } from "@/lib/i18n/context";
@@ -18,6 +19,12 @@ import {
   type ForexTier,
   type StockKind,
 } from "@/lib/market-taxonomy";
+import {
+  fadeUpViewport,
+  listItem,
+  listStagger,
+  motionEase,
+} from "@/lib/motion";
 import { cn } from "@/lib/utils";
 import { fetchBitpinFxBoard, formatToman } from "@/lib/wallet-toman";
 
@@ -198,6 +205,7 @@ function PageDots({
 export default function HomeMarketsShowcase() {
   const { lang } = useLanguage();
   const dir = langMeta[lang].dir;
+  const reduceMotion = useReducedMotion();
 
   const [rows, setRows] = useState<OverviewRow[]>([]);
   const [usdtToman, setUsdtToman] = useState(0);
@@ -360,7 +368,14 @@ export default function HomeMarketsShowcase() {
   );
 
   return (
-    <section className="bg-background text-zinc-200" dir={dir}>
+    <motion.section
+      className="bg-background text-zinc-200"
+      dir={dir}
+      initial={reduceMotion ? false : fadeUpViewport.initial}
+      whileInView={reduceMotion ? undefined : fadeUpViewport.whileInView}
+      viewport={fadeUpViewport.viewport}
+      transition={fadeUpViewport.transition}
+    >
       <div className="mx-auto w-full max-w-6xl px-5 py-10 sm:px-8 sm:py-12">
         {error && rows.length === 0 ? (
           <div className="rounded-2xl border border-white/[0.06] bg-[#111114] px-5 py-14 text-center">
@@ -391,13 +406,20 @@ export default function HomeMarketsShowcase() {
                       type="button"
                       onClick={() => setMainTab(tab.id)}
                       className={cn(
-                        "shrink-0 px-2.5 pb-3 text-[13px] font-semibold transition sm:px-3",
+                        "relative shrink-0 px-2.5 pb-3 text-[13px] font-semibold transition sm:px-3",
                         active
-                          ? "border-b-2 border-white text-white"
-                          : "border-b-2 border-transparent text-zinc-500 hover:text-zinc-300",
+                          ? "text-white"
+                          : "text-zinc-500 hover:text-zinc-300",
                       )}
                     >
                       {t(lang, tab.key)}
+                      {active ? (
+                        <motion.span
+                          layoutId={reduceMotion ? undefined : "showcase-tab"}
+                          className="absolute inset-x-2.5 bottom-0 h-0.5 rounded-full bg-white sm:inset-x-3"
+                          transition={{ duration: 0.28, ease: motionEase }}
+                        />
+                      ) : null}
                     </button>
                   );
                 })}
@@ -532,77 +554,87 @@ export default function HomeMarketsShowcase() {
                     {t(lang, "home.marketsEmpty")}
                   </p>
                 ) : (
-                  <ul>
-                    {mainSlice.map((r, i) => {
-                      const up = (r.change24hPct ?? 0) >= 0;
-                      const label = tickerLabel(r);
-                      const hot = i < 3 && mainTab === "hot";
-                      const toman = tomanPrice(r.last, usdtToman);
-                      return (
-                        <li
-                          key={r.symbol}
-                          className="border-b border-white/[0.04] last:border-b-0"
-                        >
-                          <div className="flex items-center gap-2.5 px-3 py-2.5 sm:gap-3 sm:px-4">
-                            <AssetIcon url={r.iconUrl} label={label} />
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center gap-1.5">
-                                <span className="truncate text-[13px] font-semibold text-white sm:text-[14px]">
-                                  {label}
-                                </span>
-                                {hot ? (
-                                  <Flame
-                                    size={12}
-                                    className="shrink-0 text-[#2f6fed]"
-                                    fill="currentColor"
-                                  />
-                                ) : null}
-                              </div>
-                              <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
-                                <span className="text-[11px] font-medium text-[#2f6fed]">
-                                  {subLabel(r)}
-                                </span>
-                                {toman != null ? (
-                                  <span className="font-mono text-[10px] tabular-nums text-zinc-500">
-                                    ≈ {formatToman(toman)} {t(lang, "home.toman")}
+                  <AnimatePresence mode="wait" initial={false}>
+                    <motion.ul
+                      key={`${mainTab}-${fxSub}-${cryptoSub}-${stockSub}-${mainPage}`}
+                      initial="initial"
+                      animate="animate"
+                      exit="exit"
+                      variants={reduceMotion ? undefined : listStagger}
+                    >
+                      {mainSlice.map((r, i) => {
+                        const up = (r.change24hPct ?? 0) >= 0;
+                        const label = tickerLabel(r);
+                        const hot = i < 3 && mainTab === "hot";
+                        const toman = tomanPrice(r.last, usdtToman);
+                        return (
+                          <motion.li
+                            key={r.symbol}
+                            variants={reduceMotion ? undefined : listItem}
+                            className="border-b border-white/[0.04] last:border-b-0"
+                          >
+                            <div className="flex items-center gap-2.5 px-3 py-2.5 sm:gap-3 sm:px-4">
+                              <AssetIcon url={r.iconUrl} label={label} />
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="truncate text-[13px] font-semibold text-white sm:text-[14px]">
+                                    {label}
                                   </span>
-                                ) : null}
+                                  {hot ? (
+                                    <Flame
+                                      size={12}
+                                      className="shrink-0 text-[#2f6fed]"
+                                      fill="currentColor"
+                                    />
+                                  ) : null}
+                                </div>
+                                <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                                  <span className="text-[11px] font-medium text-[#2f6fed]">
+                                    {subLabel(r)}
+                                  </span>
+                                  {toman != null ? (
+                                    <span className="font-mono text-[10px] tabular-nums text-zinc-500">
+                                      ≈ {formatToman(toman)}{" "}
+                                      {t(lang, "home.toman")}
+                                    </span>
+                                  ) : null}
+                                </div>
                               </div>
-                            </div>
-                            <div className="hidden shrink-0 sm:block">
-                              <Sparkline
-                                points={r.sparkline ?? []}
-                                up={up}
-                              />
-                            </div>
-                            <div className="w-[5.5rem] shrink-0 text-end sm:w-[6.5rem]">
-                              <p className="font-mono text-[13px] tabular-nums text-white sm:text-[14px]">
-                                {fmtMarketPrice(r.last)}
-                              </p>
-                              <p
-                                className={cn(
-                                  "mt-0.5 font-mono text-[12px] font-semibold tabular-nums",
-                                  r.change24hPct == null
-                                    ? "text-zinc-500"
-                                    : up
-                                      ? "text-brand-400"
-                                      : "text-loss-500",
-                                )}
+                              <div className="hidden shrink-0 sm:block">
+                                <Sparkline
+                                  points={r.sparkline ?? []}
+                                  up={up}
+                                />
+                              </div>
+                              <div className="w-[5.5rem] shrink-0 text-end sm:w-[6.5rem]">
+                                <p className="font-mono text-[13px] tabular-nums text-white sm:text-[14px]">
+                                  {fmtMarketPrice(r.last)}
+                                </p>
+                                <p
+                                  className={cn(
+                                    "mt-0.5 font-mono text-[12px] font-semibold tabular-nums",
+                                    r.change24hPct == null
+                                      ? "text-zinc-500"
+                                      : up
+                                        ? "text-brand-400"
+                                        : "text-loss-500",
+                                  )}
+                                >
+                                  {fmtMarketPct(r.change24hPct)}
+                                </p>
+                              </div>
+                              <Link
+                                href={`/futures?symbol=${encodeURIComponent(r.symbol)}`}
+                                className="inline-flex h-8 shrink-0 items-center rounded-full bg-white/[0.08] px-3.5 text-[12px] font-semibold text-white transition hover:bg-[#2f6fed]"
                               >
-                                {fmtMarketPct(r.change24hPct)}
-                              </p>
+                                {t(lang, "market.trade")}
+                              </Link>
                             </div>
-                            <Link
-                              href={`/futures?symbol=${encodeURIComponent(r.symbol)}`}
-                              className="inline-flex h-8 shrink-0 items-center rounded-full bg-white/[0.08] px-3.5 text-[12px] font-semibold text-white transition hover:bg-[#2f6fed]"
-                            >
-                              {t(lang, "market.trade")}
-                            </Link>
-                          </div>
-                        </li>
-                      );
-                    })}
-                  </ul>
+                          </motion.li>
+                        );
+                      })}
+                    </motion.ul>
+                  </AnimatePresence>
                 )}
               </div>
               <PageDots
@@ -746,14 +778,19 @@ export default function HomeMarketsShowcase() {
         )}
 
         <div className="mt-6 flex justify-center">
-          <Link
-            href="/wallet"
-            className="inline-flex h-12 min-w-[220px] items-center justify-center rounded-full bg-[#2f6fed] px-8 text-[15px] font-semibold text-white shadow-[0_8px_28px_-8px_rgba(47,111,237,0.65)] transition hover:bg-[#3b7af5]"
+          <motion.div
+            whileHover={reduceMotion ? undefined : { scale: 1.03, y: -1 }}
+            whileTap={reduceMotion ? undefined : { scale: 0.98 }}
           >
-            {t(lang, "home.showcase.cta")}
-          </Link>
+            <Link
+              href="/wallet"
+              className="inline-flex h-12 min-w-[220px] items-center justify-center rounded-full bg-[#2f6fed] px-8 text-[15px] font-semibold text-white shadow-[0_8px_28px_-8px_rgba(47,111,237,0.65)] transition hover:bg-[#3b7af5]"
+            >
+              {t(lang, "home.showcase.cta")}
+            </Link>
+          </motion.div>
         </div>
       </div>
-    </section>
+    </motion.section>
   );
 }
