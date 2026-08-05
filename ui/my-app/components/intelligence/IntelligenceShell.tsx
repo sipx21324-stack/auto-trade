@@ -12,6 +12,8 @@ const NAV = [
   { href: "/intelligence/assets", key: "intel.nav.assets" },
   { href: "/intelligence/positions", key: "intel.nav.positions" },
   { href: "/intelligence/agents", key: "intel.nav.agents" },
+  { href: "/intelligence/quant", key: "intel.nav.quant" },
+  { href: "/market-scanner", key: "scanner.nav" },
   { href: "/intelligence/risk", key: "intel.nav.risk" },
   { href: "/intelligence/analytics", key: "intel.nav.analytics" },
   { href: "/intelligence/calendar", key: "intel.nav.calendar" },
@@ -62,10 +64,11 @@ export default function IntelligenceShell({
 
         <nav className="mt-6 flex gap-1 overflow-x-auto border-b border-white/[0.06] pb-2">
           {NAV.map((item) => {
-            const active = item.exact
-              ? pathname === item.href
-              : pathname === item.href ||
-                pathname.startsWith(`${item.href}/`);
+            const active =
+              "exact" in item && item.exact
+                ? pathname === item.href
+                : pathname === item.href ||
+                  pathname.startsWith(`${item.href}/`);
             return (
               <Link
                 key={item.href}

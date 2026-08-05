@@ -13,7 +13,7 @@ import { CopyTradeModule } from '../copy-trade/copy-trade.module';
     TypeOrmModule.forFeature([Position]),
     UserModule,
     AccountModule,
-    ToobitModule,
+    forwardRef(() => ToobitModule),
     forwardRef(() => CopyTradeModule),
   ],
   controllers: [PositionController],

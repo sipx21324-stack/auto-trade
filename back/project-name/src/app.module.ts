@@ -31,6 +31,10 @@ import { MarketsModule } from './markets/markets.module';
 import { NewsModule } from './news/news.module';
 import { IntelligenceModule } from './intelligence/intelligence.module';
 import { WorkspaceModule } from './workspace/workspace.module';
+import { LeanModule } from './lean/lean.module';
+import { MarketplaceModule } from './marketplace/marketplace.module';
+import { ScannerModule } from './scanner/scanner.module';
+import { AiStrategyModule } from './ai-strategy/ai-strategy.module';
 import { ScheduleModule } from '@nestjs/schedule';
 
 @Module({
@@ -64,6 +68,10 @@ import { ScheduleModule } from '@nestjs/schedule';
     AutotradeModule,
     QuantModule,
     AiModule,
+    LeanModule,
+    MarketplaceModule,
+    ScannerModule,
+    AiStrategyModule,
     SupportModule,
     FundingModule,
     CopyTradeModule,

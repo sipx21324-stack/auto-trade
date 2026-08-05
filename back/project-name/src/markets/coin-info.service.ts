@@ -3,6 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import axios, { type AxiosInstance } from 'axios';
 import { Repository } from 'typeorm';
 import { OpenRouterService } from '../ai/openrouter.service';
+import { knownCoinGecko } from '../toobit/icon-enrich';
 import { CoinInfo } from './coin-info.entity';
 import { stripLeveragePrefix } from './symbol-normalize';
 
@@ -43,8 +44,15 @@ export class CoinInfoService {
         baseAsset,
         name: null,
         iconUrl: null,
+        shortTagline: null,
         description: null,
+        descriptionFa: null,
+        descriptionEn: null,
         website: null,
+        whitepaperUrl: null,
+        twitterUrl: null,
+        telegramUrl: null,
+        explorerUrl: null,
         coingeckoId: null,
         source: 'cdn',
         manualLock: false,
@@ -69,18 +77,32 @@ export class CoinInfoService {
 
   async enrichFromCoinGecko(baseAssetRaw: string): Promise<CoinInfo> {
     const row = await this.getOrCreate(baseAssetRaw);
-    if (row.manualLock) return row;
+    const known = knownCoinGecko(row.baseAsset);
+    // Broken SpotHQ placeholders should always be replaceable.
+    const brokenCdn =
+      !!row.iconUrl && row.iconUrl.includes('cryptocurrency-icons');
+    if (row.manualLock && row.iconUrl && !brokenCdn && !known) return row;
 
     const base = row.baseAsset;
     try {
+      if (known) {
+        row.coingeckoId = known.id;
+        row.name = known.name;
+        row.iconUrl = known.iconUrl;
+        row.source = 'coingecko';
+        if (brokenCdn) row.manualLock = false;
+        await this.repo.save(row);
+        return this.syncFundamentals(base);
+      }
       const hit = await this.searchCoinGecko(base);
       if (hit) {
         row.coingeckoId = hit.id;
         row.name = hit.name;
         row.iconUrl = hit.large || hit.thumb || row.iconUrl;
         row.source = 'coingecko';
+        if (brokenCdn) row.manualLock = false;
         await this.repo.save(row);
-        return row;
+        return this.syncFundamentals(base);
       }
     } catch (err) {
       this.logger.warn(
@@ -88,10 +110,127 @@ export class CoinInfoService {
       );
     }
 
-    if (!row.iconUrl) {
-      row.iconUrl = this.cdnGuess(base);
-      row.source = 'cdn';
+    // Do not persist unprobed SpotHQ CDN guesses — many 404 and break admin UI.
+    return row;
+  }
+
+  /**
+   * Pull BingX-style Coin Info fundamentals from CoinGecko /coins/{id}.
+   */
+  async syncFundamentals(baseAssetRaw: string): Promise<CoinInfo> {
+    const row = await this.getOrCreate(baseAssetRaw);
+    let id: string | null = row.coingeckoId?.trim() || null;
+    if (!id) {
+      const known = knownCoinGecko(row.baseAsset);
+      id = known?.id ?? null;
+      if (!id) {
+        const hit = await this.searchCoinGecko(row.baseAsset);
+        id = hit?.id ?? null;
+        if (hit) {
+          row.coingeckoId = hit.id;
+          if (!row.name) row.name = hit.name;
+          if (!row.iconUrl || row.iconUrl.includes('cryptocurrency-icons')) {
+            row.iconUrl = hit.large || hit.thumb || row.iconUrl;
+          }
+        }
+      } else {
+        row.coingeckoId = id;
+      }
+    }
+    if (!id) return this.repo.save(row);
+
+    try {
+      const url =
+        `https://api.coingecko.com/api/v3/coins/${encodeURIComponent(id)}` +
+        `?localization=false&tickers=false&market_data=true&community_data=false&developer_data=false&sparkline=false`;
+      const res = await http.get(url, {
+        headers: { Accept: 'application/json' },
+      });
+      if (res.status >= 400 || !res.data) {
+        this.logger.warn(`CG fundamentals ${id}: HTTP ${res.status}`);
+        return row;
+      }
+      const d = res.data as {
+        name?: string;
+        genesis_date?: string | null;
+        market_cap_rank?: number | null;
+        links?: {
+          homepage?: string[];
+          whitepaper?: string;
+          twitter_screen_name?: string;
+          telegram_channel_identifier?: string;
+          blockchain_site?: string[];
+        };
+        market_data?: {
+          market_cap?: { usd?: number };
+          fully_diluted_valuation?: { usd?: number };
+          market_cap_change_percentage_24h?: number;
+          circulating_supply?: number;
+          total_supply?: number;
+          max_supply?: number;
+          ath?: { usd?: number };
+          atl?: { usd?: number };
+          market_cap_rank?: number;
+        };
+        description?: { en?: string };
+      };
+      const md = d.market_data;
+      if (d.name?.trim() && !row.name) row.name = d.name.trim();
+      if (md?.market_cap_rank != null || d.market_cap_rank != null) {
+        row.marketCapRank = Number(md?.market_cap_rank ?? d.market_cap_rank);
+      }
+      if (md?.market_cap?.usd != null) {
+        row.circulatingMarketCap = Number(md.market_cap.usd);
+      }
+      if (md?.fully_diluted_valuation?.usd != null) {
+        row.fullyDilutedMarketCap = Number(md.fully_diluted_valuation.usd);
+      }
+      // Dominance not always on coin endpoint — leave null unless present later
+      if (md?.circulating_supply != null) {
+        row.circulatingSupply = Number(md.circulating_supply);
+      }
+      if (md?.max_supply != null) row.maxSupply = Number(md.max_supply);
+      if (md?.total_supply != null) row.totalSupply = Number(md.total_supply);
+      if (md?.ath?.usd != null) row.ath = Number(md.ath.usd);
+      if (md?.atl?.usd != null) row.atl = Number(md.atl.usd);
+      if (d.genesis_date) {
+        const g = new Date(d.genesis_date);
+        if (!Number.isNaN(g.getTime())) row.genesisDate = g;
+      }
+      const home = d.links?.homepage?.find((u) => !!u?.trim());
+      if (home && !row.website) row.website = home.trim();
+      if (d.links?.whitepaper?.trim() && !row.whitepaperUrl) {
+        row.whitepaperUrl = d.links.whitepaper.trim();
+      }
+      if (d.links?.twitter_screen_name && !row.twitterUrl) {
+        row.twitterUrl = `https://x.com/${d.links.twitter_screen_name}`;
+      }
+      if (d.links?.telegram_channel_identifier && !row.telegramUrl) {
+        row.telegramUrl = `https://t.me/${d.links.telegram_channel_identifier}`;
+      }
+      const explorers = (d.links?.blockchain_site ?? []).filter((u) =>
+        Boolean(u?.trim()),
+      );
+      if (explorers[0] && !row.explorerUrl) row.explorerUrl = explorers[0]!.trim();
+      if (
+        d.description?.en?.trim() &&
+        !row.descriptionEn &&
+        !row.description
+      ) {
+        const plain = d.description.en
+          .replace(/<[^>]+>/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 1200);
+        if (plain) row.descriptionEn = plain;
+      }
+      row.fundamentalsSyncedAt = new Date();
+      row.source = 'coingecko';
       await this.repo.save(row);
+    } catch (err) {
+      this.logger.warn(
+        `CG fundamentals ${row.baseAsset}: ${(err as Error).message}`,
+      );
     }
     return row;
   }
@@ -146,40 +285,121 @@ export class CoinInfoService {
       return row;
     }
 
-    const res = await this.ai.chat(
-      [
+    let res: { content: string };
+    try {
+      res = await this.ai.chat(
+        [
+          {
+            role: 'system',
+            content:
+              'You are a crypto/TradFi market data assistant for an exchange. Return strict JSON only. Use real public URLs when known; otherwise null.',
+          },
+          {
+            role: 'user',
+            content: `Fill coin/asset info for base "${row.baseAsset}".
+Return JSON:
+{
+  "name":"string",
+  "shortTagline":"max 120 chars (Persian preferred)",
+  "descriptionFa":"2-4 sentences in Persian (فارسی) for trading UI",
+  "descriptionEn":"2-4 sentences English translation of the Persian text",
+  "website":"https://... or null",
+  "whitepaperUrl":"https://... or null",
+  "twitterUrl":"https://x.com/... or null",
+  "telegramUrl":"https://t.me/... or null",
+  "explorerUrl":"https://... blockchain explorer or null",
+  "coingeckoId":"id or null",
+  "iconUrl":"https://coin-images.coingecko.com/... or null"
+}
+Prefer CoinGecko CDN for iconUrl. Leave unknown links as null.
+Always fill BOTH descriptionFa and descriptionEn.`,
+          },
+        ],
         {
-          role: 'system',
-          content:
-            'You are a crypto market data assistant for an exchange. Return strict JSON only.',
+          maxTokens: 1200,
+          temperature: 0.2,
+          responseFormat: { type: 'json_object' },
         },
-        {
-          role: 'user',
-          content: `Fill coin info for base asset "${row.baseAsset}".
-Return JSON: {"name":"string","description":"2-3 sentence Persian+English mix or Persian","website":"https://... or null","iconHint":"coingecko id if known"}
-Keep description factual and short for a trading UI.`,
-        },
-      ],
-      {
-        maxTokens: 500,
-        temperature: 0.2,
-        responseFormat: { type: 'json_object' },
-      },
-    );
+      );
+    } catch (err) {
+      this.logger.warn(
+        `AI coin complete failed for ${row.baseAsset}: ${(err as Error).message}`,
+      );
+      throw err;
+    }
 
     try {
       const parsed = JSON.parse(res.content) as {
         name?: string;
+        shortTagline?: string;
         description?: string;
+        descriptionFa?: string;
+        descriptionEn?: string;
         website?: string | null;
+        whitepaperUrl?: string | null;
+        twitterUrl?: string | null;
+        telegramUrl?: string | null;
+        explorerUrl?: string | null;
+        iconUrl?: string | null;
+        coingeckoId?: string | null;
       };
       if (parsed.name?.trim() && !row.name) row.name = parsed.name.trim();
-      if (parsed.description?.trim()) {
+      if (parsed.shortTagline?.trim()) {
+        row.shortTagline = parsed.shortTagline.trim().slice(0, 240);
+      }
+      const fa =
+        parsed.descriptionFa?.trim() ||
+        (parsed.description && /[\u0600-\u06FF]/.test(parsed.description)
+          ? parsed.description.trim()
+          : null);
+      const en =
+        parsed.descriptionEn?.trim() ||
+        (parsed.description && !/[\u0600-\u06FF]/.test(parsed.description)
+          ? parsed.description.trim()
+          : null);
+      if (fa) {
+        row.descriptionFa = fa;
+        row.description = fa; // primary UI copy = Persian
+      }
+      if (en) row.descriptionEn = en;
+      if (!fa && parsed.description?.trim()) {
         row.description = parsed.description.trim();
       }
       if (parsed.website?.trim()) row.website = parsed.website.trim();
+      if (parsed.whitepaperUrl?.trim()) {
+        row.whitepaperUrl = parsed.whitepaperUrl.trim();
+      }
+      if (parsed.twitterUrl?.trim()) row.twitterUrl = parsed.twitterUrl.trim();
+      if (parsed.telegramUrl?.trim()) {
+        row.telegramUrl = parsed.telegramUrl.trim();
+      }
+      if (parsed.explorerUrl?.trim()) {
+        row.explorerUrl = parsed.explorerUrl.trim();
+      }
+      if (parsed.coingeckoId?.trim()) {
+        row.coingeckoId = parsed.coingeckoId.trim();
+      }
+      const known = knownCoinGecko(row.baseAsset);
+      if (known) {
+        row.coingeckoId = known.id;
+        if (!row.iconUrl || row.iconUrl.includes('cryptocurrency-icons')) {
+          row.iconUrl = known.iconUrl;
+        }
+      }
+      const aiIcon = parsed.iconUrl?.trim();
+      if (
+        aiIcon &&
+        /^https?:\/\//i.test(aiIcon) &&
+        (!row.iconUrl || row.iconUrl.includes('cryptocurrency-icons'))
+      ) {
+        row.iconUrl = aiIcon;
+      }
       row.source = 'ai';
       await this.repo.save(row);
+
+      if (row.coingeckoId && (!row.iconUrl || row.source === 'cdn')) {
+        await this.enrichFromCoinGecko(row.baseAsset);
+      }
     } catch (err) {
       this.logger.warn(
         `AI coin parse failed for ${row.baseAsset}: ${(err as Error).message}`,
@@ -217,8 +437,16 @@ Keep description factual and short for a trading UI.`,
     patch: {
       name?: string | null;
       iconUrl?: string | null;
+      shortTagline?: string | null;
       description?: string | null;
+      descriptionFa?: string | null;
+      descriptionEn?: string | null;
       website?: string | null;
+      whitepaperUrl?: string | null;
+      twitterUrl?: string | null;
+      telegramUrl?: string | null;
+      explorerUrl?: string | null;
+      coingeckoId?: string | null;
       manualLock?: boolean;
     },
   ): Promise<CoinInfo> {
@@ -228,11 +456,36 @@ Keep description factual and short for a trading UI.`,
       row.iconUrl = patch.iconUrl?.trim() || null;
       row.source = 'manual';
     }
+    if (patch.shortTagline !== undefined) {
+      row.shortTagline = patch.shortTagline?.trim().slice(0, 240) || null;
+    }
     if (patch.description !== undefined) {
       row.description = patch.description?.trim() || null;
     }
+    if (patch.descriptionFa !== undefined) {
+      row.descriptionFa = patch.descriptionFa?.trim() || null;
+      if (row.descriptionFa) row.description = row.descriptionFa;
+    }
+    if (patch.descriptionEn !== undefined) {
+      row.descriptionEn = patch.descriptionEn?.trim() || null;
+    }
     if (patch.website !== undefined) {
       row.website = patch.website?.trim() || null;
+    }
+    if (patch.whitepaperUrl !== undefined) {
+      row.whitepaperUrl = patch.whitepaperUrl?.trim() || null;
+    }
+    if (patch.twitterUrl !== undefined) {
+      row.twitterUrl = patch.twitterUrl?.trim() || null;
+    }
+    if (patch.telegramUrl !== undefined) {
+      row.telegramUrl = patch.telegramUrl?.trim() || null;
+    }
+    if (patch.explorerUrl !== undefined) {
+      row.explorerUrl = patch.explorerUrl?.trim() || null;
+    }
+    if (patch.coingeckoId !== undefined) {
+      row.coingeckoId = patch.coingeckoId?.trim() || null;
     }
     if (patch.manualLock !== undefined) row.manualLock = patch.manualLock;
     return this.repo.save(row);
@@ -244,6 +497,15 @@ Keep description factual and short for a trading UI.`,
     thumb?: string;
     large?: string;
   } | null> {
+    const known = knownCoinGecko(symbol);
+    if (known) {
+      return {
+        id: known.id,
+        name: known.name,
+        large: known.iconUrl,
+        thumb: known.iconUrl,
+      };
+    }
     const list = await this.coinList();
     const sym = symbol.toLowerCase();
     const exact = list.filter((c) => c.symbol.toLowerCase() === sym);

@@ -4,9 +4,10 @@ import { useState } from "react";
 import DeskOrderBook from "./DeskOrderBook";
 import DeskMarketTrades from "./DeskMarketTrades";
 import DeskMarketMovers from "./DeskMarketMovers";
+import DeskMarketCoinInfo from "./DeskMarketCoinInfo";
 import type { BookLevel, MarketTrade } from "./types";
 
-export type DeskMarketTab = "book" | "trades" | "movers";
+export type DeskMarketTab = "book" | "trades" | "movers" | "info";
 
 export default function DeskMarketSidebar({
   symbol,
@@ -17,6 +18,7 @@ export default function DeskMarketSidebar({
   trades,
   onSelectSymbol,
   labels,
+  lang = "en",
 }: {
   symbol: string;
   bids: BookLevel[];
@@ -26,10 +28,12 @@ export default function DeskMarketSidebar({
   /** Live tape from parent stream — avoids empty remount on tab switch. */
   trades?: MarketTrade[];
   onSelectSymbol: (symbol: string) => void;
+  lang?: "fa" | "en" | "ar" | "ru" | string;
   labels: {
     orderBook: string;
     trades: string;
     movers: string;
+    info?: string;
     price: string;
     qty: string;
     total: string;
@@ -50,6 +54,7 @@ export default function DeskMarketSidebar({
     { id: "book", label: labels.orderBook },
     { id: "trades", label: labels.trades },
     { id: "movers", label: labels.movers },
+    { id: "info", label: labels.info ?? "Info" },
   ];
 
   return (
@@ -116,6 +121,7 @@ export default function DeskMarketSidebar({
         <DeskMarketMovers
           activeSymbol={symbol}
           onSelectSymbol={onSelectSymbol}
+          lang={lang}
           labels={{
             empty: labels.moversEmpty,
             trading: labels.trading,
@@ -128,6 +134,13 @@ export default function DeskMarketSidebar({
             },
           }}
         />
+      </div>
+      <div
+        className={`flex min-h-0 flex-1 flex-col overflow-hidden ${
+          tab === "info" ? "" : "hidden"
+        }`}
+      >
+        <DeskMarketCoinInfo symbol={symbol} lang={lang} />
       </div>
     </section>
   );

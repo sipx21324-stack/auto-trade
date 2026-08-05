@@ -80,6 +80,31 @@ export class BrokerMarket {
   @Column({ type: 'boolean', default: false })
   inverse: boolean;
 
+  /** Trading rules (BingX-style Contract Info) — admin-editable / syncable. */
+  @Column({ type: 'double precision', nullable: true })
+  priceTickSize: number | null;
+
+  @Column({ type: 'int', nullable: true })
+  pricePrecision: number | null;
+
+  @Column({ type: 'double precision', nullable: true })
+  minTradeQty: number | null;
+
+  @Column({ type: 'int', nullable: true })
+  qtyPrecision: number | null;
+
+  @Column({ type: 'double precision', nullable: true })
+  minTradeValue: number | null;
+
+  @Column({ type: 'int', nullable: true })
+  maxLeverage: number | null;
+
+  @Column({ type: 'int', nullable: true })
+  fundingIntervalHours: number | null;
+
+  @Column({ type: 'varchar', length: 240, nullable: true })
+  indexPriceSources: string | null;
+
   @Column({ type: 'varchar', length: 120, nullable: true })
   displayName: string | null;
 
@@ -92,8 +117,32 @@ export class BrokerMarket {
   @Column({ type: 'text', nullable: true })
   description: string | null;
 
+  /** Persian description for RTL UI */
+  @Column({ type: 'text', nullable: true })
+  descriptionFa: string | null;
+
+  /** English translation / copy */
+  @Column({ type: 'text', nullable: true })
+  descriptionEn: string | null;
+
+  /** One-line marketing blurb */
+  @Column({ type: 'varchar', length: 240, nullable: true })
+  shortTagline: string | null;
+
   @Column({ type: 'varchar', length: 512, nullable: true })
   website: string | null;
+
+  @Column({ type: 'varchar', length: 512, nullable: true })
+  whitepaperUrl: string | null;
+
+  @Column({ type: 'varchar', length: 512, nullable: true })
+  twitterUrl: string | null;
+
+  @Column({ type: 'varchar', length: 512, nullable: true })
+  telegramUrl: string | null;
+
+  @Column({ type: 'varchar', length: 512, nullable: true })
+  explorerUrl: string | null;
 
   @Column({ type: 'boolean', default: true })
   visible: boolean;

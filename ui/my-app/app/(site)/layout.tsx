@@ -1,6 +1,7 @@
 import Navbar from "@/components/Navbar";
 import SiteFooter from "@/components/SiteFooter";
 import SupportChatWidget from "@/components/SupportChatWidget";
+import AiCopilotPanel from "@/components/AiCopilotPanel";
 import { getUserToken } from "@/lib/session";
 
 const BACKEND_URL =
@@ -58,6 +59,7 @@ export default async function SiteLayout({
         <SiteFooter />
       </div>
       <SupportChatWidget loggedIn={Boolean(user)} variant="fab" />
+      <AiCopilotPanel />
     </div>
   );
 }

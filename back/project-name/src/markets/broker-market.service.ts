@@ -1,8 +1,10 @@
-import { Injectable, Logger, NotFoundException, Optional, Inject, forwardRef } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, Optional, Inject, forwardRef, BadGatewayException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
 import { Cron, CronExpression } from '@nestjs/schedule';
+import { mkdir, writeFile } from 'fs/promises';
+import { extname, join } from 'path';
 import { BingxService } from '../bingx/bingx.service';
 import { MexcService } from '../mexc/mexc.service';
 import { ToobitService } from '../toobit/toobit.service';
@@ -35,6 +37,20 @@ import {
   type CryptoSectorId,
 } from './crypto-sectors';
 import { normalizeFuturesSymbol } from './futures-symbol';
+import {
+  fetchCoinGeckoIcon,
+  probeIconUrl,
+  tradfiIconFallback,
+} from '../toobit/icon-enrich';
+
+function iconDelay(ms: number) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+function isUsableIconUrl(url: string | null | undefined): boolean {
+  const u = String(url || '').trim();
+  return /^https?:\/\//i.test(u) || u.startsWith('/uploads/');
+}
 
 type RawLeg = {
   venue: ExchangeVenue;
@@ -244,17 +260,36 @@ export class BrokerMarketService {
         sample.displayHint ??
         g.base;
       entity.description = prev?.description ?? coin?.description ?? null;
+      entity.descriptionFa =
+        prev?.descriptionFa ??
+        coin?.descriptionFa ??
+        (coin?.description && /[\u0600-\u06FF]/.test(coin.description)
+          ? coin.description
+          : null) ??
+        null;
+      entity.descriptionEn =
+        prev?.descriptionEn ??
+        coin?.descriptionEn ??
+        (coin?.description && !/[\u0600-\u06FF]/.test(coin.description)
+          ? coin.description
+          : null) ??
+        null;
+      entity.shortTagline = prev?.shortTagline ?? coin?.shortTagline ?? null;
       entity.website = prev?.website ?? coin?.website ?? null;
+      entity.whitepaperUrl =
+        prev?.whitepaperUrl ?? coin?.whitepaperUrl ?? null;
+      entity.twitterUrl = prev?.twitterUrl ?? coin?.twitterUrl ?? null;
+      entity.telegramUrl = prev?.telegramUrl ?? coin?.telegramUrl ?? null;
+      entity.explorerUrl = prev?.explorerUrl ?? coin?.explorerUrl ?? null;
       entity.visible = prev?.visible ?? true;
       entity.adminNote = prev?.adminNote ?? null;
       entity.aiEnrichedAt = prev?.aiEnrichedAt ?? null;
+      // Prefer custom / coin icons. Never invent unprobed SpotHQ CDN URLs —
+      // those 404 often and make the admin list look like logos "don't work".
       entity.iconUrl =
         prev?.iconCustom && prev.iconUrl
           ? prev.iconUrl
-          : coin?.iconUrl ??
-            this.coins.cdnGuess(g.base) ??
-            prev?.iconUrl ??
-            null;
+          : coin?.iconUrl ?? prev?.iconUrl ?? null;
 
       entities.push(entity);
     }
@@ -663,6 +698,7 @@ export class BrokerMarketService {
         (await this.repo.findOne({ where: { kind: 'spot', baseAsset: base } }));
     }
     if (!m) throw new NotFoundException(`Market ${key} not found`);
+    this.ensureTradingRuleDefaults(m);
     const coin = await this.coins.getOrCreate(m.baseAsset);
     return {
       ...this.toFuturesRow(m, coin),
@@ -671,6 +707,345 @@ export class BrokerMarketService {
       kind: m.kind,
       coin,
       updatedAt: m.updatedAt,
+      tradingRules: this.tradingRulesView(m),
+    };
+  }
+
+  async syncCoinFundamentals(canonicalKeyRaw: string) {
+    const key = decodeURIComponent(canonicalKeyRaw);
+    const m = await this.repo.findOne({ where: { canonicalKey: key } });
+    if (!m) throw new NotFoundException(`Market ${key} not found`);
+    await this.coins.syncFundamentals(m.baseAsset);
+    return this.getDetail(key);
+  }
+
+  private ensureTradingRuleDefaults(m: BrokerMarket) {
+    if (m.fundingIntervalHours == null) m.fundingIntervalHours = 8;
+    if (m.maxLeverage == null) m.maxLeverage = 125;
+    if (m.minTradeValue == null) m.minTradeValue = 2;
+    if (
+      m.minTradeQty == null &&
+      m.contractMultiplier > 0 &&
+      m.contractMultiplier < 1
+    ) {
+      m.minTradeQty = m.contractMultiplier;
+    }
+    if (m.priceTickSize == null) {
+      // crypto majors vs alts heuristic
+      const base = m.baseAsset.toUpperCase();
+      m.priceTickSize =
+        base === 'BTC' || base === 'XBT' ? 0.1 : base === 'ETH' ? 0.01 : 0.0001;
+    }
+    if (m.pricePrecision == null && m.priceTickSize != null) {
+      const s = String(m.priceTickSize);
+      const dot = s.indexOf('.');
+      m.pricePrecision = dot >= 0 ? s.length - dot - 1 : 0;
+    }
+    if (m.qtyPrecision == null) {
+      m.qtyPrecision = m.minTradeQty != null && m.minTradeQty < 1 ? 4 : 3;
+    }
+    if (!m.indexPriceSources?.trim()) {
+      m.indexPriceSources = 'BINANCE, OKX, BYBIT';
+    }
+  }
+
+  private tradingRulesView(m: BrokerMarket) {
+    return {
+      contract: `${m.baseAsset}${m.quoteAsset}`,
+      contractType: 'Perpetual Futures',
+      settlementCurrency: m.quoteAsset,
+      sourceOfIndexPrice: m.indexPriceSources || 'BINANCE, OKX, BYBIT',
+      pricePrecision: m.pricePrecision,
+      minTickSize: m.priceTickSize,
+      minTradeAmount: m.minTradeQty,
+      minTradeValue: m.minTradeValue,
+      qtyPrecision: m.qtyPrecision,
+      fundingIntervalHours: m.fundingIntervalHours ?? 8,
+      maxLeverage: m.maxLeverage ?? 125,
+      contractMultiplier: m.contractMultiplier,
+      inverse: m.inverse,
+      unrealizedPnlFormula: {
+        long: 'Position size × (mark price − entry price)',
+        short: 'Position size × (entry price − mark price)',
+      },
+      closedPnlFormula: {
+        long: 'Position size × (avg close − entry price)',
+        short: 'Position size × (entry price − avg close)',
+      },
+    };
+  }
+
+  /**
+   * Dual-write icon for admin futures list (broker_markets + coin_info).
+   * Skips rows that already have iconCustom=true with a usable URL.
+   */
+  async applyFuturesIconEnrichment(opts: {
+    baseAsset: string;
+    toobitSymbol?: string | null;
+    iconUrl: string;
+    displayName?: string;
+    force?: boolean;
+  }): Promise<{ brokerUpdated: number }> {
+    const base = String(opts.baseAsset || '')
+      .trim()
+      .toUpperCase();
+    const iconUrl = String(opts.iconUrl || '').trim();
+    if (!base || !isUsableIconUrl(iconUrl)) {
+      return { brokerUpdated: 0 };
+    }
+
+    await this.coins.upsertManual(base, {
+      iconUrl,
+      name: opts.displayName?.trim() || undefined,
+    });
+
+    const rows = await this.repo.find({
+      where: { kind: 'futures', baseAsset: base },
+    });
+    const dirty: BrokerMarket[] = [];
+    for (const m of rows) {
+      if (!opts.force && m.iconCustom && isUsableIconUrl(m.iconUrl)) continue;
+      m.iconUrl = iconUrl;
+      m.iconCustom = true;
+      if (opts.displayName?.trim() && !m.displayName?.trim()) {
+        m.displayName = opts.displayName.trim();
+      }
+      dirty.push(m);
+    }
+    if (dirty.length) await this.repo.save(dirty);
+    return { brokerUpdated: dirty.length };
+  }
+
+  /**
+   * Upload logo for a BrokerMarket row (canonicalKey from admin edit URL).
+   * This is the source of truth for the admin futures list.
+   */
+  async saveMarketIcon(
+    canonicalKeyRaw: string,
+    file: { buffer: Buffer; originalname: string; mimetype?: string },
+  ) {
+    const key = decodeURIComponent(canonicalKeyRaw);
+    const m = await this.repo.findOne({ where: { canonicalKey: key } });
+    if (!m) throw new NotFoundException(`Market ${key} not found`);
+    if (!file?.buffer?.length) throw new NotFoundException('No file uploaded');
+
+    const ext =
+      extname(file.originalname || '').toLowerCase() ||
+      (file.mimetype?.includes('png')
+        ? '.png'
+        : file.mimetype?.includes('webp')
+          ? '.webp'
+          : file.mimetype?.includes('jpeg') || file.mimetype?.includes('jpg')
+            ? '.jpg'
+            : '.png');
+    const safeExt = ['.png', '.jpg', '.jpeg', '.webp', '.svg'].includes(ext)
+      ? ext
+      : '.png';
+
+    const dir = join(process.cwd(), 'uploads', 'futures-icons');
+    await mkdir(dir, { recursive: true });
+    const safeName = m.canonicalKey
+      .replace(/[^A-Z0-9_-]/gi, '_')
+      .toLowerCase()
+      .slice(0, 80);
+    const filename = `${safeName}-${Date.now()}${safeExt}`;
+    await writeFile(join(dir, filename), file.buffer);
+
+    const iconUrl = `/uploads/futures-icons/${filename}`;
+    m.iconUrl = iconUrl;
+    m.iconCustom = true;
+    await this.repo.save(m);
+
+    await this.coins.upsertManual(m.baseAsset, { iconUrl }).catch(() => null);
+
+    this.logger.log(`Market icon uploaded for ${m.canonicalKey}: ${iconUrl}`);
+    return {
+      canonicalKey: m.canonicalKey,
+      iconUrl,
+      iconCustom: true,
+      market: this.toFuturesRow(m),
+    };
+  }
+
+  /**
+   * Fill missing / broken futures icons on BrokerMarket (admin list source).
+   * CoinGecko → TradFi → existing coin_info → AI (optional).
+   */
+  async enrichFuturesIcons(opts?: {
+    limit?: number;
+    useAi?: boolean;
+  }): Promise<{
+    scanned: number;
+    updated: number;
+    aiUsed: number;
+    skipped: number;
+    failed: number;
+    remaining: number;
+    model: string | null;
+    samples: Array<{ symbol: string; iconUrl: string; source: string }>;
+    note: string;
+  }> {
+    const limit = Math.min(120, Math.max(1, Number(opts?.limit) || 40));
+    const useAi = opts?.useAi !== false;
+
+    const candidates = await this.repo
+      .createQueryBuilder('m')
+      .where('m.kind = :kind', { kind: 'futures' })
+      .andWhere(
+        `(m.iconCustom = false
+          OR m.iconUrl IS NULL
+          OR m.iconUrl = :empty
+          OR m.iconUrl LIKE :spothq)`,
+        {
+          empty: '',
+          spothq: '%cryptocurrency-icons%',
+        },
+      )
+      .orderBy('m.baseAsset', 'ASC')
+      .take(800)
+      .getMany();
+
+    // Reset soft-broken SpotHQ guesses so they can be replaced.
+    for (const m of candidates) {
+      if (
+        m.iconCustom &&
+        m.iconUrl &&
+        m.iconUrl.includes('cryptocurrency-icons')
+      ) {
+        m.iconCustom = false;
+      }
+    }
+
+    let updated = 0;
+    let aiUsed = 0;
+    let skipped = 0;
+    let failed = 0;
+    const samples: Array<{ symbol: string; iconUrl: string; source: string }> =
+      [];
+    const needAi: BrokerMarket[] = [];
+
+    const persist = async (
+      m: BrokerMarket,
+      iconUrl: string,
+      source: string,
+      name?: string,
+    ) => {
+      if (!isUsableIconUrl(iconUrl)) return;
+      // Local uploads are always trusted; remote URLs must respond.
+      if (
+        iconUrl.startsWith('http') &&
+        !(await probeIconUrl(iconUrl))
+      ) {
+        return;
+      }
+      m.iconUrl = iconUrl;
+      m.iconCustom = true;
+      if (name && !m.displayName?.trim()) m.displayName = name;
+      await this.repo.save(m);
+      await this.coins
+        .upsertManual(m.baseAsset, {
+          iconUrl,
+          name: name || undefined,
+        })
+        .catch(() => null);
+      updated++;
+      if (samples.length < 12) {
+        samples.push({
+          symbol: m.canonicalKey,
+          iconUrl,
+          source,
+        });
+      }
+    };
+
+    for (const m of candidates) {
+      if (updated >= limit) break;
+
+      // Keep existing remote icon only if it actually loads.
+      if (isUsableIconUrl(m.iconUrl)) {
+        if (
+          m.iconUrl!.startsWith('/uploads/') ||
+          (await probeIconUrl(m.iconUrl!))
+        ) {
+          m.iconCustom = true;
+          await this.repo.save(m);
+          skipped++;
+          continue;
+        }
+        // Broken CDN / dead link — clear and re-resolve.
+        m.iconUrl = null;
+      }
+
+      if (m.assetClass === 'crypto' || m.assetClass === 'other') {
+        const cg = await fetchCoinGeckoIcon(m.baseAsset);
+        if (cg?.iconUrl) {
+          await persist(m, cg.iconUrl, 'coingecko', cg.name);
+          await iconDelay(280);
+          if (m.iconCustom) continue;
+        }
+      }
+
+      const tradfi = tradfiIconFallback(m.baseAsset, m.assetClass || '');
+      if (tradfi) {
+        await persist(m, tradfi, 'tradfi');
+        if (m.iconCustom) continue;
+      }
+
+      try {
+        const coin = await this.coins.getOrCreate(m.baseAsset);
+        if (isUsableIconUrl(coin.iconUrl) && (await probeIconUrl(coin.iconUrl!))) {
+          await persist(m, coin.iconUrl!, 'coin_info', coin.name || undefined);
+          if (m.iconCustom) continue;
+        }
+      } catch {
+        /* ignore */
+      }
+
+      needAi.push(m);
+    }
+
+    if (useAi && needAi.length && updated < limit) {
+      for (const m of needAi) {
+        if (updated >= limit) break;
+        try {
+          aiUsed++;
+          const coin = await this.coins.aiComplete(m.baseAsset);
+          if (isUsableIconUrl(coin.iconUrl)) {
+            await persist(
+              m,
+              coin.iconUrl!,
+              'ai',
+              coin.name || undefined,
+            );
+          } else {
+            failed++;
+          }
+          await iconDelay(350);
+        } catch (err) {
+          failed++;
+          this.logger.warn(
+            `AI icon ${m.baseAsset}: ${(err as Error).message}`,
+          );
+        }
+      }
+    }
+
+    const remaining = Math.max(
+      0,
+      candidates.length - updated - skipped,
+    );
+
+    return {
+      scanned: candidates.length,
+      updated,
+      aiUsed,
+      skipped,
+      failed,
+      remaining,
+      model: null,
+      samples,
+      note:
+        'Icons written to broker_markets + coin_info (admin list). Re-run for remaining.',
     };
   }
 
@@ -679,11 +1054,29 @@ export class BrokerMarketService {
     dto: {
       displayName?: string | null;
       iconUrl?: string | null;
+      shortTagline?: string | null;
       description?: string | null;
+      descriptionFa?: string | null;
+      descriptionEn?: string | null;
       website?: string | null;
+      whitepaperUrl?: string | null;
+      twitterUrl?: string | null;
+      telegramUrl?: string | null;
+      explorerUrl?: string | null;
+      coingeckoId?: string | null;
       visible?: boolean;
       adminNote?: string | null;
       preferredVenue?: PreferredVenue;
+      /** Also persist coin_info for this base */
+      syncCoinInfo?: boolean;
+      priceTickSize?: number | null;
+      pricePrecision?: number | null;
+      minTradeQty?: number | null;
+      qtyPrecision?: number | null;
+      minTradeValue?: number | null;
+      maxLeverage?: number | null;
+      fundingIntervalHours?: number | null;
+      indexPriceSources?: string | null;
     },
   ) {
     const key = decodeURIComponent(canonicalKeyRaw);
@@ -701,11 +1094,41 @@ export class BrokerMarketService {
       m.iconUrl = v;
       m.iconCustom = Boolean(v);
     }
+    if (dto.shortTagline !== undefined) {
+      m.shortTagline = dto.shortTagline?.trim().slice(0, 240) || null;
+    }
     if (dto.description !== undefined) {
       m.description = dto.description?.trim() || null;
     }
+    if (dto.descriptionFa !== undefined) {
+      m.descriptionFa = dto.descriptionFa?.trim() || null;
+      if (m.descriptionFa) m.description = m.descriptionFa;
+    }
+    if (dto.descriptionEn !== undefined) {
+      m.descriptionEn = dto.descriptionEn?.trim() || null;
+      // If only English was stored historically in description, migrate on save
+      if (
+        !m.descriptionFa &&
+        m.description &&
+        !/[\u0600-\u06FF]/.test(m.description)
+      ) {
+        m.descriptionEn = m.descriptionEn || m.description;
+      }
+    }
     if (dto.website !== undefined) {
       m.website = dto.website?.trim() || null;
+    }
+    if (dto.whitepaperUrl !== undefined) {
+      m.whitepaperUrl = dto.whitepaperUrl?.trim() || null;
+    }
+    if (dto.twitterUrl !== undefined) {
+      m.twitterUrl = dto.twitterUrl?.trim() || null;
+    }
+    if (dto.telegramUrl !== undefined) {
+      m.telegramUrl = dto.telegramUrl?.trim() || null;
+    }
+    if (dto.explorerUrl !== undefined) {
+      m.explorerUrl = dto.explorerUrl?.trim() || null;
     }
     if (dto.visible !== undefined) m.visible = Boolean(dto.visible);
     if (dto.adminNote !== undefined) {
@@ -721,7 +1144,66 @@ export class BrokerMarketService {
         defaultVenue: this.defaultVenue,
       });
     }
+    if (dto.priceTickSize !== undefined) {
+      m.priceTickSize =
+        dto.priceTickSize == null ? null : Number(dto.priceTickSize);
+    }
+    if (dto.pricePrecision !== undefined) {
+      m.pricePrecision =
+        dto.pricePrecision == null ? null : Number(dto.pricePrecision);
+    }
+    if (dto.minTradeQty !== undefined) {
+      m.minTradeQty =
+        dto.minTradeQty == null ? null : Number(dto.minTradeQty);
+    }
+    if (dto.qtyPrecision !== undefined) {
+      m.qtyPrecision =
+        dto.qtyPrecision == null ? null : Number(dto.qtyPrecision);
+    }
+    if (dto.minTradeValue !== undefined) {
+      m.minTradeValue =
+        dto.minTradeValue == null ? null : Number(dto.minTradeValue);
+    }
+    if (dto.maxLeverage !== undefined) {
+      m.maxLeverage =
+        dto.maxLeverage == null ? null : Number(dto.maxLeverage);
+    }
+    if (dto.fundingIntervalHours !== undefined) {
+      m.fundingIntervalHours =
+        dto.fundingIntervalHours == null
+          ? null
+          : Number(dto.fundingIntervalHours);
+    }
+    if (dto.indexPriceSources !== undefined) {
+      m.indexPriceSources = dto.indexPriceSources?.trim() || null;
+    }
+    // Sensible defaults when admin leaves blank
+    this.ensureTradingRuleDefaults(m);
     const saved = await this.repo.save(m);
+
+    // Keep shared coin_info in sync (default on)
+    if (dto.syncCoinInfo !== false) {
+      await this.coins.upsertManual(saved.baseAsset, {
+        name: saved.displayName,
+        iconUrl: saved.iconUrl,
+        shortTagline: saved.shortTagline,
+        description: saved.description,
+        descriptionFa: saved.descriptionFa,
+        descriptionEn: saved.descriptionEn,
+        website: saved.website,
+        whitepaperUrl: saved.whitepaperUrl,
+        twitterUrl: saved.twitterUrl,
+        telegramUrl: saved.telegramUrl,
+        explorerUrl: saved.explorerUrl,
+        coingeckoId: dto.coingeckoId,
+        // Don't hard-lock forever — that blocked CoinGecko logo fixes (e.g. 0G).
+        manualLock: Boolean(saved.iconCustom && saved.iconUrl?.startsWith('/uploads/')),
+      });
+    } else if (dto.coingeckoId !== undefined) {
+      await this.coins.upsertManual(saved.baseAsset, {
+        coingeckoId: dto.coingeckoId,
+      });
+    }
 
     let quoteReload: QuoteReloadResult | null = null;
     const venueChanged =
@@ -730,7 +1212,6 @@ export class BrokerMarketService {
         saved.executionVenue !== prevExec);
     if (venueChanged && saved.kind === 'futures') {
       quoteReload = await this.reloadQuotesForMarket(saved);
-      // Rebind any live desk subscriptions to the new venue
       void this.liveGateway
         ?.reloadLiveRoute(saved.bingxSymbol || saved.toobitSymbol || saved.canonicalKey)
         .catch((e) =>
@@ -748,8 +1229,79 @@ export class BrokerMarketService {
 
     return {
       ...row,
+      coin,
       quoteReload,
     };
+  }
+
+  /** AI-complete coin meta then copy onto this market row. */
+  async aiCompleteMarket(canonicalKeyRaw: string) {
+    const key = decodeURIComponent(canonicalKeyRaw);
+    const m = await this.repo.findOne({ where: { canonicalKey: key } });
+    if (!m) throw new NotFoundException(`Market ${key} not found`);
+
+    try {
+      // Fix known / broken logos before AI copy.
+      await this.coins.enrichFromCoinGecko(m.baseAsset).catch(() => null);
+      const coin = await this.coins.aiComplete(m.baseAsset);
+
+      const brokenIcon =
+        !m.iconUrl ||
+        m.iconUrl.includes('cryptocurrency-icons') ||
+        !(await probeIconUrl(m.iconUrl).catch(() => false));
+
+      if (coin.iconUrl && (brokenIcon || !m.iconCustom)) {
+        m.iconUrl = coin.iconUrl;
+        m.iconCustom = true;
+      }
+      if (!m.displayName?.trim() && coin.name) m.displayName = coin.name;
+      if (!m.shortTagline?.trim() && coin.shortTagline) {
+        m.shortTagline = coin.shortTagline;
+      }
+      if (coin.descriptionFa?.trim()) {
+        m.descriptionFa = coin.descriptionFa;
+        m.description = coin.descriptionFa;
+      } else if (!m.description?.trim() && coin.description) {
+        m.description = coin.description;
+      }
+      if (coin.descriptionEn?.trim()) {
+        m.descriptionEn = coin.descriptionEn;
+      } else if (
+        m.description &&
+        !m.descriptionEn &&
+        !/[\u0600-\u06FF]/.test(m.description)
+      ) {
+        m.descriptionEn = m.description;
+      }
+      if (!m.website?.trim() && coin.website) m.website = coin.website;
+      if (!m.whitepaperUrl?.trim() && coin.whitepaperUrl) {
+        m.whitepaperUrl = coin.whitepaperUrl;
+      }
+      if (!m.twitterUrl?.trim() && coin.twitterUrl) {
+        m.twitterUrl = coin.twitterUrl;
+      }
+      if (!m.telegramUrl?.trim() && coin.telegramUrl) {
+        m.telegramUrl = coin.telegramUrl;
+      }
+      if (!m.explorerUrl?.trim() && coin.explorerUrl) {
+        m.explorerUrl = coin.explorerUrl;
+      }
+      m.aiEnrichedAt = new Date();
+      const saved = await this.repo.save(m);
+      const row =
+        saved.kind === 'spot'
+          ? this.toSpotRow(saved, coin)
+          : this.toFuturesRow(saved, coin);
+      return { ...row, coin, updatedAt: saved.updatedAt };
+    } catch (err) {
+      const msg = (err as Error)?.message || String(err);
+      this.logger.error(`aiCompleteMarket ${key}: ${msg}`);
+      throw new BadGatewayException(
+        msg.includes('ECONNREFUSED')
+          ? 'AI provider unreachable (proxy/network). Retry in a moment.'
+          : `AI fill failed: ${msg}`,
+      );
+    }
   }
 
   isQuoteReloadBusy(canonicalKeyRaw: string): boolean {
@@ -1157,8 +1709,28 @@ export class BrokerMarketService {
       hasCustomIcon: m.iconCustom,
       hasCustomName: Boolean(m.displayName),
       visible: m.visible,
+      shortTagline: m.shortTagline ?? coin?.shortTagline ?? null,
       description: m.description ?? coin?.description ?? null,
+      descriptionFa:
+        m.descriptionFa ??
+        coin?.descriptionFa ??
+        (m.description && /[\u0600-\u06FF]/.test(m.description)
+          ? m.description
+          : null) ??
+        null,
+      descriptionEn:
+        m.descriptionEn ??
+        coin?.descriptionEn ??
+        (m.description && !/[\u0600-\u06FF]/.test(m.description)
+          ? m.description
+          : null) ??
+        null,
       website: m.website ?? coin?.website ?? null,
+      whitepaperUrl: m.whitepaperUrl ?? coin?.whitepaperUrl ?? null,
+      twitterUrl: m.twitterUrl ?? coin?.twitterUrl ?? null,
+      telegramUrl: m.telegramUrl ?? coin?.telegramUrl ?? null,
+      explorerUrl: m.explorerUrl ?? coin?.explorerUrl ?? null,
+      coingeckoId: coin?.coingeckoId ?? null,
       canonicalKey: m.canonicalKey,
       matchStatus: m.matchStatus,
       toobitSymbol: m.toobitSymbol,
@@ -1204,13 +1776,34 @@ export class BrokerMarketService {
       iconUrl: m.iconUrl || coin?.iconUrl || null,
       displayName: m.displayName || coin?.name || m.baseAsset,
       ...norm,
+      shortTagline: m.shortTagline ?? coin?.shortTagline ?? null,
       description: m.description ?? coin?.description ?? null,
+      descriptionFa:
+        m.descriptionFa ??
+        coin?.descriptionFa ??
+        (m.description && /[\u0600-\u06FF]/.test(m.description)
+          ? m.description
+          : null) ??
+        null,
+      descriptionEn:
+        m.descriptionEn ??
+        coin?.descriptionEn ??
+        (m.description && !/[\u0600-\u06FF]/.test(m.description)
+          ? m.description
+          : null) ??
+        null,
       website: m.website ?? coin?.website ?? null,
+      whitepaperUrl: m.whitepaperUrl ?? coin?.whitepaperUrl ?? null,
+      twitterUrl: m.twitterUrl ?? coin?.twitterUrl ?? null,
+      telegramUrl: m.telegramUrl ?? coin?.telegramUrl ?? null,
+      explorerUrl: m.explorerUrl ?? coin?.explorerUrl ?? null,
+      coingeckoId: coin?.coingeckoId ?? null,
       visible: m.visible,
       iconCustom: m.iconCustom,
       hasCustomName: Boolean(m.displayName),
       hasCustomIcon: m.iconCustom,
       adminNote: m.adminNote,
+      aiEnrichedAt: m.aiEnrichedAt ? m.aiEnrichedAt.toISOString() : null,
       canonicalKey: m.canonicalKey,
       matchStatus: m.matchStatus,
       toobitSymbol: m.toobitSymbol,
@@ -1221,6 +1814,33 @@ export class BrokerMarketService {
       mexcStatus: m.mexcStatus,
       preferredVenue: m.preferredVenue,
       executionVenue: m.executionVenue,
+      priceTickSize: m.priceTickSize,
+      pricePrecision: m.pricePrecision,
+      minTradeQty: m.minTradeQty,
+      qtyPrecision: m.qtyPrecision,
+      minTradeValue: m.minTradeValue,
+      maxLeverage: m.maxLeverage,
+      fundingIntervalHours: m.fundingIntervalHours,
+      indexPriceSources: m.indexPriceSources,
+      coinFundamentals: coin
+        ? {
+            marketCapRank: coin.marketCapRank,
+            circulatingMarketCap: coin.circulatingMarketCap,
+            fullyDilutedMarketCap: coin.fullyDilutedMarketCap,
+            marketDominance: coin.marketDominance,
+            circulatingSupply: coin.circulatingSupply,
+            maxSupply: coin.maxSupply,
+            totalSupply: coin.totalSupply,
+            ath: coin.ath,
+            atl: coin.atl,
+            genesisDate: coin.genesisDate
+              ? coin.genesisDate.toISOString()
+              : null,
+            fundamentalsSyncedAt: coin.fundamentalsSyncedAt
+              ? coin.fundamentalsSyncedAt.toISOString()
+              : null,
+          }
+        : null,
     };
   }
 

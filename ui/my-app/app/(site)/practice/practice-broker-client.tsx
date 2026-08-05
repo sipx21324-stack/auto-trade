@@ -15,6 +15,7 @@ import ChartWidget from "@/components/workspace/widgets/ChartWidget";
 import OrderBookWidget from "@/components/workspace/widgets/OrderBookWidget";
 import TicketWidget from "@/components/workspace/widgets/TicketWidget";
 import PositionsWidget from "@/components/workspace/widgets/PositionsWidget";
+import MyAiStrategiesStrip from "@/components/desk-trade/MyAiStrategiesStrip";
 import { api } from "@/lib/api-client";
 import {
   isCopyAccount,
@@ -243,6 +244,7 @@ export default function PracticeBrokerDesk({
   const [positions, setPositions] = useState<Position[]>([]);
   const [positionHistory, setPositionHistory] = useState<Position[]>([]);
   const [positionsTab, setPositionsTab] = useState<"open" | "history">("open");
+  const [aiStrategyRefresh, setAiStrategyRefresh] = useState(0);
   const [marksByContract, setMarksByContract] = useState<Map<string, number>>(
     () => new Map(),
   );
@@ -914,9 +916,11 @@ export default function PracticeBrokerDesk({
     busy,
     canSubmit,
     accountTradingLocked,
+    accountId,
     balanceUsdt,
     onOpen: () => void onOpen(),
     onOpenSide: (s) => void onOpen(s),
+    onStrategyArmed: () => setAiStrategyRefresh((n) => n + 1),
     fmtQty,
     fmtPrice,
     fmtSigned,
@@ -1058,6 +1062,8 @@ export default function PracticeBrokerDesk({
         {isDesktop === null && (
           <div className="min-h-0 flex-1 bg-[#09090b]" aria-busy="true" />
         )}
+
+        <MyAiStrategiesStrip lang={lang} refreshKey={aiStrategyRefresh} />
 
         {isDesktop === true && (
           <WorkspaceHost showToolbar enableMarketGateway={false} />

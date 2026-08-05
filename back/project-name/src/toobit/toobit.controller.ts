@@ -188,6 +188,22 @@ export class ToobitController {
     return this.catalog.syncMarkets();
   }
 
+  @Post('admin/markets/futures/enrich-icons')
+  @ApiOperation({
+    summary:
+      'Admin: fill futures logos via CoinGecko + DeepSeek/OpenRouter (skips iconCustom)',
+  })
+  enrichFuturesIcons(
+    @Body()
+    body?: { limit?: number; useAi?: boolean; assetClass?: string },
+  ) {
+    return this.catalog.enrichFuturesIcons({
+      limit: body?.limit,
+      useAi: body?.useAi,
+      assetClass: body?.assetClass,
+    });
+  }
+
   @Get('admin/futures-markets/:symbol')
   @ApiOperation({ summary: 'Admin: futures market detail for editing' })
   futuresMarketDetail(@Param('symbol') symbol: string) {

@@ -74,6 +74,17 @@ export class IntelligenceController {
     return this.intel.getInsights(req.user.id);
   }
 
+  @Get('portfolio-ai')
+  @ApiOperation({
+    summary: 'Alias hint — use POST /ai/portfolio/intelligence for LLM portfolio',
+  })
+  portfolioAiHint() {
+    return {
+      endpoint: 'POST /ai/portfolio/intelligence',
+      note: 'LLM Portfolio Intelligence (summary, risk, diversification, suggestions)',
+    };
+  }
+
   @Get('calendar')
   @ApiOperation({ summary: 'Daily PnL calendar' })
   calendar(

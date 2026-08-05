@@ -5,6 +5,7 @@ import ChartWidget from "../widgets/ChartWidget";
 import OrderBookWidget from "../widgets/OrderBookWidget";
 import TradesWidget from "../widgets/TradesWidget";
 import MoversWidget from "../widgets/MoversWidget";
+import CoinInfoWidget from "../widgets/CoinInfoWidget";
 import TicketWidget from "../widgets/TicketWidget";
 import PositionsWidget from "../widgets/PositionsWidget";
 import {
@@ -53,11 +54,21 @@ export function ensureDefaultWidgetsRegistered() {
 
   registerWidget({
     id: "movers",
-    title: "Movers",
+    title: "Market Scanner",
     component: MoversWidget,
     minWidth: 220,
     minHeight: 240,
     category: "market",
+  });
+
+  registerWidget({
+    id: "coininfo",
+    title: "Coin Info",
+    component: CoinInfoWidget,
+    minWidth: 240,
+    minHeight: 280,
+    category: "market",
+    description: "Coin fundamentals + trading rules",
   });
 
   registerWidget({

@@ -73,6 +73,11 @@ const nav: NavItem[] = [
     roles: ["super_admin", "admin"],
   },
   {
+    href: "/adminpanel/ai-knowledge",
+    label: "AI Knowledge RAG",
+    roles: ["super_admin", "admin"],
+  },
+  {
     href: "/adminpanel/trades",
     label: "Trades",
     roles: ["super_admin", "admin"],

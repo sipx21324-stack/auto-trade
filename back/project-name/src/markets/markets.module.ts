@@ -26,7 +26,7 @@ import { ToobitFuturesTicker } from '../toobit/toobit-futures-ticker.entity';
     BingxModule,
     MexcModule,
     forwardRef(() => ToobitModule),
-    AiModule,
+    forwardRef(() => AiModule),
   ],
   providers: [BrokerMarketService, CoinInfoService],
   controllers: [MarketsController, MarketsAdminController],

@@ -91,9 +91,11 @@ export type DeskRuntime = {
   busy: boolean;
   canSubmit: boolean;
   accountTradingLocked: boolean;
+  accountId: number | null;
   balanceUsdt: number;
   onOpen: () => void;
   onOpenSide: (side: "long" | "short") => void;
+  onStrategyArmed?: () => void;
   fmtQty: (n: number, max?: number) => string;
   fmtPrice: (n: number) => string;
   fmtSigned: (n: number, max?: number) => string;

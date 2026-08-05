@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import axios, { AxiosError } from 'axios';
+import axios, { AxiosError, type AxiosInstance } from 'axios';
 import type { OpenRouterResponse } from './dto/ai.dto';
 
 export type AiProvider = 'deepseek' | 'openrouter';
@@ -18,6 +18,8 @@ export class OpenRouterService {
   private readonly defaultModel: string;
   private readonly siteName: string;
   private readonly siteUrl: string;
+  /** Bypass broken HTTP(S)_PROXY env (Cursor sandbox / stale local proxies). */
+  private readonly http: AxiosInstance;
 
   constructor(private readonly config: ConfigService) {
     const deepseekKey = (
@@ -26,8 +28,30 @@ export class OpenRouterService {
     const openrouterKey = (
       this.config.get<string>('OPENROUTER_API_KEY') ?? ''
     ).trim();
+    const prefer = (
+      this.config.get<string>('AI_PROVIDER') ?? ''
+    )
+      .trim()
+      .toLowerCase();
 
-    if (deepseekKey) {
+    const useOpenRouter =
+      prefer === 'openrouter'
+        ? Boolean(openrouterKey)
+        : prefer === 'deepseek'
+          ? false
+          : !deepseekKey && Boolean(openrouterKey);
+
+    if (useOpenRouter && openrouterKey) {
+      this.provider = 'openrouter';
+      this.apiKey = openrouterKey;
+      this.baseUrl = (
+        this.config.get<string>('OPENROUTER_BASE_URL') ??
+        'https://openrouter.ai/api/v1'
+      ).replace(/\/$/, '');
+      this.defaultModel =
+        this.config.get<string>('OPENROUTER_MODEL') ??
+        'deepseek/deepseek-v4-flash-0731';
+    } else if (deepseekKey) {
       this.provider = 'deepseek';
       this.apiKey = deepseekKey;
       this.baseUrl = (
@@ -44,7 +68,8 @@ export class OpenRouterService {
         'https://openrouter.ai/api/v1'
       ).replace(/\/$/, '');
       this.defaultModel =
-        this.config.get<string>('OPENROUTER_MODEL') ?? 'tencent/hy3';
+        this.config.get<string>('OPENROUTER_MODEL') ??
+        'deepseek/deepseek-v4-flash-0731';
     }
 
     this.siteName = this.config.get<string>('OPENROUTER_SITE_NAME', 'CELORAX');
@@ -52,6 +77,13 @@ export class OpenRouterService {
       'OPENROUTER_SITE_URL',
       'http://localhost:3000',
     );
+
+    this.http = axios.create({
+      timeout: 120_000,
+      proxy: false,
+      // Don't inherit process HTTP_PROXY / HTTPS_PROXY (often points at a dead local port).
+      transitional: { clarifyTimeoutError: true },
+    });
 
     if (!this.apiKey) {
       this.logger.warn(
@@ -124,15 +156,39 @@ export class OpenRouterService {
   }
 
   async chat(
-    messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
+    messages: Array<{
+      role: 'system' | 'user' | 'assistant' | 'tool';
+      content: string | null;
+      tool_call_id?: string;
+      tool_calls?: Array<{
+        id: string;
+        type: 'function';
+        function: { name: string; arguments: string };
+      }>;
+    }>,
     options: {
       model?: string;
       maxTokens?: number;
       temperature?: number;
       responseFormat?: { type: 'json_object' | 'text' };
+      tools?: Array<{
+        type: 'function';
+        function: {
+          name: string;
+          description: string;
+          parameters: Record<string, unknown>;
+        };
+      }>;
+      toolChoice?: 'auto' | 'none' | 'required';
     } = {},
   ): Promise<{
     content: string;
+    toolCalls: Array<{
+      id: string;
+      type: 'function';
+      function: { name: string; arguments: string };
+    }>;
+    finishReason: string | null;
     usage: {
       promptTokens: number;
       completionTokens: number;
@@ -149,7 +205,7 @@ export class OpenRouterService {
     const temperature = options.temperature ?? 0.3;
 
     this.logger.log(
-      `${this.provider} request → model=${model}, messages=${messages.length}, maxTokens=${maxTokens}`,
+      `${this.provider} request → model=${model}, messages=${messages.length}, maxTokens=${maxTokens}, tools=${options.tools?.length ?? 0}`,
     );
 
     const body: Record<string, unknown> = {
@@ -161,6 +217,10 @@ export class OpenRouterService {
 
     if (options.responseFormat) {
       body.response_format = options.responseFormat;
+    }
+    if (options.tools?.length) {
+      body.tools = options.tools;
+      body.tool_choice = options.toolChoice ?? 'auto';
     }
 
     const headers: Record<string, string> = {
@@ -174,30 +234,43 @@ export class OpenRouterService {
 
     try {
       const startTime = Date.now();
-      const res = await axios.post<OpenRouterResponse>(
+      const res = await this.http.post<OpenRouterResponse>(
         this.chatCompletionsUrl(),
         body,
         {
           headers,
           timeout: 120_000,
+          proxy: false,
         },
       );
 
       const elapsed = Date.now() - startTime;
       const data = res.data;
       const choice = data.choices?.[0];
-      const content = this.extractMessageContent(choice?.message);
+      const toolCalls = choice?.message?.tool_calls ?? [];
+      const content = this.extractMessageContent(
+        choice?.message
+          ? {
+              content: choice.message.content ?? undefined,
+              reasoning: choice.message.reasoning,
+              reasoning_content: choice.message.reasoning_content,
+            }
+          : undefined,
+      );
+      const finishReason = choice?.finish_reason ?? null;
 
-      if (!content) {
+      if (!content && !toolCalls.length) {
         throw new Error(`Empty response from ${this.provider} (model: ${model})`);
       }
 
       this.logger.log(
-        `${this.provider} response ← model=${data.model}, tokens=${data.usage?.total_tokens ?? '?'}, elapsed=${elapsed}ms`,
+        `${this.provider} response ← model=${data.model}, tokens=${data.usage?.total_tokens ?? '?'}, finish=${finishReason}, tools=${toolCalls.length}, elapsed=${elapsed}ms`,
       );
 
       return {
-        content,
+        content: content || '',
+        toolCalls,
+        finishReason,
         usage: {
           promptTokens: data.usage?.prompt_tokens ?? 0,
           completionTokens: data.usage?.completion_tokens ?? 0,
@@ -276,9 +349,10 @@ export class OpenRouterService {
     }
 
     try {
-      const res = await axios.get(`${this.baseUrl}/models`, {
+      const res = await this.http.get(`${this.baseUrl}/models`, {
         headers: { Authorization: `Bearer ${this.apiKey}` },
         timeout: 10_000,
+        proxy: false,
       });
       const models =
         (

@@ -1,14 +1,61 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
+import { randomUUID } from 'crypto';
 import { Repository } from 'typeorm';
 import { OpenRouterService } from './openrouter.service';
 import { AiCreditsService } from './ai-credits.service';
 import { QuantService } from '../quant/quant.service';
 import { RedisService } from '../redis/redis.service';
+import { NewsService } from '../news/news.service';
+import { KnowledgeService } from './vector/knowledge.service';
+import { McpToolsService } from './mcp/mcp-tools.service';
+import { ModelRouterService } from './model-router.service';
+import { detectCopilotTask } from './detect-task';
 import { AiAnalysis } from './ai-analysis.entity';
 import type { QuantSnapshot } from '../quant/dto/quant-analysis.dto';
 import type { AiTradingAnalysis } from './dto/ai.dto';
+
+const SESSION_TTL_SEC = 60 * 60 * 6; // 6h
+const SESSION_MAX_TURNS = 16;
+
+export type CopilotCard =
+  | {
+      type: 'insight';
+      id: string;
+      symbol: string;
+      title: string;
+      summary: string;
+      price?: number | null;
+      changePct?: number | null;
+      cta?: { label: string; href: string };
+    }
+  | {
+      type: 'guide';
+      id: string;
+      title: string;
+      summary: string;
+      href?: string;
+    };
+
+export type CopilotChatResult = {
+  sessionId: string;
+  reply: string;
+  model: string;
+  tokens: number;
+  suggestions: string[];
+  cards: CopilotCard[];
+  symbol: string;
+  toolsUsed: string[];
+  ragHits: number;
+  routedTask?: string;
+  pendingAction?: {
+    type: 'ai_trader' | 'place_order' | 'cancel_order';
+    instruction?: string;
+    preview: Record<string, unknown>;
+    totpRequired?: boolean;
+  } | null;
+};
 
 const SYSTEM_PROMPT = `You are a professional cryptocurrency quantitative analyst AI. You analyze market data provided as structured JSON and produce precise trading assessments.
 
@@ -83,6 +130,10 @@ export class AiService {
     private readonly redis: RedisService,
     @InjectRepository(AiAnalysis)
     private readonly analysisRepo: Repository<AiAnalysis>,
+    private readonly knowledge: KnowledgeService,
+    private readonly mcp: McpToolsService,
+    private readonly modelRouter: ModelRouterService,
+    @Optional() private readonly news?: NewsService,
   ) {}
 
   /**
@@ -534,6 +585,7 @@ Generate a Popular Pick plus 4 starter AI strategies tailored to this market.`;
 
   /**
    * Chat with AI using quant context — free-form Q&A.
+   * Kept for backward compatibility; prefer `copilotChat`.
    */
   async chat(
     message: string,
@@ -542,28 +594,500 @@ Generate a Popular Pick plus 4 starter AI strategies tailored to this market.`;
     model?: string,
     maxTokens?: number,
   ): Promise<{ response: string; model: string; tokens: number }> {
-    const snapshot = await this.quantService.buildSnapshot(symbol, resolution);
+    const out = await this.copilotChat({
+      message,
+      symbol,
+      resolution,
+      model,
+      maxTokens,
+    });
+    return {
+      response: out.reply,
+      model: out.model,
+      tokens: out.tokens,
+    };
+  }
 
-    const contextPrompt = `Current market context for ${symbol} @ ${resolution}m:
-${JSON.stringify(this.buildCompactSnapshot(snapshot), null, 2)}
+  /** BingX-style copilot: Redis memory + RAG (Qdrant) + MCP tools + cards. */
+  async copilotChat(opts: {
+    message: string;
+    symbol?: string;
+    resolution?: string;
+    model?: string;
+    maxTokens?: number;
+    sessionId?: string;
+    locale?: string;
+    reset?: boolean;
+    /** Authenticated user from JWT — enables wallet/position MCP tools */
+    user?: import('../user/user.entity').User | null;
+  }): Promise<CopilotChatResult> {
+    const symbol = (opts.symbol || 'btc_usdt').trim() || 'btc_usdt';
+    const resolution = opts.resolution || '5';
+    const sessionId =
+      opts.sessionId?.trim() ||
+      `copilot:${randomUUID().replace(/-/g, '').slice(0, 16)}`;
+    const sessionKey = `ai:copilot:session:${sessionId}`;
 
-User question: ${message}`;
+    if (opts.reset) {
+      await this.redis.set(sessionKey, '[]', SESSION_TTL_SEC);
+    }
 
-    const response = await this.openRouter.prompt(
-      `You are a professional crypto trading AI assistant. You have access to real-time market data. Answer the user's question based on the current market context provided. Be concise and actionable. Reply in the same language the user writes in.`,
-      contextPrompt,
-      {
-        model,
-        maxTokens: maxTokens ?? 2048,
+    type Turn = { role: 'user' | 'assistant'; content: string };
+    let history: Turn[] = [];
+    try {
+      const raw = await this.redis.get(sessionKey);
+      if (raw) history = JSON.parse(raw) as Turn[];
+      if (!Array.isArray(history)) history = [];
+    } catch {
+      history = [];
+    }
+
+    const userMsg = opts.message.trim();
+    const [snapshot, cards, liveBits, ragBlock] = await Promise.all([
+      this.quantService.buildSnapshot(symbol, resolution).catch(() => null),
+      this.buildCopilotCards(symbol, resolution, opts.locale),
+      this.collectLiveContext(symbol),
+      this.knowledge.ragContext(userMsg, opts.locale).catch(() => ''),
+    ]);
+
+    const compact = snapshot
+      ? this.buildCompactSnapshot(snapshot)
+      : { note: 'quant snapshot unavailable' };
+
+    const localeHint =
+      opts.locale === 'fa'
+        ? 'Reply in Persian (فارسی).'
+        : opts.locale === 'en'
+          ? 'Reply in English.'
+          : 'Reply in the same language the user writes in.';
+
+    const authHint = opts.user?.id
+      ? `User is logged in (id=${opts.user.id}). You MAY call wallet/position tools.`
+      : `User is NOT logged in. For wallet/positions/orders, tell them to sign in — do not invent balances.`;
+
+    const system = `You are CELORAX AI Copilot — a professional trading assistant for a crypto & TradFi exchange (like BingX AI Bingo).
+${localeHint}
+${authHint}
+Be concise, actionable, and honest about risk. Never invent fills or wallet balances.
+MCP tools include: market/news/knowledge, wallet/positions, portfolio_intelligence, ai_trader, run_lean_pipeline, optimize_strategy, quant_agent, marketplace_*.
+- Portfolio questions → portfolio_intelligence
+- "Buy 100 USDT BTC" → ai_trader (preview first; confirm=true only after user OK; DEMO only)
+- Build/backtest strategy → run_lean_pipeline; improve → optimize_strategy; full research → quant_agent
+- Share strategies → marketplace_publish / marketplace_list
+place_order / cancel_order / ai_trader confirm: only after explicit user approval.
+Prefer knowledge-base (incl. news RAG) for fees, deposits, KYC, headlines.
+When helpful, end with 1 short follow-up question.`;
+
+    const contextBlock = `LIVE CONTEXT
+symbol=${symbol} resolution=${resolution}m
+market=${JSON.stringify(compact)}
+extras=${JSON.stringify(liveBits)}
+${ragBlock ? `\nKNOWLEDGE BASE (RAG)\n${ragBlock}` : ''}`;
+
+    type ChatMsg = {
+      role: 'system' | 'user' | 'assistant' | 'tool';
+      content: string | null;
+      tool_call_id?: string;
+      tool_calls?: Array<{
+        id: string;
+        type: 'function';
+        function: { name: string; arguments: string };
+      }>;
+    };
+
+    const messages: ChatMsg[] = [
+      { role: 'system', content: system },
+      { role: 'system', content: contextBlock },
+      ...history.slice(-SESSION_MAX_TURNS).map((t) => ({
+        role: t.role as 'user' | 'assistant',
+        content: t.content,
+      })),
+      { role: 'user', content: userMsg },
+    ];
+
+    const tools = this.mcp.asOpenAiTools();
+    const toolsUsed: string[] = [];
+    let totalTokens = 0;
+    const routedTask = detectCopilotTask(userMsg);
+    const routedModel =
+      opts.model || this.modelRouter.resolve(routedTask);
+    let modelUsed = routedModel;
+    let reply = '';
+    let pendingAction: CopilotChatResult['pendingAction'] = null;
+
+    // Agent loop: model may request MCP tools up to 4 rounds
+    for (let round = 0; round < 4; round++) {
+      const response = await this.openRouter.chat(messages, {
+        model: routedModel,
+        maxTokens: opts.maxTokens ?? 1200,
         temperature: 0.4,
-      },
+        tools: round < 3 ? tools : undefined,
+        toolChoice: round < 3 ? 'auto' : 'none',
+      });
+      totalTokens += response.usage.totalTokens;
+      modelUsed = response.model;
+
+      if (response.toolCalls?.length) {
+        messages.push({
+          role: 'assistant',
+          content: response.content || null,
+          tool_calls: response.toolCalls,
+        });
+        for (const tc of response.toolCalls) {
+          toolsUsed.push(tc.function.name);
+          const result = await this.mcp.call(
+            tc.function.name,
+            tc.function.arguments,
+            { user: opts.user ?? null },
+          );
+          const pending = this.extractPendingAction(
+            tc.function.name,
+            tc.function.arguments,
+            result,
+          );
+          if (pending) pendingAction = pending;
+          messages.push({
+            role: 'tool',
+            tool_call_id: tc.id,
+            content: JSON.stringify(result).slice(0, 6000),
+          });
+        }
+        continue;
+      }
+
+      reply = (response.content || '').trim();
+      break;
+    }
+
+    if (!reply) {
+      reply =
+        opts.locale === 'fa'
+          ? 'نتوانستم پاسخ کامل بسازم. لطفاً سوال را دقیق‌تر بپرسید.'
+          : 'I could not complete a full answer. Please rephrase your question.';
+    }
+
+    history.push({ role: 'user', content: userMsg });
+    history.push({ role: 'assistant', content: reply });
+    history = history.slice(-SESSION_MAX_TURNS);
+    await this.redis.set(
+      sessionKey,
+      JSON.stringify(history),
+      SESSION_TTL_SEC,
     );
 
     return {
-      response: response.content,
-      model: response.model,
-      tokens: response.usage.totalTokens,
+      sessionId,
+      reply,
+      model: modelUsed,
+      tokens: totalTokens,
+      suggestions: this.defaultSuggestions(symbol, opts.locale),
+      cards,
+      symbol,
+      toolsUsed: [...new Set(toolsUsed)],
+      ragHits: ragBlock ? ragBlock.split('[KB').length - 1 : 0,
+      routedTask,
+      pendingAction,
     };
+  }
+
+  private extractPendingAction(
+    toolName: string,
+    argsRaw: string,
+    result: unknown,
+  ): CopilotChatResult['pendingAction'] {
+    if (
+      toolName !== 'ai_trader' &&
+      toolName !== 'place_order' &&
+      toolName !== 'cancel_order'
+    ) {
+      return null;
+    }
+    const r = (result || {}) as Record<string, unknown>;
+    const order = r.order as Record<string, unknown> | undefined;
+    const needsConfirm =
+      r.error === 'confirmation_required' ||
+      order?.status === 'preview' ||
+      r.confirmationRequired === true;
+    if (!needsConfirm && r.error !== 'totp_required') return null;
+
+    let args: Record<string, unknown> = {};
+    try {
+      args = JSON.parse(argsRaw || '{}') as Record<string, unknown>;
+    } catch {
+      args = {};
+    }
+
+    return {
+      type: toolName as 'ai_trader' | 'place_order' | 'cancel_order',
+      instruction: String(args.instruction || args.symbol || ''),
+      preview: {
+        ...(typeof r.preview === 'object' && r.preview
+          ? (r.preview as Record<string, unknown>)
+          : {}),
+        intent: r.intent,
+        risk: r.risk,
+        validation: r.validation,
+        args,
+      },
+      totpRequired:
+        r.error === 'totp_required' || Boolean(r.totpRequired),
+    };
+  }
+
+  /** Initial panel payload (cards + chips) without spending an LLM turn. */
+  async copilotBootstrap(opts?: {
+    symbol?: string;
+    resolution?: string;
+    locale?: string;
+    sessionId?: string;
+  }): Promise<{
+    sessionId: string;
+    greeting: string;
+    suggestions: string[];
+    cards: CopilotCard[];
+    symbol: string;
+    configured: boolean;
+  }> {
+    const symbol = opts?.symbol || 'btc_usdt';
+    const resolution = opts?.resolution || '5';
+    const sessionId =
+      opts?.sessionId?.trim() ||
+      `copilot:${randomUUID().replace(/-/g, '').slice(0, 16)}`;
+    const cards = await this.buildCopilotCards(symbol, resolution, opts?.locale);
+    const fa = opts?.locale === 'fa';
+    return {
+      sessionId,
+      greeting: fa
+        ? 'آخرین داده‌های داغ بازار را آماده کردم — فرصت‌ها اینجاست، نگاهی بینداز.'
+        : "I've pulled together the latest hot asset data — opportunities are ready, take a look.",
+      suggestions: this.defaultSuggestions(symbol, opts?.locale),
+      cards,
+      symbol,
+      configured: this.openRouter.isConfigured,
+    };
+  }
+
+  private defaultSuggestions(symbol: string, locale?: string): string[] {
+    const base = symbol.replace(/_usdt$/i, '').toUpperCase() || 'BTC';
+    if (locale === 'fa') {
+      return [
+        `تحلیل تکنیکال ${base}`,
+        'موجودی ولت من چقدره؟',
+        'پوزیشن‌هامو بررسی کن',
+        'با ایچیموکو استراتژی بساز و بک‌تست بگیر',
+      ];
+    }
+    return [
+      `check ${base} technical setup`,
+      'What is my wallet balance?',
+      'Review my open positions',
+      'Build an Ichimoku strategy and backtest it',
+    ];
+  }
+
+  private async collectLiveContext(symbol: string): Promise<Record<string, unknown>> {
+    const out: Record<string, unknown> = { symbol };
+    if (!this.news) return out;
+    try {
+      const [fg, latest] = await Promise.all([
+        this.news.fearGreed().catch(() => null),
+        this.news.latest(3).catch(() => []),
+      ]);
+      if (fg) out.fearGreed = fg;
+      if (Array.isArray(latest) && latest.length) {
+        out.news = latest.slice(0, 3).map((a) => ({
+          title: a.title,
+          summary: String(a.summary || '').slice(0, 180),
+        }));
+      }
+    } catch {
+      /* optional */
+    }
+    return out;
+  }
+
+  private async buildCopilotCards(
+    symbol: string,
+    resolution: string,
+    locale?: string,
+  ): Promise<CopilotCard[]> {
+    const fa = locale === 'fa';
+    const cards: CopilotCard[] = [];
+    try {
+      const latest = await this.getLatest(symbol, resolution);
+      const analysis = latest?.analysis as AiTradingAnalysis | null | undefined;
+      if (analysis) {
+        const label = symbol.replace(/_/g, '/').toUpperCase();
+        let summary =
+          analysis.marketStructure ||
+          analysis.expectedMove ||
+          analysis.reasoning ||
+          (fa
+            ? 'آخرین ارزیابی کمی هوش مصنوعی.'
+            : 'Latest quantitative AI assessment.');
+        if (summary.trim().startsWith('{')) {
+          summary =
+            analysis.marketStructure ||
+            analysis.momentumAnalysis ||
+            `${analysis.signal} · ${fa ? 'اطمینان' : 'confidence'} ${analysis.confidence}%`;
+        }
+        cards.push({
+          type: 'insight',
+          id: `insight-${symbol}`,
+          symbol: label,
+          title: fa
+            ? `${label} · سیگنال AI: ${analysis.signal}`
+            : `${label} · AI ${analysis.signal}`,
+          summary: String(summary).slice(0, 220),
+          price: analysis.entryPrice ?? analysis.priceTarget ?? null,
+          changePct: null,
+          cta: {
+            label: fa ? 'باز کردن معاملات' : 'Open now',
+            href: `/futures?symbol=${encodeURIComponent(
+              symbol.replace(/_/g, '-').toUpperCase(),
+            )}`,
+          },
+        });
+      }
+    } catch {
+      /* ignore */
+    }
+
+    if (this.news) {
+      try {
+        const trending = await this.news.trending(1);
+        const a = Array.isArray(trending) ? trending[0] : null;
+        if (a?.title) {
+          cards.push({
+            type: 'insight',
+            id: `news-${a.id ?? '0'}`,
+            symbol: fa ? 'خبر' : 'NEWS',
+            title: a.title,
+            summary: (a.summary || a.title || '').slice(0, 200),
+            cta: {
+              label: fa ? 'ادامه مطلب' : 'Read',
+              href: '/intelligence',
+            },
+          });
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+
+    cards.push({
+      type: 'guide',
+      id: 'guide-deposit',
+      title: fa ? 'راهنمای واریز کریپتو' : 'Crypto Deposit Guide',
+      summary: fa
+        ? 'واریز آن‌چین مثل انتقال بانکی برای دارایی دیجیتال است — از کیف پول خود به آدرس CELORAX روی همان شبکه ارسال کنید.'
+        : "An on-chain deposit is like a bank transfer for digital assets — send from your wallet to your CELORAX address on the matching network.",
+      href: '/wallet',
+    });
+
+    cards.push({
+      type: 'guide',
+      id: 'guide-quant',
+      title: fa ? "آزمایشگاه استراتژی" : "Strategy Lab & backtest",
+      summary: fa
+        ? "استراتژی بساز، بک‌تست واقعی با Lean بگیر، بهینه‌سازی و Deploy Demo را از Strategy Lab انجام بده."
+        : "Build a strategy, run a real Lean backtest, optimize, and deploy to demo from Strategy Lab.",
+      href: '/intelligence/quant',
+    });
+
+    return cards.slice(0, 4);
+  }
+
+  listMcpTools() {
+    return this.mcp.listTools();
+  }
+
+  callMcpTool(
+    name: string,
+    args: Record<string, unknown>,
+    user?: import('../user/user.entity').User | null,
+  ) {
+    return this.mcp.call(name, args, { user: user ?? null });
+  }
+
+  /**
+   * Position AI: narrative review of open book + portfolio risk.
+   */
+  async reviewPositionsAi(opts: {
+    user: import('../user/user.entity').User;
+    locale?: string;
+  }) {
+    const data = await this.mcp.call('review_positions', {}, { user: opts.user });
+    if (
+      data &&
+      typeof data === 'object' &&
+      'error' in (data as Record<string, unknown>)
+    ) {
+      return data;
+    }
+
+    if (!this.openRouter.isConfigured) {
+      return {
+        data,
+        reply:
+          opts.locale === 'fa'
+            ? 'داده‌های پوزیشن آماده است؛ AI برای روایت فعال نیست.'
+            : 'Position data ready; AI narrative unavailable (no API key).',
+      };
+    }
+
+    const localeHint =
+      opts.locale === 'fa'
+        ? 'Reply in Persian (فارسی).'
+        : opts.locale === 'en'
+          ? 'Reply in English.'
+          : 'Reply in Persian if user is FA locale, else English.';
+
+    const res = await this.openRouter.chat(
+      [
+        {
+          role: 'system',
+          content: `You are CELORAX Position AI. ${localeHint}
+Given portfolio JSON, write a short review covering: per-trade approx PnL context (entry-based), portfolio risk, correlation, BTC/major exposure, 2-3 concrete suggestions.
+Be direct. No markdown tables. Max ~180 words.`,
+        },
+        {
+          role: 'user',
+          content: JSON.stringify(data).slice(0, 8000),
+        },
+      ],
+      { maxTokens: 700, temperature: 0.35 },
+    );
+
+    return {
+      data,
+      reply: (res.content || '').trim(),
+      model: res.model,
+      tokens: res.usage?.totalTokens ?? 0,
+    };
+  }
+
+  knowledgeStatus() {
+    return this.knowledge.status();
+  }
+
+  seedKnowledge(force = false) {
+    return this.knowledge.ensureSeeded(force);
+  }
+
+  upsertKnowledgeDocs(
+    docs: Array<{
+      title: string;
+      body: string;
+      locale?: 'fa' | 'en' | 'both';
+      tags?: string[];
+    }>,
+  ) {
+    return this.knowledge.upsertDocs(docs);
+  }
+
+  searchKnowledge(query: string, limit?: number) {
+    return this.knowledge.search(query, { limit });
   }
 
   async getLatest(symbol = 'btc_usdt', resolution = '5'): Promise<AiAnalysis | null> {

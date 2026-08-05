@@ -27,6 +27,7 @@ export class PositionService {
     @InjectRepository(Position)
     private readonly repo: Repository<Position>,
     private readonly accounts: AccountService,
+    @Inject(forwardRef(() => ToobitService))
     private readonly toobit: ToobitService,
     @Optional()
     @Inject(forwardRef(() => CopyTradeService))

@@ -517,6 +517,27 @@ export class AuthService {
     return { ok: true, totpEnabled: true };
   }
 
+  /**
+   * Verify TOTP for an already-authenticated user (trade confirms, sensitive AI actions).
+   * If 2FA is disabled, returns { ok: true, required: false }.
+   */
+  async verifyTotpForUser(userId: number, code?: string) {
+    const user = await this.users.findEntity(userId);
+    if (!user.totpEnabled || !user.totpSecret) {
+      return { ok: true, required: false, totpEnabled: false };
+    }
+    if (!code || !verifyTotp(decryptSecret(user.totpSecret), code)) {
+      throw new UnauthorizedException('Invalid authenticator code');
+    }
+    return { ok: true, required: true, totpEnabled: true };
+  }
+
+  /** Soft check used by MCP/AI trader before asking the UI for a code. */
+  async totpStatus(userId: number) {
+    const user = await this.users.findEntity(userId);
+    return { totpEnabled: Boolean(user.totpEnabled) };
+  }
+
   async disableTotp(userId: number, dto: TotpDisableDto) {
     const user = await this.users.findEntity(userId);
     if (user.password && dto.password) {

@@ -136,6 +136,21 @@ export class AuthController {
     return this.service.enableTotp(req.user.id, dto);
   }
 
+  @Post('totp/verify')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Verify TOTP for sensitive actions (AI trade confirm)' })
+  totpVerify(@Request() req: any, @Body() body: { code?: string }) {
+    return this.service.verifyTotpForUser(req.user.id, body?.code);
+  }
+
+  @Get('totp/status')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  totpStatus(@Request() req: any) {
+    return this.service.totpStatus(req.user.id);
+  }
+
   @Post('totp/disable')
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()

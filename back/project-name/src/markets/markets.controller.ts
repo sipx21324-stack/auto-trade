@@ -6,9 +6,17 @@ import {
   Patch,
   Post,
   Query,
+  UploadedFile,
   UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { FileInterceptor } from '@nestjs/platform-express';
+import {
+  ApiBearerAuth,
+  ApiConsumes,
+  ApiOperation,
+  ApiTags,
+} from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
@@ -88,14 +96,59 @@ export class MarketsAdminController {
     body: {
       displayName?: string | null;
       iconUrl?: string | null;
+      shortTagline?: string | null;
       description?: string | null;
+      descriptionFa?: string | null;
+      descriptionEn?: string | null;
       website?: string | null;
+      whitepaperUrl?: string | null;
+      twitterUrl?: string | null;
+      telegramUrl?: string | null;
+      explorerUrl?: string | null;
+      coingeckoId?: string | null;
       visible?: boolean;
       adminNote?: string | null;
       preferredVenue?: PreferredVenue;
+      syncCoinInfo?: boolean;
+      priceTickSize?: number | null;
+      pricePrecision?: number | null;
+      minTradeQty?: number | null;
+      qtyPrecision?: number | null;
+      minTradeValue?: number | null;
+      maxLeverage?: number | null;
+      fundingIntervalHours?: number | null;
+      indexPriceSources?: string | null;
     },
   ) {
     return this.markets.updateMarket(key, body);
+  }
+
+  @Post('market/:key/sync-fundamentals')
+  @ApiOperation({
+    summary: 'Admin: sync Coin Info fundamentals from CoinGecko',
+  })
+  syncFundamentals(@Param('key') key: string) {
+    return this.markets.syncCoinFundamentals(key);
+  }
+
+  @Post('market/:key/ai-complete')
+  @ApiOperation({
+    summary: 'Admin: AI-complete coin meta (DeepSeek/OpenRouter) for this market',
+  })
+  aiCompleteMarket(@Param('key') key: string) {
+    return this.markets.aiCompleteMarket(key);
+  }
+
+  @Post('market/:key/icon')
+  @ApiConsumes('multipart/form-data')
+  @UseInterceptors(FileInterceptor('file'))
+  @ApiOperation({ summary: 'Admin: upload market logo (broker_markets)' })
+  marketIcon(
+    @Param('key') key: string,
+    @UploadedFile()
+    file: { buffer: Buffer; originalname: string; mimetype?: string },
+  ) {
+    return this.markets.saveMarketIcon(key, file);
   }
 
   @Post('market/:key/reload-quotes')
@@ -105,6 +158,18 @@ export class MarketsAdminController {
   })
   reloadQuotes(@Param('key') key: string) {
     return this.markets.reloadQuotesByCanonicalKey(key);
+  }
+
+  @Post('futures/enrich-icons')
+  @ApiOperation({
+    summary:
+      'Admin: fill missing/broken futures logos on broker_markets (CoinGecko + AI)',
+  })
+  enrichFuturesIcons(@Body() body?: { limit?: number; useAi?: boolean }) {
+    return this.markets.enrichFuturesIcons({
+      limit: body?.limit ?? 40,
+      useAi: body?.useAi !== false,
+    });
   }
 
   @Post('coins/enrich-icons')
@@ -132,8 +197,16 @@ export class MarketsAdminController {
     body: {
       name?: string | null;
       iconUrl?: string | null;
+      shortTagline?: string | null;
       description?: string | null;
+      descriptionFa?: string | null;
+      descriptionEn?: string | null;
       website?: string | null;
+      whitepaperUrl?: string | null;
+      twitterUrl?: string | null;
+      telegramUrl?: string | null;
+      explorerUrl?: string | null;
+      coingeckoId?: string | null;
       manualLock?: boolean;
     },
   ) {

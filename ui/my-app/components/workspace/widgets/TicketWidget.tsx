@@ -40,10 +40,13 @@ function TicketWidget() {
       busy={desk.busy}
       canSubmit={desk.canSubmit}
       accountTradingLocked={desk.accountTradingLocked}
+      accountId={desk.accountId}
       onOpen={desk.onOpen}
       onOpenSide={desk.onOpenSide}
       futuresSymbol={desk.futuresSymbol}
       mark={desk.mark}
+      lang={desk.lang}
+      onStrategyArmed={desk.onStrategyArmed}
       fmtQty={desk.fmtQty}
       fmtPrice={desk.fmtPrice}
       labels={desk.labels.trade}

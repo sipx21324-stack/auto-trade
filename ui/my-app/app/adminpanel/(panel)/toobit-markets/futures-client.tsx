@@ -3,9 +3,8 @@
 import Link from "next/link";
 import { useEffect, useMemo, useState, useTransition } from "react";
 import {
-  aiCompleteCoins,
   backfillFuturesCandles,
-  enrichCoinIcons,
+  enrichFuturesIcons,
   fetchFuturesChartHealth,
   fetchToobitFuturesMarkets,
   reloadFuturesQuotes,
@@ -967,26 +966,60 @@ export function ToobitFuturesMarketsClient() {
   async function runEnrich() {
     setBusy("enrich");
     setMsg(null);
-    const res = await enrichCoinIcons(50);
+    setErr(null);
+    const res = await enrichFuturesIcons({ limit: 80, useAi: true });
     setBusy(null);
     if (!res.ok) {
       setErr(res.error);
       return;
     }
-    setMsg(`CoinGecko icons updated: ${JSON.stringify(res.data)}`);
+    const d = res.data as {
+      updated?: number;
+      scanned?: number;
+      processed?: number;
+      brokerUpdated?: number;
+      aiUsed?: number;
+      skipped?: number;
+      failed?: number;
+      remaining?: number;
+      model?: string | null;
+      note?: string;
+    };
+    setMsg(
+      `Icons: ${d?.updated ?? 0} saved` +
+        ` · scanned ${d?.scanned ?? 0}` +
+        (d?.skipped ? ` · kept ${d.skipped}` : "") +
+        (d?.remaining ? ` · left ~${d.remaining}` : "") +
+        (d?.failed ? ` · AI miss ${d.failed}` : "") +
+        (d?.note ? ` — ${d.note}` : "") +
+        " — دوباره بزن تا باقی‌مانده پر شود",
+    );
     load();
   }
 
   async function runAi() {
     setBusy("ai");
     setMsg(null);
-    const res = await aiCompleteCoins(12);
+    setErr(null);
+    const res = await enrichFuturesIcons({ limit: 80, useAi: true });
     setBusy(null);
     if (!res.ok) {
       setErr(res.error);
       return;
     }
-    setMsg(`AI coin info: ${JSON.stringify(res.data)}`);
+    const d = res.data as {
+      updated?: number;
+      brokerUpdated?: number;
+      remaining?: number;
+      model?: string | null;
+    };
+    setMsg(
+      `AI icons: saved ${d?.updated ?? 0}` +
+        (d?.brokerUpdated != null ? ` · list ${d.brokerUpdated}` : "") +
+        (d?.remaining ? ` · remaining ~${d.remaining}` : "") +
+        (d?.model ? ` · ${d.model}` : "") +
+        " — دوباره بزن تا باقی‌مانده پر شود",
+    );
     load();
   }
 
@@ -1042,7 +1075,7 @@ export function ToobitFuturesMarketsClient() {
             disabled={busy === "enrich"}
             className="rounded-lg border border-white/[.12] px-3 py-1.5 text-xs text-zinc-300 hover:bg-white/[.04] disabled:opacity-50"
           >
-            {busy === "enrich" ? "Icons…" : "Enrich logos"}
+            {busy === "enrich" ? "Icons…" : "Enrich logos (CG+AI)"}
           </button>
           <button
             type="button"
@@ -1050,7 +1083,7 @@ export function ToobitFuturesMarketsClient() {
             disabled={busy === "ai"}
             className="rounded-lg border border-violet-400/30 bg-violet-400/10 px-3 py-1.5 text-xs text-violet-100 hover:bg-violet-400/20 disabled:opacity-50"
           >
-            {busy === "ai" ? "AI…" : "AI complete"}
+            {busy === "ai" ? "AI…" : "AI icons (DeepSeek)"}
           </button>
           <button
             type="button"

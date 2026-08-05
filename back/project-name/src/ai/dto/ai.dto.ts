@@ -1,4 +1,4 @@
-import { IsString, IsOptional, IsNumber, IsEnum } from 'class-validator';
+import { IsString, IsOptional, IsNumber, IsEnum, IsBoolean } from 'class-validator';
 
 export enum ChatRole {
   USER = 'user',
@@ -33,6 +33,21 @@ export class AiChatRequestDto {
   @IsOptional()
   @IsString()
   model?: string;
+
+  /** Redis session id — multi-turn memory */
+  @IsOptional()
+  @IsString()
+  sessionId?: string;
+
+  /** fa | en | auto */
+  @IsOptional()
+  @IsString()
+  locale?: string;
+
+  /** Clear session before this turn */
+  @IsOptional()
+  @IsBoolean()
+  reset?: boolean;
 }
 
 export class AiAnalysisRequestDto {
@@ -108,7 +123,14 @@ export interface OpenRouterChoice {
   index: number;
   message: {
     role: string;
-    content: string;
+    content?: string | Array<{ type?: string; text?: string }> | null;
+    tool_calls?: Array<{
+      id: string;
+      type: 'function';
+      function: { name: string; arguments: string };
+    }>;
+    reasoning?: string;
+    reasoning_content?: string;
   };
   finish_reason: string;
 }

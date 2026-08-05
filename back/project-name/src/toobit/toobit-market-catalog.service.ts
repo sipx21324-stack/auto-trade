@@ -16,6 +16,7 @@ import { BingxService } from '../bingx/bingx.service';
 import { MexcService } from '../mexc/mexc.service';
 import { ToobitService } from './toobit.service';
 import { BrokerMarketService } from '../markets/broker-market.service';
+import { CoinInfoService } from '../markets/coin-info.service';
 import {
   classifyCryptoSector,
   type CryptoSectorId,
@@ -28,8 +29,18 @@ import { ToobitFuturesMarket } from './toobit-futures-market.entity';
 import { ToobitFuturesTicker } from './toobit-futures-ticker.entity';
 import { ToobitCandle } from './toobit-candle.entity';
 import { resolveMarketIconUrl } from './market-icon';
+import {
+  fetchCoinGeckoIcon,
+  probeIconUrl,
+  tradfiIconFallback,
+} from './icon-enrich';
 import { UpdateFuturesMarketDto } from './dto/update-futures-market.dto';
 import { RedisService } from '../redis/redis.service';
+import { OpenRouterService } from '../ai/openrouter.service';
+
+function iconEnrichDelay(ms: number) {
+  return new Promise((r) => setTimeout(r, ms));
+}
 
 export type MarketOverviewRow = {
   symbol: string;
@@ -67,6 +78,7 @@ export class ToobitMarketCatalogService implements OnModuleInit {
     private readonly toobit: ToobitService,
     private readonly mexc: MexcService,
     private readonly redis: RedisService,
+    private readonly ai: OpenRouterService,
     @InjectRepository(ToobitFuturesMarket)
     private readonly marketRepo: Repository<ToobitFuturesMarket>,
     @InjectRepository(ToobitFuturesTicker)
@@ -76,6 +88,8 @@ export class ToobitMarketCatalogService implements OnModuleInit {
     @Optional()
     @Inject(forwardRef(() => BrokerMarketService))
     private readonly brokers?: BrokerMarketService,
+    @Optional()
+    private readonly coins?: CoinInfoService,
   ) {}
 
   async onModuleInit() {
@@ -790,6 +804,17 @@ export class ToobitMarketCatalogService implements OnModuleInit {
       where: { symbol: detail.symbol },
     });
 
+    // Prefer broker_markets enriched coin + trading rules when available
+    let broker: Awaited<
+      ReturnType<BrokerMarketService['getDetail']>
+    > | null = null;
+    try {
+      const key = `fut:${detail.underlying}/${detail.quoteAsset || 'USDT'}`;
+      broker = (await this.brokers?.getDetail(key)) ?? null;
+    } catch {
+      broker = null;
+    }
+
     return {
       symbol: detail.symbol,
       status: detail.status,
@@ -803,10 +828,45 @@ export class ToobitMarketCatalogService implements OnModuleInit {
       isRwa: detail.isRwa,
       rwaType: detail.rwaType,
       assetClass: detail.assetClass,
-      displayName: detail.displayName,
-      iconUrl: detail.resolvedIconUrl,
-      description: detail.description,
-      website: detail.website,
+      displayName: detail.displayName ?? broker?.displayName ?? null,
+      iconUrl: detail.resolvedIconUrl ?? broker?.iconUrl ?? null,
+      description:
+        broker?.descriptionFa ||
+        broker?.description ||
+        detail.description ||
+        null,
+      descriptionFa: broker?.descriptionFa ?? null,
+      descriptionEn: broker?.descriptionEn ?? null,
+      shortTagline: broker?.shortTagline ?? null,
+      website: broker?.website ?? detail.website ?? null,
+      whitepaperUrl: broker?.whitepaperUrl ?? null,
+      twitterUrl: broker?.twitterUrl ?? null,
+      telegramUrl: broker?.telegramUrl ?? null,
+      explorerUrl: broker?.explorerUrl ?? null,
+      coinFundamentals: broker?.coinFundamentals ?? null,
+      tradingRules: broker?.tradingRules ?? {
+        contract: `${detail.underlying}${detail.quoteAsset}`,
+        contractType: 'Perpetual Futures',
+        settlementCurrency: detail.quoteAsset || 'USDT',
+        sourceOfIndexPrice: 'BINANCE, OKX, BYBIT',
+        pricePrecision: null,
+        minTickSize: null,
+        minTradeAmount: detail.contractMultiplier || null,
+        minTradeValue: 2,
+        qtyPrecision: null,
+        fundingIntervalHours: 8,
+        maxLeverage: 125,
+        contractMultiplier: detail.contractMultiplier,
+        inverse: detail.inverse,
+        unrealizedPnlFormula: {
+          long: 'Position size × (mark price − entry price)',
+          short: 'Position size × (entry price − mark price)',
+        },
+        closedPnlFormula: {
+          long: 'Position size × (avg close − entry price)',
+          short: 'Position size × (entry price − avg close)',
+        },
+      },
       last: tick?.last && tick.last > 0 ? tick.last : null,
       change24hPct:
         tick?.change24hPct != null && Number.isFinite(tick.change24hPct)
@@ -894,8 +954,253 @@ export class ToobitMarketCatalogService implements OnModuleInit {
     m.iconUrl = iconUrl;
     m.iconCustom = true;
     await this.marketRepo.save(m);
+    try {
+      await this.brokers?.applyFuturesIconEnrichment({
+        baseAsset: m.underlying,
+        toobitSymbol: m.symbol,
+        iconUrl,
+        force: true,
+      });
+    } catch (err) {
+      this.logger.warn(
+        `broker icon sync after upload ${symbol}: ${(err as Error).message}`,
+      );
+    }
     this.logger.log(`Futures icon uploaded for ${symbol}: ${iconUrl}`);
     return { symbol: m.symbol, iconUrl, iconCustom: true };
+  }
+
+  /**
+   * Fill missing / broken futures icons via CoinGecko + DeepSeek (OpenRouter).
+   * Writes to ToobitFuturesMarket AND BrokerMarket/CoinInfo (admin list source).
+   * Only updates rows where iconCustom=false so manual uploads are preserved.
+   */
+  async enrichFuturesIcons(opts?: {
+    limit?: number;
+    useAi?: boolean;
+    assetClass?: string;
+  }): Promise<{
+    scanned: number;
+    processed: number;
+    updated: number;
+    brokerUpdated: number;
+    aiUsed: number;
+    skipped: number;
+    failed: number;
+    remaining: number;
+    model: string | null;
+    samples: Array<{ symbol: string; iconUrl: string; source: string }>;
+    note: string;
+  }> {
+    const limit = Math.min(120, Math.max(1, Number(opts?.limit) || 40));
+    const useAi = opts?.useAi !== false;
+    const assetClassFilter = opts?.assetClass?.trim().toLowerCase() || null;
+
+    const qb = this.marketRepo
+      .createQueryBuilder('m')
+      .where('m.iconCustom = :fc', { fc: false })
+      .orderBy('m.symbol', 'ASC')
+      .take(500);
+    if (assetClassFilter) {
+      qb.andWhere('m.assetClass = :ac', { ac: assetClassFilter });
+    }
+    const candidates = await qb.getMany();
+
+    let updated = 0;
+    let brokerUpdated = 0;
+    let aiUsed = 0;
+    let skipped = 0;
+    let failed = 0;
+    let processed = 0;
+    const samples: Array<{ symbol: string; iconUrl: string; source: string }> =
+      [];
+    const needAi: ToobitFuturesMarket[] = [];
+
+    const persist = async (
+      m: ToobitFuturesMarket,
+      iconUrl: string,
+      source: string,
+      name?: string,
+    ) => {
+      m.iconUrl = iconUrl;
+      m.iconCustom = true;
+      if (name && !m.displayName?.trim()) m.displayName = name;
+      await this.marketRepo.save(m);
+      updated++;
+      try {
+        await this.coins?.upsertManual(m.underlying, {
+          iconUrl,
+          name: name || undefined,
+        });
+      } catch {
+        /* optional */
+      }
+      try {
+        const r = await this.brokers?.applyFuturesIconEnrichment({
+          baseAsset: m.underlying,
+          toobitSymbol: m.symbol,
+          iconUrl,
+          displayName: name,
+        });
+        brokerUpdated += r?.brokerUpdated ?? 0;
+      } catch (err) {
+        this.logger.warn(
+          `broker icon sync ${m.symbol}: ${(err as Error).message}`,
+        );
+      }
+      if (samples.length < 12) {
+        samples.push({ symbol: m.symbol, iconUrl, source });
+      }
+    };
+
+    for (const m of candidates) {
+      if (updated >= limit) break;
+      processed++;
+
+      if (m.assetClass === 'crypto' || m.assetClass === 'other') {
+        const cg = await fetchCoinGeckoIcon(m.underlying);
+        if (cg?.iconUrl && (await probeIconUrl(cg.iconUrl))) {
+          await persist(m, cg.iconUrl, 'coingecko', cg.name);
+          await iconEnrichDelay(280);
+          continue;
+        }
+      }
+
+      const tradfi = tradfiIconFallback(m.underlying, m.assetClass);
+      if (tradfi && (await probeIconUrl(tradfi))) {
+        await persist(m, tradfi, 'tradfi');
+        continue;
+      }
+
+      const current =
+        m.iconUrl || resolveMarketIconUrl(m.underlying, m.assetClass);
+      if (current && (await probeIconUrl(current))) {
+        // CDN already loads — still push into broker list so admin UI sees it
+        try {
+          const r = await this.brokers?.applyFuturesIconEnrichment({
+            baseAsset: m.underlying,
+            toobitSymbol: m.symbol,
+            iconUrl: current,
+          });
+          brokerUpdated += r?.brokerUpdated ?? 0;
+        } catch {
+          /* ignore */
+        }
+        skipped++;
+        continue;
+      }
+      needAi.push(m);
+    }
+
+    if (useAi && needAi.length && this.ai.isConfigured && updated < limit) {
+      const batchSize = 8;
+      for (let i = 0; i < needAi.length && updated < limit; i += batchSize) {
+        const batch = needAi.slice(i, i + batchSize);
+        const filled = await this.aiResolveIconsBatch(batch);
+        aiUsed += filled.aiCalls;
+        for (const hit of filled.results) {
+          if (updated >= limit) break;
+          const m = batch.find((x) => x.symbol === hit.symbol);
+          if (!m || !hit.iconUrl) {
+            failed++;
+            continue;
+          }
+          if (!(await probeIconUrl(hit.iconUrl))) {
+            failed++;
+            continue;
+          }
+          await persist(m, hit.iconUrl, 'ai', hit.name);
+        }
+        await iconEnrichDelay(400);
+      }
+    } else if (useAi && needAi.length && !this.ai.isConfigured) {
+      this.logger.warn(
+        'AI icon enrich skipped — OPENROUTER_API_KEY / DEEPSEEK_API_KEY missing',
+      );
+    }
+
+    const remaining = Math.max(
+      0,
+      candidates.length - updated - skipped,
+    );
+
+    return {
+      scanned: candidates.length,
+      processed,
+      updated,
+      brokerUpdated,
+      aiUsed,
+      skipped,
+      failed,
+      remaining,
+      model: this.ai.isConfigured ? this.ai.model : null,
+      samples,
+      note:
+        'Admin list reads BrokerMarket — icons are dual-written. Click Enrich again for remaining symbols (limit per run).',
+    };
+  }
+
+  private async aiResolveIconsBatch(
+    markets: ToobitFuturesMarket[],
+  ): Promise<{
+    aiCalls: number;
+    results: Array<{ symbol: string; iconUrl: string; name?: string }>;
+  }> {
+    const payload = markets.map((m) => ({
+      symbol: m.symbol,
+      underlying: m.underlying,
+      assetClass: m.assetClass,
+      quoteAsset: m.quoteAsset,
+    }));
+
+    try {
+      const res = await this.ai.chat(
+        [
+          {
+            role: 'system',
+            content:
+              'You enrich exchange market logos. Reply with strict JSON only. Prefer real HTTPS image URLs (CoinGecko assets.coingecko.com, flagcdn.com, or well-known CDNs). Never invent private URLs.',
+          },
+          {
+            role: 'user',
+            content: `Find logo icon URLs for these futures underlyings.
+Return JSON:
+{"items":[{"symbol":"EXACT_SYMBOL","iconUrl":"https://...","name":"optional display name","coingeckoId":"optional"}]}
+Markets:
+${JSON.stringify(payload)}`,
+          },
+        ],
+        {
+          maxTokens: 1200,
+          temperature: 0.1,
+          responseFormat: { type: 'json_object' },
+        },
+      );
+
+      const parsed = JSON.parse(res.content) as {
+        items?: Array<{
+          symbol?: string;
+          iconUrl?: string;
+          name?: string;
+        }>;
+      };
+      const results: Array<{ symbol: string; iconUrl: string; name?: string }> =
+        [];
+      for (const item of parsed.items ?? []) {
+        const symbol = String(item.symbol || '').trim().toUpperCase();
+        const iconUrl = String(item.iconUrl || '').trim();
+        if (!symbol || !/^https?:\/\//i.test(iconUrl)) continue;
+        results.push({
+          symbol,
+          iconUrl,
+          name: item.name?.trim() || undefined,
+        });
+      }
+      return { aiCalls: 1, results };
+    } catch (err) {
+      this.logger.warn(`AI icon batch failed: ${(err as Error).message}`);
+      return { aiCalls: 1, results: [] };
+    }
   }
 
   /**

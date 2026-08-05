@@ -22,9 +22,9 @@ async function adminFetch(path: string, init?: RequestInit) {
     });
     const body = await res.json().catch(() => null);
     if (!res.ok) {
-      const msg =
-        body?.message ?? body?.error ?? `Request failed (${res.status})`;
-      return { ok: false as const, error: String(msg) };
+      const raw = body?.message ?? body?.error ?? `Request failed (${res.status})`;
+      const msg = Array.isArray(raw) ? raw.join(", ") : String(raw);
+      return { ok: false as const, error: msg };
     }
     return { ok: true as const, data: body };
   } catch {
@@ -140,13 +140,22 @@ export type FuturesMarketRow = {
   closingEndTime: string | null;
   iconUrl?: string | null;
   displayName?: string | null;
+  shortTagline?: string | null;
   description?: string | null;
+  descriptionFa?: string | null;
+  descriptionEn?: string | null;
   website?: string | null;
+  whitepaperUrl?: string | null;
+  twitterUrl?: string | null;
+  telegramUrl?: string | null;
+  explorerUrl?: string | null;
+  coingeckoId?: string | null;
   visible?: boolean;
   iconCustom?: boolean;
   hasCustomName?: boolean;
   hasCustomIcon?: boolean;
   adminNote?: string | null;
+  aiEnrichedAt?: string | null;
   canonicalKey?: string;
   matchStatus?: MatchStatus;
   toobitSymbol?: string | null;
@@ -183,10 +192,80 @@ export type FuturesMarketsPayload = {
   contracts: FuturesMarketRow[];
 };
 
+export type CoinFundamentals = {
+  marketCapRank: number | null;
+  circulatingMarketCap: number | null;
+  fullyDilutedMarketCap: number | null;
+  marketDominance: number | null;
+  circulatingSupply: number | null;
+  maxSupply: number | null;
+  totalSupply: number | null;
+  ath: number | null;
+  atl: number | null;
+  genesisDate: string | null;
+  fundamentalsSyncedAt: string | null;
+};
+
+export type TradingRules = {
+  contract: string;
+  contractType: string;
+  settlementCurrency: string;
+  sourceOfIndexPrice: string;
+  pricePrecision: number | null;
+  minTickSize: number | null;
+  minTradeAmount: number | null;
+  minTradeValue: number | null;
+  qtyPrecision: number | null;
+  fundingIntervalHours: number;
+  maxLeverage: number;
+  contractMultiplier: number;
+  inverse: boolean;
+  unrealizedPnlFormula: { long: string; short: string };
+  closedPnlFormula: { long: string; short: string };
+};
+
 export type FuturesMarketDetail = FuturesMarketRow & {
-  resolvedIconUrl: string | null;
-  defaultIconUrl: string | null;
-  updatedAt: string | null;
+  resolvedIconUrl?: string | null;
+  defaultIconUrl?: string | null;
+  updatedAt?: string | null;
+  priceTickSize?: number | null;
+  pricePrecision?: number | null;
+  minTradeQty?: number | null;
+  qtyPrecision?: number | null;
+  minTradeValue?: number | null;
+  maxLeverage?: number | null;
+  fundingIntervalHours?: number | null;
+  indexPriceSources?: string | null;
+  coinFundamentals?: CoinFundamentals | null;
+  tradingRules?: TradingRules | null;
+  coin?: {
+    baseAsset: string;
+    name: string | null;
+    iconUrl: string | null;
+    shortTagline: string | null;
+    description: string | null;
+    descriptionFa: string | null;
+    descriptionEn: string | null;
+    website: string | null;
+    whitepaperUrl: string | null;
+    twitterUrl: string | null;
+    telegramUrl: string | null;
+    explorerUrl: string | null;
+    coingeckoId: string | null;
+    source: string;
+    manualLock: boolean;
+    marketCapRank?: number | null;
+    circulatingMarketCap?: number | null;
+    fullyDilutedMarketCap?: number | null;
+    marketDominance?: number | null;
+    circulatingSupply?: number | null;
+    maxSupply?: number | null;
+    totalSupply?: number | null;
+    ath?: number | null;
+    atl?: number | null;
+    genesisDate?: string | null;
+    fundamentalsSyncedAt?: string | null;
+  } | null;
 };
 
 export async function fetchToobitSpotMarkets(_opts?: { force?: boolean }) {
@@ -369,11 +448,28 @@ export async function updateFuturesMarket(
   body: {
     displayName?: string | null;
     iconUrl?: string | null;
+    shortTagline?: string | null;
     description?: string | null;
+    descriptionFa?: string | null;
+    descriptionEn?: string | null;
     website?: string | null;
+    whitepaperUrl?: string | null;
+    twitterUrl?: string | null;
+    telegramUrl?: string | null;
+    explorerUrl?: string | null;
+    coingeckoId?: string | null;
     visible?: boolean;
     adminNote?: string | null;
     preferredVenue?: Venue;
+    syncCoinInfo?: boolean;
+    priceTickSize?: number | null;
+    pricePrecision?: number | null;
+    minTradeQty?: number | null;
+    qtyPrecision?: number | null;
+    minTradeValue?: number | null;
+    maxLeverage?: number | null;
+    fundingIntervalHours?: number | null;
+    indexPriceSources?: string | null;
   },
 ) {
   const key = encodeURIComponent(symbolOrKey.trim());
@@ -400,6 +496,26 @@ export async function updateFuturesMarket(
   >;
 }
 
+export async function aiCompleteFuturesMarket(symbolOrKey: string) {
+  const key = encodeURIComponent(symbolOrKey.trim());
+  return adminFetch(`/markets/admin/market/${key}/ai-complete`, {
+    method: "POST",
+  }) as Promise<
+    | { ok: true; data: FuturesMarketDetail }
+    | { ok: false; error: string }
+  >;
+}
+
+export async function syncFuturesCoinFundamentals(symbolOrKey: string) {
+  const key = encodeURIComponent(symbolOrKey.trim());
+  return adminFetch(`/markets/admin/market/${key}/sync-fundamentals`, {
+    method: "POST",
+  }) as Promise<
+    | { ok: true; data: FuturesMarketDetail }
+    | { ok: false; error: string }
+  >;
+}
+
 export async function reloadFuturesQuotes(canonicalKey: string) {
   const key = encodeURIComponent(canonicalKey.trim());
   return adminFetch(`/markets/admin/market/${key}/reload-quotes`, {
@@ -421,22 +537,20 @@ export async function reloadFuturesQuotes(canonicalKey: string) {
 }
 
 export async function uploadFuturesMarketIcon(
-  symbol: string,
+  symbolOrKey: string,
   formData: FormData,
 ) {
   const token = await getAdminToken();
   if (!token) return { ok: false as const, error: "Not authenticated" };
-  const id = encodeURIComponent(symbol.trim().toUpperCase());
+  // Admin edit URLs use canonicalKey (e.g. fut:BTC/USDT), not exchange symbol.
+  const id = encodeURIComponent(symbolOrKey.trim());
   try {
-    const res = await fetch(
-      `${BACKEND_URL}/toobit/admin/futures-markets/${id}/icon`,
-      {
-        method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
-        body: formData,
-        cache: "no-store",
-      },
-    );
+    const res = await fetch(`${BACKEND_URL}/markets/admin/market/${id}/icon`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+      body: formData,
+      cache: "no-store",
+    });
     const data = await res.json().catch(() => null);
     if (!res.ok) {
       const msg =
@@ -453,6 +567,21 @@ export async function enrichCoinIcons(limit = 40) {
   return adminFetch("/markets/admin/coins/enrich-icons", {
     method: "POST",
     body: JSON.stringify({ limit }),
+  });
+}
+
+/** Futures catalog icons — writes to broker_markets (admin list source) */
+export async function enrichFuturesIcons(opts?: {
+  limit?: number;
+  useAi?: boolean;
+  assetClass?: string;
+}) {
+  return adminFetch("/markets/admin/futures/enrich-icons", {
+    method: "POST",
+    body: JSON.stringify({
+      limit: opts?.limit ?? 40,
+      useAi: opts?.useAi !== false,
+    }),
   });
 }
 

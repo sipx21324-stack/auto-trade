@@ -11,6 +11,7 @@ function MoversWidget() {
       <DeskMarketMovers
         activeSymbol={desk.futuresSymbol}
         onSelectSymbol={desk.onSelectSymbol}
+        lang={desk.lang}
         labels={{
           empty: desk.labels.market.moversEmpty,
           trading: desk.labels.market.trading,

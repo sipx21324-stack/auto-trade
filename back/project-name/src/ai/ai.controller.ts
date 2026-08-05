@@ -22,6 +22,10 @@ import {
 import { AiService } from './ai.service';
 import { OpenRouterService } from './openrouter.service';
 import { AiCreditsService } from './ai-credits.service';
+import { PortfolioIntelligenceService } from './portfolio-intelligence.service';
+import { AiTraderService } from './ai-trader.service';
+import { ModelRouterService } from './model-router.service';
+import { NewsRagService } from './vector/news-rag.service';
 import {
   AiChatRequestDto,
   AiAnalysisRequestDto,
@@ -30,11 +34,25 @@ import {
 } from './dto/ai.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { OptionalJwtGuard } from '../auth/guards/optional-jwt.guard';
-import { IsString } from 'class-validator';
+import { RolesGuard } from '../auth/guards/roles.guard';
+import { Roles } from '../auth/decorators/roles.decorator';
+import { IsBoolean, IsOptional, IsString } from 'class-validator';
 
 class ChargeCreditsDto {
   @IsString()
   packageId: string;
+}
+
+class AiTraderDto {
+  @IsString()
+  instruction: string;
+
+  @IsOptional()
+  @IsBoolean()
+  confirm?: boolean;
+
+  @IsOptional()
+  accountId?: number;
 }
 
 @ApiTags('ai')
@@ -46,6 +64,10 @@ export class AiController {
     private readonly aiService: AiService,
     private readonly openRouter: OpenRouterService,
     private readonly credits: AiCreditsService,
+    private readonly portfolioAi: PortfolioIntelligenceService,
+    private readonly aiTrader: AiTraderService,
+    private readonly modelRouter: ModelRouterService,
+    private readonly newsRag: NewsRagService,
   ) {}
 
   @Get('credits')
@@ -196,31 +218,224 @@ export class AiController {
   }
 
   @Post('chat')
-  @ApiOperation({ summary: 'Chat with AI using quant market context' })
+  @UseGuards(OptionalJwtGuard)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary:
+      'AI Copilot chat — multi-turn Redis memory + live market/news + wallet/Lean MCP',
+  })
   @ApiBody({ type: AiChatRequestDto })
-  async chat(@Body() body: AiChatRequestDto) {
+  async chat(
+    @Request() req: { user?: import('../user/user.entity').User },
+    @Body() body: AiChatRequestDto,
+  ) {
     if (!this.openRouter.isConfigured) {
       throw new HttpException(
-        'AI API key is not configured (set DEEPSEEK_API_KEY)',
+        'AI API key is not configured (set OPENROUTER_API_KEY or DEEPSEEK_API_KEY)',
         HttpStatus.SERVICE_UNAVAILABLE,
       );
     }
 
     try {
-      return await this.aiService.chat(
-        body.message,
-        body.symbol ?? 'btc_usdt',
-        body.resolution ?? '5',
-        body.model,
-        body.maxTokens,
-      );
+      const result = await this.aiService.copilotChat({
+        message: body.message,
+        symbol: body.symbol ?? 'btc_usdt',
+        resolution: body.resolution ?? '5',
+        model: body.model,
+        maxTokens: body.maxTokens,
+        sessionId: body.sessionId,
+        locale: body.locale,
+        reset: Boolean(body.reset),
+        user: req.user ?? null,
+      });
+      // Backward-compatible fields for older clients
+      return {
+        ...result,
+        response: result.reply,
+        authenticated: Boolean(req.user?.id),
+      };
     } catch (err) {
       this.logger.error(`Chat failed: ${(err as Error).message}`);
       throw new HttpException(
         `AI chat failed: ${(err as Error).message}`,
-        HttpStatus.INTERNAL_SERVER_ERROR,
+        HttpStatus.BAD_GATEWAY,
       );
     }
+  }
+
+  @Post('positions/review')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: 'Position AI — review open positions + portfolio risk narrative',
+  })
+  async positionsReview(
+    @Request() req: { user: import('../user/user.entity').User },
+    @Body() body?: { locale?: string },
+  ) {
+    try {
+      return await this.aiService.reviewPositionsAi({
+        user: req.user,
+        locale: body?.locale,
+      });
+    } catch (err) {
+      this.logger.error(`Position review failed: ${(err as Error).message}`);
+      throw new HttpException(
+        `Position review failed: ${(err as Error).message}`,
+        HttpStatus.BAD_GATEWAY,
+      );
+    }
+  }
+
+  @Post('portfolio/intelligence')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: 'Portfolio Intelligence — LLM summary / risk / diversification / suggestions',
+  })
+  portfolioIntelligence(
+    @Request() req: { user: import('../user/user.entity').User },
+    @Body() body?: { locale?: string },
+  ) {
+    return this.portfolioAi.analyze({
+      user: req.user,
+      locale: body?.locale ?? 'fa',
+    });
+  }
+
+  @Post('trader')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: 'AI Trader — NL instruction → validate → risk → DEMO order (confirm + optional TOTP)',
+  })
+  @ApiBody({ type: AiTraderDto })
+  trader(
+    @Request() req: { user: import('../user/user.entity').User },
+    @Body() body: AiTraderDto & { totpCode?: string },
+  ) {
+    return this.aiTrader.execute({
+      user: req.user,
+      instruction: body.instruction,
+      confirm: Boolean(body.confirm),
+      accountId: body.accountId,
+      totpCode: body.totpCode,
+    });
+  }
+
+  @Post('knowledge/upsert')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('super_admin', 'admin')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Admin: upsert articles/guides/rules into Qdrant RAG' })
+  async knowledgeUpsert(
+    @Body()
+    body: {
+      docs: Array<{
+        title: string;
+        body: string;
+        locale?: 'fa' | 'en' | 'both';
+        tags?: string[];
+      }>;
+    },
+  ) {
+    const docs = Array.isArray(body?.docs) ? body.docs : [];
+    if (!docs.length) {
+      throw new HttpException('docs[] required', HttpStatus.BAD_REQUEST);
+    }
+    const upserted = await this.aiService.upsertKnowledgeDocs(docs);
+    return { upserted };
+  }
+
+  @Get('models/router')
+  @ApiOperation({ summary: 'Multi-model router catalog (task → model)' })
+  modelRouterCatalog() {
+    return this.modelRouter.catalog();
+  }
+
+  @Post('knowledge/ingest-news')
+  @ApiOperation({ summary: 'Ingest latest news (+ guides) into Qdrant RAG' })
+  async ingestNews(@Body() body?: { limit?: number }) {
+    const guides = await this.newsRag.seedGuides();
+    const news = await this.newsRag.ingestLatestNews(body?.limit ?? 40);
+    return { guides, ...news };
+  }
+
+  @Get('copilot/bootstrap')
+  @ApiOperation({
+    summary: 'AI Copilot bootstrap — greeting, suggestion chips, AI cards',
+  })
+  async copilotBootstrap(
+    @Query('symbol') symbol?: string,
+    @Query('resolution') resolution?: string,
+    @Query('locale') locale?: string,
+    @Query('sessionId') sessionId?: string,
+  ) {
+    return this.aiService.copilotBootstrap({
+      symbol: symbol ?? 'btc_usdt',
+      resolution: resolution ?? '5',
+      locale,
+      sessionId,
+    });
+  }
+
+  @Get('mcp/tools')
+  @ApiOperation({ summary: 'List MCP tools available to the AI Gateway' })
+  listMcpTools() {
+    return { tools: this.aiService.listMcpTools() };
+  }
+
+  @Post('mcp/call')
+  @UseGuards(OptionalJwtGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Invoke an MCP tool (auth required for wallet tools)' })
+  @ApiBody({
+    schema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string' },
+        arguments: { type: 'object' },
+      },
+      required: ['name'],
+    },
+  })
+  callMcpTool(
+    @Request() req: { user?: import('../user/user.entity').User },
+    @Body() body: { name: string; arguments?: Record<string, unknown> },
+  ) {
+    return this.aiService.callMcpTool(
+      body.name,
+      body.arguments ?? {},
+      req.user ?? null,
+    );
+  }
+
+  @Get('knowledge/status')
+  @ApiOperation({ summary: 'Qdrant / RAG knowledge status' })
+  knowledgeStatus() {
+    return this.aiService.knowledgeStatus();
+  }
+
+  @Post('knowledge/seed')
+  @ApiOperation({ summary: 'Seed / re-index FAQ docs into Qdrant' })
+  seedKnowledge(@Body() body?: { force?: boolean }) {
+    return this.aiService.seedKnowledge(Boolean(body?.force));
+  }
+
+  @Post('knowledge/search')
+  @ApiOperation({ summary: 'Semantic search over knowledge base' })
+  @ApiBody({
+    schema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string' },
+        limit: { type: 'number' },
+      },
+      required: ['query'],
+    },
+  })
+  searchKnowledge(@Body() body: { query: string; limit?: number }) {
+    return this.aiService.searchKnowledge(body.query, body.limit);
   }
 
   @Post('desk-strategy')
@@ -306,6 +521,8 @@ export class AiController {
       configured: this.openRouter.isConfigured,
       model: this.openRouter.model,
       provider: this.openRouter.providerName,
+      knowledge: this.aiService.knowledgeStatus(),
+      mcpTools: this.aiService.listMcpTools().map((t) => t.function.name),
     };
   }
 }

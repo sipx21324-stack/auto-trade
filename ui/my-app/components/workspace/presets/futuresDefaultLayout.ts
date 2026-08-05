@@ -48,7 +48,13 @@ export const FUTURES_DEFAULT_LAYOUT: LayoutNode = {
                 {
                   id: "panel-movers",
                   widgetId: "movers",
-                  title: "Movers",
+                  title: "Scanner",
+                  closable: true,
+                },
+                {
+                  id: "panel-coininfo",
+                  widgetId: "coininfo",
+                  title: "Info",
                   closable: true,
                 },
               ],

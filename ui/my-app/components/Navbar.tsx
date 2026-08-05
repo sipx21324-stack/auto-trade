@@ -1363,6 +1363,11 @@ export default function Navbar({ user }: { user?: NavbarUser }) {
     },
     {
       type: "link",
+      href: "/market-scanner",
+      label: t(lang, "scanner.nav"),
+    },
+    {
+      type: "link",
       href: "/bonuses",
       label: t(lang, "nav.bonuses"),
     },

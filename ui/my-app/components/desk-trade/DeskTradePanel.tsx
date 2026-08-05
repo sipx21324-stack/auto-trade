@@ -47,10 +47,13 @@ type Props = {
   busy: boolean;
   canSubmit: boolean;
   accountTradingLocked: boolean;
+  accountId: number | null;
   onOpen: () => void;
   onOpenSide: (side: "long" | "short") => void;
   futuresSymbol: string;
   mark: number | null;
+  lang?: string;
+  onStrategyArmed?: () => void;
   fmtQty: (n: number, max?: number) => string;
   fmtPrice: (n: number) => string;
   labels: Record<string, string>;
@@ -90,9 +93,12 @@ export default function DeskTradePanel(props: Props) {
     busy,
     canSubmit,
     accountTradingLocked,
+    accountId,
     onOpenSide,
     futuresSymbol,
     mark,
+    lang,
+    onStrategyArmed,
     fmtQty,
     fmtPrice,
     labels,
@@ -152,9 +158,12 @@ export default function DeskTradePanel(props: Props) {
         <DeskAiStrategy
           symbol={futuresSymbol}
           mark={mark}
+          accountId={accountId}
           balanceUsdt={balanceUsdt}
+          lang={lang}
           onApply={onApplyStrategy}
           onSwitchToTrade={() => setTab("trade")}
+          onArmed={() => onStrategyArmed?.()}
           labels={{
             popular: labels.aiPopular,
             createNow: labels.aiCreateNow,

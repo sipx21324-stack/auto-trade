@@ -35,8 +35,9 @@ const QUOTES = [
 export function stripLeveragePrefix(base: string): string {
   return String(base || '')
     .toUpperCase()
-    .replace(/^1000/, '')
+    // Longer prefixes first — otherwise 1000000X becomes 000X via /^1000/
     .replace(/^1000000/, '')
+    .replace(/^1000/, '')
     .replace(/^1M/, '');
 }
 

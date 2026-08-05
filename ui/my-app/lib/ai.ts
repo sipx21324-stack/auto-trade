@@ -59,14 +59,64 @@ export interface AiAnalysisRecord {
 
 export interface AiChatResponse {
   response: string;
+  reply?: string;
   model: string;
   tokens: number;
+  sessionId?: string;
+  suggestions?: string[];
+  cards?: AiCopilotCard[];
+  symbol?: string;
+  toolsUsed?: string[];
+  ragHits?: number;
+  routedTask?: string;
+  pendingAction?: {
+    type: "ai_trader" | "place_order" | "cancel_order";
+    instruction?: string;
+    preview: Record<string, unknown>;
+    totpRequired?: boolean;
+  } | null;
 }
+
+export type AiCopilotCard =
+  | {
+      type: "insight";
+      id: string;
+      symbol: string;
+      title: string;
+      summary: string;
+      price?: number | null;
+      changePct?: number | null;
+      cta?: { label: string; href: string };
+    }
+  | {
+      type: "guide";
+      id: string;
+      title: string;
+      summary: string;
+      href?: string;
+    };
+
+export type AiCopilotBootstrap = {
+  sessionId: string;
+  greeting: string;
+  suggestions: string[];
+  cards: AiCopilotCard[];
+  symbol: string;
+  configured: boolean;
+};
 
 export interface AiStatus {
   configured: boolean;
   model: string;
   provider: string;
+  knowledge?: {
+    qdrantReady?: boolean;
+    collection?: string;
+    vectorSize?: number;
+    embeddingModel?: string;
+    usingFallbackEmbed?: boolean;
+  };
+  mcpTools?: string[];
 }
 
 export type EnsureAiAnalysisInput = {
@@ -118,22 +168,46 @@ export async function ensureAiAnalysis(
 }
 
 /**
- * Chat with AI using quant market context.
- * The AI has access to all current market indicators when answering.
+ * Chat with AI Copilot (multi-turn session + live context + cards).
  */
 export async function aiChat(
   message: string,
-  symbol = "btc_usdt",
-  resolution = "5",
-  model?: string,
-  maxTokens?: number,
+  opts?: {
+    symbol?: string;
+    resolution?: string;
+    model?: string;
+    maxTokens?: number;
+    sessionId?: string;
+    locale?: string;
+    reset?: boolean;
+  },
 ): Promise<AiChatResponse> {
   const res = await api.post<AiChatResponse>("/ai/chat", {
     message,
-    symbol,
-    resolution,
-    model,
-    maxTokens,
+    symbol: opts?.symbol ?? "btc_usdt",
+    resolution: opts?.resolution ?? "5",
+    model: opts?.model,
+    maxTokens: opts?.maxTokens,
+    sessionId: opts?.sessionId,
+    locale: opts?.locale,
+    reset: opts?.reset,
+  });
+  return res.data;
+}
+
+export async function fetchAiCopilotBootstrap(opts?: {
+  symbol?: string;
+  resolution?: string;
+  locale?: string;
+  sessionId?: string;
+}): Promise<AiCopilotBootstrap> {
+  const res = await api.get<AiCopilotBootstrap>("/ai/copilot/bootstrap", {
+    params: {
+      symbol: opts?.symbol ?? "btc_usdt",
+      resolution: opts?.resolution ?? "5",
+      locale: opts?.locale,
+      sessionId: opts?.sessionId,
+    },
   });
   return res.data;
 }

@@ -16,6 +16,7 @@ import { AccountModule } from '../account/account.module';
 import { BingxModule } from '../bingx/bingx.module';
 import { MarketsModule } from '../markets/markets.module';
 import { MexcModule } from '../mexc/mexc.module';
+import { AiModule } from '../ai/ai.module';
 
 @Module({
   imports: [
@@ -24,6 +25,7 @@ import { MexcModule } from '../mexc/mexc.module';
     BingxModule,
     MexcModule,
     forwardRef(() => MarketsModule),
+    forwardRef(() => AiModule),
     TypeOrmModule.forFeature([
       ToobitFuturesMarket,
       ToobitFuturesTicker,
