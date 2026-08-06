@@ -3,10 +3,16 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, useTransition } from "react";
-import { createAccount } from "@/app/(site)/account-actions";
-import { deposit } from "@/app/(site)/account-transactions-actions";
 import { Button } from "@/components/ui";
 import { api } from "@/lib/api-client";
+
+function apiErr(e: unknown, fallback: string) {
+  const msg = (e as { response?: { data?: { message?: string | string[] } } })
+    ?.response?.data?.message;
+  if (Array.isArray(msg)) return msg.join(", ") || fallback;
+  if (typeof msg === "string" && msg.trim()) return msg;
+  return fallback;
+}
 import {
   readStoredTradingAccountId,
   writeStoredTradingAccountId,
@@ -75,18 +81,23 @@ function FundForm({
 
   function handleDeposit() {
     setError(null);
-    const fd = new FormData();
-    fd.set("accountId", String(account.id));
-    fd.set("amount", amount);
+    const n = Number(amount);
+    if (!Number.isFinite(n) || n <= 0) {
+      setError(lang === "fa" ? "مبلغ معتبر وارد کن" : "Enter a valid amount");
+      return;
+    }
     startTransition(async () => {
-      const res = await deposit(undefined, fd);
-      if (res?.error) {
-        setError(res.error);
-        return;
+      try {
+        await api.post(`/accounts/${account.id}/deposit`, {
+          amount: n,
+          currency: account.currency || "USDT",
+        });
+        setAmount("");
+        router.refresh();
+        onDone();
+      } catch (e) {
+        setError(apiErr(e, "Deposit failed"));
       }
-      setAmount("");
-      router.refresh();
-      onDone();
     });
   }
 
@@ -284,23 +295,24 @@ export default function AccountSelector({
     setCreatingType(type);
     expectNewId.current = true;
     setPendingFundAccountId(-1);
-    const fd = new FormData();
-    fd.set(
-      "label",
-      type === "demo" ? t(lang, "account.demoLabel") : t(lang, "account.realLabel"),
-    );
-    fd.set("type", type);
-    fd.set("balance", "0");
     startTransition(async () => {
-      const res = await createAccount(undefined, fd);
-      if (res?.error) {
-        setError(res.error);
+      try {
+        await api.post("/accounts", {
+          label:
+            type === "demo"
+              ? t(lang, "account.demoLabel")
+              : t(lang, "account.realLabel"),
+          type,
+          balance: 0,
+          currency: "USDT",
+        });
+        startTransition(() => router.refresh());
+      } catch (e) {
+        setError(apiErr(e, "Failed to create account"));
         setCreatingType(null);
         expectNewId.current = false;
         setPendingFundAccountId(null);
-        return;
       }
-      startTransition(() => router.refresh());
     });
   }
 

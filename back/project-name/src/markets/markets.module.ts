@@ -14,6 +14,7 @@ import {
 } from './markets.controller';
 import { ToobitCandle } from '../toobit/toobit-candle.entity';
 import { ToobitFuturesTicker } from '../toobit/toobit-futures-ticker.entity';
+import { ToobitFuturesMarket } from '../toobit/toobit-futures-market.entity';
 
 @Module({
   imports: [
@@ -22,6 +23,7 @@ import { ToobitFuturesTicker } from '../toobit/toobit-futures-ticker.entity';
       CoinInfo,
       ToobitCandle,
       ToobitFuturesTicker,
+      ToobitFuturesMarket,
     ]),
     BingxModule,
     MexcModule,

@@ -10,7 +10,6 @@ import {
   Maximize2,
   Minimize2,
   Send,
-  Sparkles,
   X,
 } from "lucide-react";
 import {
@@ -127,6 +126,12 @@ export default function AiCopilotPanel({
 
   useEffect(() => setMounted(true), []);
 
+  useEffect(() => {
+    const onOpen = () => setOpen(true);
+    window.addEventListener("celorax:ai-bingo-open", onOpen);
+    return () => window.removeEventListener("celorax:ai-bingo-open", onOpen);
+  }, []);
+
   const bootstrap = useCallback(async () => {
     try {
       const data = await fetchAiCopilotBootstrap({
@@ -240,12 +245,13 @@ export default function AiCopilotPanel({
     }
   }
 
+  // Below site navbar (h-14) + 8px gap. z above Support FAB (90), below nav (200).
   const panel = (
     <div
-      className={`fixed z-[80] flex flex-col overflow-hidden border border-white/[0.1] bg-[#12141a]/95 shadow-2xl shadow-black/50 backdrop-blur-xl ${
+      className={`fixed z-[150] flex flex-col overflow-hidden border border-white/[0.1] bg-[#12141a]/95 shadow-2xl shadow-black/50 backdrop-blur-xl ${
         expanded
-          ? "inset-3 rounded-2xl sm:inset-6"
-          : "bottom-20 end-4 h-[min(640px,78dvh)] w-[min(380px,calc(100vw-2rem))] rounded-2xl sm:bottom-6 sm:end-6"
+          ? "inset-x-3 bottom-3 top-[calc(3.5rem+0.5rem)] rounded-2xl sm:inset-x-6 sm:bottom-6"
+          : "top-[calc(3.5rem+0.5rem)] end-3 h-[min(640px,calc(100dvh-3.5rem-1rem))] w-[min(380px,calc(100vw-1.5rem))] rounded-2xl"
       }`}
       dir={locale === "fa" ? "rtl" : "ltr"}
     >
@@ -392,14 +398,6 @@ export default function AiCopilotPanel({
 
   return (
     <>
-      <button
-        type="button"
-        onClick={() => setOpen(true)}
-        className="fixed bottom-24 start-4 z-[70] flex items-center gap-2 rounded-full bg-violet-600 px-4 py-2.5 text-sm font-semibold text-white shadow-lg shadow-violet-900/40 hover:bg-violet-500 sm:bottom-6 sm:start-6"
-      >
-        <Sparkles className="h-4 w-4" />
-        AI Bingo
-      </button>
       {open ? createPortal(panel, document.body) : null}
       <TradeConfirmModal
         open={Boolean(pending)}

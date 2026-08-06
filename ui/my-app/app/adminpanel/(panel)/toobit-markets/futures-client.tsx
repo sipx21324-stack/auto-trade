@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState, useTransition } from "react";
 import {
   backfillFuturesCandles,
   enrichFuturesIcons,
+  rebuildMarketTaxonomy,
   fetchFuturesChartHealth,
   fetchToobitFuturesMarkets,
   reloadFuturesQuotes,
@@ -1023,6 +1024,36 @@ export function ToobitFuturesMarketsClient() {
     load();
   }
 
+  async function runTaxonomyRebuild() {
+    setBusy("taxonomy");
+    setMsg(null);
+    setErr(null);
+    const res = await rebuildMarketTaxonomy();
+    setBusy(null);
+    if (!res.ok) {
+      setErr(res.error);
+      return;
+    }
+    const d = res.data as {
+      brokerUpdated?: number;
+      catalogUpdated?: number;
+      cryptoSectors?: Record<string, number>;
+      quoteMarkets?: Record<string, number>;
+    };
+    const sectorBits = d?.cryptoSectors
+      ? Object.entries(d.cryptoSectors)
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 6)
+          .map(([k, v]) => `${k}:${v}`)
+          .join(" ")
+      : "";
+    setMsg(
+      `Taxonomy: broker ${d?.brokerUpdated ?? 0} · catalog ${d?.catalogUpdated ?? 0}` +
+        (sectorBits ? ` · ${sectorBits}` : ""),
+    );
+    load();
+  }
+
   const from = rows.length === 0 ? 0 : (safePage - 1) * pageSize + 1;
   const to = Math.min(safePage * pageSize, rows.length);
 
@@ -1071,11 +1102,19 @@ export function ToobitFuturesMarketsClient() {
         <div className="flex flex-wrap gap-2" dir="ltr">
           <button
             type="button"
+            onClick={() => void runTaxonomyRebuild()}
+            disabled={busy === "taxonomy"}
+            className="rounded-lg border border-emerald-400/30 bg-emerald-400/10 px-3 py-1.5 text-xs text-emerald-100 hover:bg-emerald-400/20 disabled:opacity-50"
+          >
+            {busy === "taxonomy" ? "Taxonomy…" : "Rebuild taxonomy"}
+          </button>
+          <button
+            type="button"
             onClick={() => void runEnrich()}
             disabled={busy === "enrich"}
             className="rounded-lg border border-white/[.12] px-3 py-1.5 text-xs text-zinc-300 hover:bg-white/[.04] disabled:opacity-50"
           >
-            {busy === "enrich" ? "Icons…" : "Enrich logos (CG+AI)"}
+            {busy === "enrich" ? "Icons…" : "Enrich logos (download)"}
           </button>
           <button
             type="button"

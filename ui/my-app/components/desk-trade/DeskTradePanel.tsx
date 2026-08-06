@@ -122,7 +122,7 @@ export default function DeskTradePanel(props: Props) {
   }
 
   return (
-    <section className="flex min-h-0 flex-1 flex-col bg-[#0c0c0e]">
+    <section className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[#0c0c0e]">
       {/* Tabs: Trade | AI Strategy */}
       <div className="flex h-9 shrink-0 items-center gap-1 border-b border-white/[0.06] bg-[#0a0a0c] px-2">
         <button
@@ -155,29 +155,31 @@ export default function DeskTradePanel(props: Props) {
       </div>
 
       {tab === "ai" ? (
-        <DeskAiStrategy
-          symbol={futuresSymbol}
-          mark={mark}
-          accountId={accountId}
-          balanceUsdt={balanceUsdt}
-          lang={lang}
-          onApply={onApplyStrategy}
-          onSwitchToTrade={() => setTab("trade")}
-          onArmed={() => onStrategyArmed?.()}
-          labels={{
-            popular: labels.aiPopular,
-            createNow: labels.aiCreateNow,
-            createStrategy: labels.aiCreateStrategy,
-            refresh: labels.aiRefresh,
-            apply: labels.aiApply,
-            insight: labels.aiInsight,
-            policy: labels.aiPolicy,
-            wallet: labels.wallet,
-            deposit: labels.deposit,
-            lowBalance: labels.lowBalance,
-            loading: labels.aiLoading,
-          }}
-        />
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          <DeskAiStrategy
+            symbol={futuresSymbol}
+            mark={mark}
+            accountId={accountId}
+            balanceUsdt={balanceUsdt}
+            lang={lang}
+            onApply={onApplyStrategy}
+            onSwitchToTrade={() => setTab("trade")}
+            onArmed={() => onStrategyArmed?.()}
+            labels={{
+              popular: labels.aiPopular,
+              createNow: labels.aiCreateNow,
+              createStrategy: labels.aiCreateStrategy,
+              refresh: labels.aiRefresh,
+              apply: labels.aiApply,
+              insight: labels.aiInsight,
+              policy: labels.aiPolicy,
+              wallet: labels.wallet,
+              deposit: labels.deposit,
+              lowBalance: labels.lowBalance,
+              loading: labels.aiLoading,
+            }}
+          />
+        </div>
       ) : (
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           <div className="min-h-0 flex-1 space-y-3 overflow-y-auto scroll-thin p-3">

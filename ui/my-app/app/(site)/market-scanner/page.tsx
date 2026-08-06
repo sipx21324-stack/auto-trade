@@ -4,12 +4,12 @@ import MarketScannerClient from "./MarketScannerClient";
 export const metadata: Metadata = {
   title: "Market Scanner AI — CELORAX",
   description:
-    "Rule-based market screener with AI explanations — breakouts, whales, volume spikes, and more.",
+    "CELORAX live market scanner — rule engine first, AI brief second. Breakouts, volume, whales, funding stress.",
 };
 
 export default function MarketScannerPage() {
   return (
-    <main className="flex min-h-0 w-full flex-1 flex-col">
+    <main className="min-h-full w-full flex-1 bg-[#09090b]">
       <MarketScannerClient />
     </main>
   );

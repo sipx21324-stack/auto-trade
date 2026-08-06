@@ -7,6 +7,7 @@ import { useDeskRuntime } from "../desk/DeskRuntimeContext";
 function TicketWidget() {
   const desk = useDeskRuntime();
   return (
+    <div className="flex h-full min-h-0 w-full flex-col overflow-hidden">
     <DeskTradePanel
       baseAsset={desk.baseAsset}
       balanceUsdt={desk.balanceUsdt}
@@ -51,6 +52,7 @@ function TicketWidget() {
       fmtPrice={desk.fmtPrice}
       labels={desk.labels.trade}
     />
+    </div>
   );
 }
 

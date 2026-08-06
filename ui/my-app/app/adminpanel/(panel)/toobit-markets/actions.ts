@@ -120,6 +120,7 @@ export type FuturesMarketRow = {
   isRwa: boolean;
   rwaType: string | null;
   assetClass: string;
+  quoteMarket?: string;
   forexTier?: "major" | "minor" | "exotic" | null;
   cryptoSector?:
     | "layer12"
@@ -136,6 +137,10 @@ export type FuturesMarketRow = {
     | "new"
     | "other"
     | null;
+  metalKind?: string | null;
+  commodityKind?: string | null;
+  taxonomySource?: string | null;
+  taxonomyLocked?: boolean;
   closingStartTime: string | null;
   closingEndTime: string | null;
   iconUrl?: string | null;
@@ -582,6 +587,14 @@ export async function enrichFuturesIcons(opts?: {
       limit: opts?.limit ?? 40,
       useAi: opts?.useAi !== false,
     }),
+  });
+}
+
+/** Rebuild structured taxonomy (assetClass / sectors / quoteMarket) on both tables */
+export async function rebuildMarketTaxonomy(opts?: { forceLocked?: boolean }) {
+  return adminFetch("/markets/admin/taxonomy/rebuild", {
+    method: "POST",
+    body: JSON.stringify({ forceLocked: Boolean(opts?.forceLocked) }),
   });
 }
 

@@ -5,13 +5,11 @@ import Link from "next/link";
 import {
   ArrowLeftRight,
   Bot,
+  Briefcase,
   ClipboardList,
-  FileText,
+  CandlestickChart,
   History,
-  Layers,
   RefreshCcw,
-  ScrollText,
-  Sparkles,
   Wallet,
 } from "lucide-react";
 import { useLanguage } from "@/lib/i18n/context";
@@ -26,31 +24,24 @@ type OrderLink = {
 
 const ORDER_LINKS: OrderLink[] = [
   {
-    href: "/futures",
+    href: "/orders/futures",
     labelKey: "orders.futures",
-    icon: ScrollText,
+    icon: CandlestickChart,
   },
   {
-    href: "/spot",
+    href: "/orders/spot",
     labelKey: "orders.spot",
-    icon: ArrowLeftRight,
+    icon: Briefcase,
   },
   {
-    href: "/funding",
-    labelKey: "orders.eventContracts",
-    icon: FileText,
+    href: "/wallet/log",
+    labelKey: "orders.depositWithdraw",
+    icon: Wallet,
   },
   {
-    href: "/bonuses",
-    labelKey: "orders.prediction",
-    icon: Sparkles,
-    soon: true,
-  },
-  {
-    href: "/spot",
-    labelKey: "orders.dex",
-    icon: Layers,
-    soon: true,
+    href: "/copy-trade/history",
+    labelKey: "orders.purchaseHistory",
+    icon: History,
   },
   {
     href: "/dashboard",
@@ -66,16 +57,6 @@ const ORDER_LINKS: OrderLink[] = [
     href: "/spot",
     labelKey: "orders.convert",
     icon: ArrowLeftRight,
-  },
-  {
-    href: "/history",
-    labelKey: "orders.purchaseHistory",
-    icon: History,
-  },
-  {
-    href: "/wallet",
-    labelKey: "orders.depositWithdraw",
-    icon: Wallet,
   },
 ];
 

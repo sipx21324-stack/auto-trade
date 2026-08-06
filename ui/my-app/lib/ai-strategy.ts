@@ -81,6 +81,58 @@ export async function generateAiStrategy(body: {
   return res.data;
 }
 
+export type AiStrategyPackChip = {
+  id: string;
+  label: string;
+  ok: boolean;
+  detail?: string;
+};
+
+export type AiStrategyComposeResult = {
+  packSummary: AiStrategyPackChip[];
+  base: string;
+  leanSymbol: string;
+  name: string;
+  explanation: string;
+  spec: AiStrategySpec;
+  lean: {
+    runId: number;
+    metrics: {
+      trades?: number;
+      winRate?: number;
+      totalPnlPct?: number;
+      maxDrawdownPct?: number;
+      expectancyPct?: number;
+      sharpeApprox?: number | null;
+      profitFactor?: number | null;
+    };
+    review: {
+      verdict?: string;
+      score?: number;
+      summary?: string;
+      strengths?: string[];
+      weaknesses?: string[];
+    };
+  } | null;
+  leanError: string | null;
+  gate: "arm_allowed" | "draft_only";
+  source: string;
+};
+
+export async function composeAiStrategy(body: {
+  symbol?: string;
+  prompt?: string;
+  lang?: "fa" | "en";
+  runLean?: boolean;
+}) {
+  const res = await api.post<AiStrategyComposeResult>(
+    "/ai-strategy/compose",
+    body,
+    { timeout: 180_000 },
+  );
+  return res.data;
+}
+
 export async function chatAiStrategy(body: {
   message: string;
   spec: AiStrategySpec;

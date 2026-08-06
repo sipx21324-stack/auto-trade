@@ -1,4 +1,6 @@
 import axios from 'axios';
+import { mkdir, writeFile } from 'fs/promises';
+import { join } from 'path';
 
 const http = axios.create({
   timeout: 12_000,
@@ -6,6 +8,8 @@ const http = axios.create({
   validateStatus: () => true,
   maxRedirects: 3,
 });
+
+const MAX_ICON_BYTES = 2_000_000;
 
 /** Tickers SpotHQ CDN misses / CoinGecko id ≠ symbol */
 export const KNOWN_COINGECKO: Record<
@@ -166,4 +170,103 @@ export function tradfiIconFallback(
   }
 
   return null;
+}
+
+function guessIconExt(url: string, contentType: string): string {
+  const ct = String(contentType || '').toLowerCase();
+  if (ct.includes('svg')) return '.svg';
+  if (ct.includes('webp')) return '.webp';
+  if (ct.includes('jpeg') || ct.includes('jpg')) return '.jpg';
+  if (ct.includes('png')) return '.png';
+  const fromUrl = url.match(/\.(png|jpe?g|webp|svg)(\?|#|$)/i);
+  if (fromUrl) {
+    const e = fromUrl[1].toLowerCase();
+    return e === 'jpeg' ? '.jpg' : `.${e}`;
+  }
+  return '.png';
+}
+
+function safeIconBase(name: string): string {
+  return (
+    String(name || 'icon')
+      .replace(/[^a-zA-Z0-9_-]/g, '_')
+      .toLowerCase()
+      .slice(0, 80) || 'icon'
+  );
+}
+
+/**
+ * Download a remote logo onto disk under /uploads/... so the UI never
+ * depends on flaky third-party CDNs (SpotHQ 404s, CoinGecko rate limits).
+ * Already-local `/uploads/...` paths are returned as-is.
+ */
+export async function downloadIconToUploads(
+  remoteUrl: string,
+  safeBaseName: string,
+  subdir = 'futures-icons',
+): Promise<string | null> {
+  const u = String(remoteUrl || '').trim();
+  if (!u) return null;
+  if (u.startsWith('/uploads/')) return u;
+  if (!/^https?:\/\//i.test(u)) return null;
+
+  try {
+    const res = await http.get(u, {
+      responseType: 'arraybuffer',
+      headers: {
+        Accept: 'image/*,*/*',
+        'User-Agent': 'CELORAX-icon-mirror/1.0',
+      },
+    });
+    if (res.status < 200 || res.status >= 400) return null;
+    const buf = Buffer.from(res.data as ArrayBuffer);
+    if (buf.length < 24 || buf.length > MAX_ICON_BYTES) return null;
+
+    const ext = guessIconExt(u, String(res.headers['content-type'] || ''));
+    const dir = join(process.cwd(), 'uploads', subdir);
+    await mkdir(dir, { recursive: true });
+    const filename = `${safeIconBase(safeBaseName)}-${Date.now()}${ext}`;
+    await writeFile(join(dir, filename), buf);
+    return `/uploads/${subdir}/${filename}`;
+  } catch {
+    return null;
+  }
+}
+
+/** Deterministic pastel-ish fill from a label (no external deps). */
+function monogramFill(label: string): string {
+  let h = 0;
+  for (let i = 0; i < label.length; i++) {
+    h = (h * 31 + label.charCodeAt(i)) >>> 0;
+  }
+  const hue = h % 360;
+  return `hsl(${hue} 42% 42%)`;
+}
+
+/**
+ * Last-resort local SVG mark (initials). Prefer real downloaded logos;
+ * AI brand SVGs are unreliable and often wrong/copyrighted.
+ */
+export async function writeMonogramSvg(
+  labelRaw: string,
+  safeBaseName: string,
+  subdir = 'futures-icons',
+): Promise<string> {
+  const label = String(labelRaw || '?').trim() || '?';
+  const letters =
+    label.replace(/[^A-Za-z0-9]/g, '').slice(0, 2).toUpperCase() || '?';
+  const fill = monogramFill(label.toUpperCase());
+  const svg = `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <circle cx="64" cy="64" r="64" fill="${fill}"/>
+  <text x="64" y="64" text-anchor="middle" dominant-baseline="central"
+    font-family="system-ui,Segoe UI,sans-serif" font-size="${letters.length > 1 ? 42 : 52}"
+    font-weight="700" fill="#fff">${letters}</text>
+</svg>
+`;
+  const dir = join(process.cwd(), 'uploads', subdir);
+  await mkdir(dir, { recursive: true });
+  const filename = `${safeIconBase(safeBaseName)}-mono-${Date.now()}.svg`;
+  await writeFile(join(dir, filename), svg, 'utf8');
+  return `/uploads/${subdir}/${filename}`;
 }

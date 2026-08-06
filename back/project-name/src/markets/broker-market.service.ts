@@ -38,10 +38,18 @@ import {
 } from './crypto-sectors';
 import { normalizeFuturesSymbol } from './futures-symbol';
 import {
+  downloadIconToUploads,
   fetchCoinGeckoIcon,
   probeIconUrl,
   tradfiIconFallback,
+  writeMonogramSvg,
 } from '../toobit/icon-enrich';
+import {
+  applyTaxonomyToEntity,
+  classifyMarketTaxonomy,
+  mergeCategoryTags,
+} from './market-taxonomy';
+import { ToobitFuturesMarket } from '../toobit/toobit-futures-market.entity';
 
 function iconDelay(ms: number) {
   return new Promise((r) => setTimeout(r, ms));
@@ -98,6 +106,8 @@ export class BrokerMarketService {
     private readonly candleRepo: Repository<ToobitCandle>,
     @InjectRepository(ToobitFuturesTicker)
     private readonly tickerRepo: Repository<ToobitFuturesTicker>,
+    @InjectRepository(ToobitFuturesMarket)
+    private readonly catalogRepo: Repository<ToobitFuturesMarket>,
     private readonly toobit: ToobitService,
     private readonly bingx: BingxService,
     private readonly mexc: MexcService,
@@ -155,6 +165,147 @@ export class BrokerMarketService {
     } finally {
       this.syncing = false;
     }
+  }
+
+  /**
+   * Seed map for catalog sync: base|quote → thematic categories from broker.
+   */
+  async getFuturesCategorySeedMap(): Promise<
+    Map<string, { categories: string[]; assetClass: string }>
+  > {
+    const rows = await this.repo.find({
+      where: { kind: 'futures' },
+      select: {
+        baseAsset: true,
+        quoteAsset: true,
+        categories: true,
+        assetClass: true,
+      },
+    });
+    const map = new Map<string, { categories: string[]; assetClass: string }>();
+    for (const r of rows) {
+      const base = String(r.baseAsset || '').toUpperCase();
+      const quote = String(r.quoteAsset || 'USDT').toUpperCase();
+      const cats = Array.isArray(r.categories) ? r.categories : [];
+      const payload = { categories: cats, assetClass: r.assetClass };
+      map.set(`${base}|${quote}`, payload);
+      if (!map.has(`${base}|USDT`)) map.set(`${base}|USDT`, payload);
+      if (!map.has(base)) map.set(base, payload);
+    }
+    return map;
+  }
+
+  /**
+   * Rebuild structured taxonomy on broker_markets + toobit_futures_markets.
+   */
+  async rebuildTaxonomy(opts?: { forceLocked?: boolean }): Promise<{
+    brokerUpdated: number;
+    catalogUpdated: number;
+    assetClasses: Record<string, number>;
+    quoteMarkets: Record<string, number>;
+    cryptoSectors: Record<string, number>;
+    forexTiers: Record<string, number>;
+    metalKinds: Record<string, number>;
+    commodityKinds: Record<string, number>;
+  }> {
+    const force = Boolean(opts?.forceLocked);
+    const brokers = await this.repo.find({ where: { kind: 'futures' } });
+    let brokerUpdated = 0;
+    for (const m of brokers) {
+      if (m.taxonomyLocked && !force) continue;
+      applyTaxonomyToEntity(
+        m,
+        classifyMarketTaxonomy({
+          symbol:
+            m.toobitSymbol ||
+            m.bingxSymbol ||
+            m.mexcSymbol ||
+            `${m.baseAsset}-USDT`,
+          baseAsset: m.baseAsset,
+          quoteAsset: m.quoteAsset,
+          assetClass: m.assetClass,
+          categories: m.categories,
+          displayName: m.displayName,
+          taxonomySource: 'merged',
+        }),
+        { force },
+      );
+      brokerUpdated++;
+    }
+    if (brokers.length) {
+      await this.repo.save(brokers, { chunk: 100 });
+    }
+
+    const seed = await this.getFuturesCategorySeedMap();
+    const catalog = await this.catalogRepo.find();
+    let catalogUpdated = 0;
+    for (const m of catalog) {
+      if (m.taxonomyLocked && !force) continue;
+      const base = String(m.underlying || '').toUpperCase();
+      const quote = String(m.quoteAsset || 'USDT').toUpperCase();
+      const fromBroker =
+        seed.get(`${base}|${quote}`) ||
+        seed.get(`${base}|USDT`) ||
+        seed.get(base);
+      const cats = mergeCategoryTags(m.categories, fromBroker?.categories);
+      applyTaxonomyToEntity(
+        m,
+        classifyMarketTaxonomy({
+          symbol: m.symbol,
+          baseAsset: m.underlying,
+          quoteAsset: m.quoteAsset,
+          assetClass: fromBroker?.assetClass || m.assetClass,
+          categories: cats,
+          displayName: m.displayName,
+          taxonomySource: 'merged',
+        }),
+        { force },
+      );
+      catalogUpdated++;
+    }
+    if (catalog.length) {
+      await this.catalogRepo.save(catalog, { chunk: 100 });
+    }
+
+    const assetClasses: Record<string, number> = {};
+    const quoteMarkets: Record<string, number> = {};
+    const cryptoSectors: Record<string, number> = {};
+    const forexTiers: Record<string, number> = {};
+    const metalKinds: Record<string, number> = {};
+    const commodityKinds: Record<string, number> = {};
+    for (const m of brokers) {
+      assetClasses[m.assetClass] = (assetClasses[m.assetClass] ?? 0) + 1;
+      const qm = m.quoteMarket || 'USDT';
+      quoteMarkets[qm] = (quoteMarkets[qm] ?? 0) + 1;
+      if (m.cryptoSector) {
+        cryptoSectors[m.cryptoSector] =
+          (cryptoSectors[m.cryptoSector] ?? 0) + 1;
+      }
+      if (m.forexTier) {
+        forexTiers[m.forexTier] = (forexTiers[m.forexTier] ?? 0) + 1;
+      }
+      if (m.metalKind) {
+        metalKinds[m.metalKind] = (metalKinds[m.metalKind] ?? 0) + 1;
+      }
+      if (m.commodityKind) {
+        commodityKinds[m.commodityKind] =
+          (commodityKinds[m.commodityKind] ?? 0) + 1;
+      }
+    }
+
+    this.logger.log(
+      `Taxonomy rebuild: broker=${brokerUpdated} catalog=${catalogUpdated}`,
+    );
+    return {
+      brokerUpdated,
+      catalogUpdated,
+      assetClasses,
+      quoteMarkets,
+      cryptoSectors,
+      forexTiers,
+      metalKinds,
+      commodityKinds,
+    };
   }
 
   private async syncKind(kind: MarketKind): Promise<number> {
@@ -220,13 +371,12 @@ export class BrokerMarketService {
         g.base,
         g.quote,
       );
-      const categories = [
-        ...new Set([
-          ...(g.toobit?.categories ?? []),
-          ...(g.bingx?.categories ?? []),
-          ...(g.mexc?.categories ?? []),
-        ]),
-      ];
+      const categories = mergeCategoryTags(
+        g.toobit?.categories,
+        g.bingx?.categories,
+        g.mexc?.categories,
+        prev?.categories,
+      );
 
       const entity = new BrokerMarket();
       entity.canonicalKey = key;
@@ -245,6 +395,34 @@ export class BrokerMarketService {
       entity.executionVenue = executionVenue;
       entity.assetClass = assetClass;
       entity.categories = categories.length ? categories : sample.categories ?? null;
+      entity.taxonomyLocked = prev?.taxonomyLocked ?? false;
+      if (!entity.taxonomyLocked) {
+        applyTaxonomyToEntity(
+          entity,
+          classifyMarketTaxonomy({
+            symbol:
+              g.toobit?.symbol ||
+              g.bingx?.symbol ||
+              g.mexc?.symbol ||
+              `${g.base}-USDT`,
+            baseAsset: g.base,
+            quoteAsset: g.quote,
+            assetClass,
+            categories: entity.categories,
+            displayName: prev?.displayName ?? sample.displayHint,
+            taxonomySource: 'merged',
+          }),
+        );
+      } else {
+        entity.quoteMarket = prev?.quoteMarket ?? 'USDT';
+        entity.cryptoSector = prev?.cryptoSector ?? null;
+        entity.forexTier = prev?.forexTier ?? null;
+        entity.metalKind = prev?.metalKind ?? null;
+        entity.commodityKind = prev?.commodityKind ?? null;
+        entity.taxonomySource = prev?.taxonomySource ?? 'manual';
+        entity.categories = prev?.categories ?? entity.categories;
+        entity.assetClass = prev?.assetClass ?? assetClass;
+      }
       entity.contractMultiplier =
         g.toobit?.contractMultiplier ??
         g.bingx?.contractMultiplier ??
@@ -507,15 +685,22 @@ export class BrokerMarketService {
     const assetClasses: Record<string, number> = {};
     const forexTiers: Record<string, number> = {};
     const cryptoSectors: Record<string, number> = {};
+    const quoteMarkets: Record<string, number> = {};
     for (const m of rows) {
       (m.categories ?? []).forEach((c) => catSet.add(c));
       assetClasses[m.assetClass] = (assetClasses[m.assetClass] ?? 0) + 1;
+      const qm = m.quoteMarket || 'USDT';
+      quoteMarkets[qm] = (quoteMarkets[qm] ?? 0) + 1;
       if (m.assetClass === 'forex') {
-        const tier = classifyForexTier(m.baseAsset, m.quoteAsset);
+        const tier =
+          (m.forexTier as ForexTier | null) ||
+          classifyForexTier(m.baseAsset, m.quoteAsset);
         if (tier) forexTiers[tier] = (forexTiers[tier] ?? 0) + 1;
       }
       if (m.assetClass === 'crypto') {
-        const sector = classifyCryptoSector(m.categories);
+        const sector =
+          (m.cryptoSector as CryptoSectorId | null) ||
+          classifyCryptoSector(m.categories);
         cryptoSectors[sector] = (cryptoSectors[sector] ?? 0) + 1;
       }
     }
@@ -553,6 +738,7 @@ export class BrokerMarketService {
       assetClasses,
       forexTiers,
       cryptoSectors,
+      quoteMarkets,
       summary,
       contracts: rows.map((m) =>
         this.withPrices(
@@ -931,20 +1117,27 @@ export class BrokerMarketService {
       name?: string,
     ) => {
       if (!isUsableIconUrl(iconUrl)) return;
-      // Local uploads are always trusted; remote URLs must respond.
-      if (
-        iconUrl.startsWith('http') &&
-        !(await probeIconUrl(iconUrl))
-      ) {
+      const safeName = m.canonicalKey
+        .replace(/[^A-Z0-9_-]/gi, '_')
+        .toLowerCase()
+        .slice(0, 80);
+      // Always mirror remote logos onto this server (stable /uploads/ paths).
+      let localUrl = iconUrl;
+      if (iconUrl.startsWith('http')) {
+        if (!(await probeIconUrl(iconUrl))) return;
+        const mirrored = await downloadIconToUploads(iconUrl, safeName);
+        if (!mirrored) return;
+        localUrl = mirrored;
+      } else if (!iconUrl.startsWith('/uploads/')) {
         return;
       }
-      m.iconUrl = iconUrl;
+      m.iconUrl = localUrl;
       m.iconCustom = true;
       if (name && !m.displayName?.trim()) m.displayName = name;
       await this.repo.save(m);
       await this.coins
         .upsertManual(m.baseAsset, {
-          iconUrl,
+          iconUrl: localUrl,
           name: name || undefined,
         })
         .catch(() => null);
@@ -952,7 +1145,7 @@ export class BrokerMarketService {
       if (samples.length < 12) {
         samples.push({
           symbol: m.canonicalKey,
-          iconUrl,
+          iconUrl: localUrl,
           source,
         });
       }
@@ -961,16 +1154,19 @@ export class BrokerMarketService {
     for (const m of candidates) {
       if (updated >= limit) break;
 
-      // Keep existing remote icon only if it actually loads.
-      if (isUsableIconUrl(m.iconUrl)) {
-        if (
-          m.iconUrl!.startsWith('/uploads/') ||
-          (await probeIconUrl(m.iconUrl!))
-        ) {
-          m.iconCustom = true;
-          await this.repo.save(m);
-          skipped++;
-          continue;
+      // Already mirrored locally — keep.
+      if (m.iconUrl?.startsWith('/uploads/')) {
+        m.iconCustom = true;
+        await this.repo.save(m);
+        skipped++;
+        continue;
+      }
+
+      // Working remote URL → download to disk.
+      if (isUsableIconUrl(m.iconUrl) && m.iconUrl!.startsWith('http')) {
+        if (await probeIconUrl(m.iconUrl!)) {
+          await persist(m, m.iconUrl!, 'mirror');
+          if (m.iconCustom && m.iconUrl?.startsWith('/uploads/')) continue;
         }
         // Broken CDN / dead link — clear and re-resolve.
         m.iconUrl = null;
@@ -981,21 +1177,21 @@ export class BrokerMarketService {
         if (cg?.iconUrl) {
           await persist(m, cg.iconUrl, 'coingecko', cg.name);
           await iconDelay(280);
-          if (m.iconCustom) continue;
+          if (m.iconCustom && m.iconUrl?.startsWith('/uploads/')) continue;
         }
       }
 
       const tradfi = tradfiIconFallback(m.baseAsset, m.assetClass || '');
       if (tradfi) {
         await persist(m, tradfi, 'tradfi');
-        if (m.iconCustom) continue;
+        if (m.iconCustom && m.iconUrl?.startsWith('/uploads/')) continue;
       }
 
       try {
         const coin = await this.coins.getOrCreate(m.baseAsset);
         if (isUsableIconUrl(coin.iconUrl) && (await probeIconUrl(coin.iconUrl!))) {
           await persist(m, coin.iconUrl!, 'coin_info', coin.name || undefined);
-          if (m.iconCustom) continue;
+          if (m.iconCustom && m.iconUrl?.startsWith('/uploads/')) continue;
         }
       } catch {
         /* ignore */
@@ -1017,16 +1213,45 @@ export class BrokerMarketService {
               'ai',
               coin.name || undefined,
             );
-          } else {
-            failed++;
           }
           await iconDelay(350);
         } catch (err) {
-          failed++;
           this.logger.warn(
             `AI icon ${m.baseAsset}: ${(err as Error).message}`,
           );
         }
+      }
+    }
+
+    // Last resort: local monogram SVG (no AI brand invention).
+    for (const m of needAi) {
+      if (updated >= limit) break;
+      if (m.iconUrl?.startsWith('/uploads/')) continue;
+      try {
+        const safeName = m.canonicalKey
+          .replace(/[^A-Z0-9_-]/gi, '_')
+          .toLowerCase()
+          .slice(0, 80);
+        const local = await writeMonogramSvg(
+          m.displayName || m.baseAsset,
+          safeName,
+        );
+        m.iconUrl = local;
+        m.iconCustom = true;
+        await this.repo.save(m);
+        await this.coins
+          .upsertManual(m.baseAsset, { iconUrl: local })
+          .catch(() => null);
+        updated++;
+        if (samples.length < 12) {
+          samples.push({
+            symbol: m.canonicalKey,
+            iconUrl: local,
+            source: 'monogram',
+          });
+        }
+      } catch {
+        failed++;
       }
     }
 
@@ -1045,7 +1270,7 @@ export class BrokerMarketService {
       model: null,
       samples,
       note:
-        'Icons written to broker_markets + coin_info (admin list). Re-run for remaining.',
+        'Logos mirrored to /uploads/futures-icons on this server. Re-run Enrich for remaining.',
     };
   }
 
@@ -1747,11 +1972,13 @@ export class BrokerMarketService {
   private toFuturesRow(m: BrokerMarket, coin?: CoinInfo | null) {
     const norm = this.normalizedFields(m, coin);
     const forexTier: ForexTier | null =
-      m.assetClass === 'forex'
+      (m.forexTier as ForexTier | null) ??
+      (m.assetClass === 'forex'
         ? classifyForexTier(m.baseAsset, m.quoteAsset)
-        : null;
+        : null);
     const cryptoSector: CryptoSectorId | null =
-      m.assetClass === 'crypto' ? classifyCryptoSector(m.categories) : null;
+      (m.cryptoSector as CryptoSectorId | null) ??
+      (m.assetClass === 'crypto' ? classifyCryptoSector(m.categories) : null);
     return {
       symbol:
         m.toobitSymbol ||
@@ -1769,8 +1996,13 @@ export class BrokerMarketService {
       isRwa: m.assetClass === 'stock',
       rwaType: m.assetClass === 'stock' ? 'STOCK' : null,
       assetClass: m.assetClass,
+      quoteMarket: m.quoteMarket ?? 'USDT',
       forexTier,
       cryptoSector,
+      metalKind: m.metalKind ?? null,
+      commodityKind: m.commodityKind ?? null,
+      taxonomySource: m.taxonomySource ?? 'merged',
+      taxonomyLocked: Boolean(m.taxonomyLocked),
       closingStartTime: null,
       closingEndTime: null,
       iconUrl: m.iconUrl || coin?.iconUrl || null,

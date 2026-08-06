@@ -33,9 +33,12 @@ type OverviewRow = {
   underlying: string;
   quoteAsset: string;
   assetClass: string;
+  quoteMarket?: string;
   categories?: string[];
   forexTier?: ForexTier | null;
   cryptoSector?: CryptoSectorId | null;
+  metalKind?: string | null;
+  commodityKind?: string | null;
   iconUrl: string | null;
   displayName?: string | null;
   last: number | null;
@@ -53,6 +56,9 @@ const MAIN_PAGE = 8;
 const SIDE_PAGE = 4;
 
 function isUsdtQuoted(row: OverviewRow) {
+  const qm = (row.quoteMarket ?? "").toUpperCase();
+  if (qm === "USDC") return false;
+  if (qm === "USDT" || qm === "USD") return true;
   const q = (row.quoteAsset ?? "").toUpperCase();
   if (q === "USDC") return false;
   if (q === "USDT" || q === "USD") return true;

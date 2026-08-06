@@ -125,13 +125,6 @@ export default function DeskMarketSidebar({
           labels={{
             empty: labels.moversEmpty,
             trading: labels.trading,
-            filters: {
-              all: labels.filterAll,
-              pullback: labels.filterPullback,
-              rally: labels.filterRally,
-              newHigh: labels.filterNewHigh,
-              newLow: labels.filterNewLow,
-            },
           }}
         />
       </div>

@@ -1,5 +1,5 @@
 /* CELORAX PWA — bump CACHE when deploy needs a hard client refresh */
-const CACHE = "celorax-shell-v4";
+const CACHE = "celorax-shell-v5";
 const OFFLINE_URL = "/offline.html";
 
 self.addEventListener("install", (event) => {

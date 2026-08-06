@@ -15,13 +15,6 @@ function MoversWidget() {
         labels={{
           empty: desk.labels.market.moversEmpty,
           trading: desk.labels.market.trading,
-          filters: {
-            all: desk.labels.market.filterAll,
-            pullback: desk.labels.market.filterPullback,
-            rally: desk.labels.market.filterRally,
-            newHigh: desk.labels.market.filterNewHigh,
-            newLow: desk.labels.market.filterNewLow,
-          },
         }}
       />
     </div>

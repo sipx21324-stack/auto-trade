@@ -4,10 +4,12 @@ import {
   useCallback,
   useEffect,
   useState,
-  type KeyboardEvent,
   type MouseEvent,
 } from "react";
+import { Search, Sparkles, Star, X } from "lucide-react";
 import { api } from "@/lib/api-client";
+import { t } from "@/lib/i18n/register";
+import { fmtMarketPct, fmtMarketPrice } from "@/lib/markets";
 import { fmtBookPrice } from "./types";
 
 export type ScannerCategoryId =
@@ -46,73 +48,55 @@ export type ScannerHit = {
 
 const FAV_KEY = "celorax.scanner.favorites";
 
-const CATEGORIES: {
-  id: ScannerCategoryId;
-  emoji: string;
-  en: string;
-  fa: string;
-}[] = [
-  { id: "all", emoji: "◎", en: "All", fa: "همه" },
-  { id: "hot", emoji: "🔥", en: "Hot", fa: "داغ" },
-  { id: "breakout", emoji: "🚀", en: "Breakouts", fa: "بریک‌اوت" },
-  { id: "pullback", emoji: "📉", en: "Pullbacks", fa: "پولبک" },
-  { id: "volume", emoji: "📊", en: "Volume", fa: "حجم" },
-  { id: "liquidation", emoji: "💥", en: "Liq Zones", fa: "لیکویید" },
-  { id: "whale", emoji: "🐋", en: "Whales", fa: "نهنگ" },
-  { id: "smart_money", emoji: "💰", en: "Smart $", fa: "هوشمند" },
-  { id: "funding_oi", emoji: "⚡", en: "Funding/OI", fa: "فاندینگ" },
-  { id: "volatility", emoji: "🌪", en: "Volatility", fa: "نوسان" },
-  { id: "ai", emoji: "🤖", en: "AI Picks", fa: "AI" },
-  { id: "favorites", emoji: "⭐", en: "Favorites", fa: "علاقه‌مندی" },
+const CATEGORIES: { id: ScannerCategoryId; key: string }[] = [
+  { id: "all", key: "scanner.all" },
+  { id: "hot", key: "scanner.hot" },
+  { id: "breakout", key: "scanner.breakout" },
+  { id: "pullback", key: "scanner.pullback" },
+  { id: "volume", key: "scanner.volume" },
+  { id: "liquidation", key: "scanner.liquidation" },
+  { id: "whale", key: "scanner.whale" },
+  { id: "smart_money", key: "scanner.smartMoney" },
+  { id: "funding_oi", key: "scanner.fundingOi" },
+  { id: "volatility", key: "scanner.volatility" },
+  { id: "ai", key: "scanner.ai" },
+  { id: "favorites", key: "scanner.favorites" },
 ];
 
 function signalLabel(sig: string) {
-  const map: Record<string, string> = {
-    breakout: "Breakout",
-    pullback: "Pullback",
-    rally: "Rally",
-    new_high: "New High",
-    new_low: "New Low",
-    volume_spike: "Vol Spike",
-    price_up: "Price Up",
-    price_down: "Price Down",
-    high_vol_up: "Up + Vol",
-    high_vol_down: "Down + Vol",
-    whale_flow: "Whale Flow",
-    smart_money: "Smart Money",
-    funding_stress: "Funding Stress",
-    liquidation_zone: "Liq Zone",
-    volatility: "Volatility",
-    ai_pick: "AI Pick",
-  };
-  return map[sig] ?? sig.replace(/_/g, " ");
+  return sig.replace(/_/g, " ");
 }
 
 function signalTone(sig: string) {
   if (
-    ["breakout", "rally", "new_high", "price_up", "high_vol_up", "smart_money"].includes(
-      sig,
-    )
+    [
+      "breakout",
+      "rally",
+      "new_high",
+      "price_up",
+      "high_vol_up",
+      "smart_money",
+    ].includes(sig)
   ) {
     return "text-brand-400";
   }
   if (
-    ["pullback", "new_low", "price_down", "high_vol_down", "liquidation_zone"].includes(
-      sig,
-    )
+    [
+      "pullback",
+      "new_low",
+      "price_down",
+      "high_vol_down",
+      "liquidation_zone",
+    ].includes(sig)
   ) {
     return "text-loss-500";
   }
-  if (["whale_flow", "funding_stress", "volume_spike", "volatility"].includes(sig)) {
+  if (
+    ["whale_flow", "funding_stress", "volume_spike", "volatility"].includes(sig)
+  ) {
     return "text-amber-400";
   }
   return "text-sky-400";
-}
-
-function fmtPct(n: number) {
-  if (!Number.isFinite(n)) return "—";
-  const sign = n > 0 ? "+" : "";
-  return `${sign}${n.toFixed(2)}%`;
 }
 
 function fmtClock(ms: number) {
@@ -136,6 +120,30 @@ function saveFavorites(symbols: string[]) {
   } catch {
     /* ignore */
   }
+}
+
+function AssetIcon({ url, label }: { url: string | null; label: string }) {
+  const [broken, setBroken] = useState(false);
+  const initials =
+    label.replace(/[^A-Za-z0-9]/g, "").slice(0, 2).toUpperCase() || "?";
+  if (url && !broken) {
+    return (
+      // eslint-disable-next-line @next/next/no-img-element
+      <img
+        src={url}
+        alt=""
+        width={28}
+        height={28}
+        className="h-7 w-7 shrink-0 rounded-full bg-white/[0.04] object-cover"
+        onError={() => setBroken(true)}
+      />
+    );
+  }
+  return (
+    <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-white/[0.06] text-[9px] font-bold text-zinc-400">
+      {initials}
+    </span>
+  );
 }
 
 const PAGE_SIZE_COMPACT = 40;
@@ -164,7 +172,8 @@ export default function DeskMarketMovers({
   const isFa = lang === "fa";
   const showPager = paginated ?? !compact;
   const pageSize = compact ? PAGE_SIZE_COMPACT : PAGE_SIZE_FULL;
-  const [filter, setFilter] = useState<ScannerCategoryId>("all");
+  const [filter, setFilter] = useState<ScannerCategoryId>("hot");
+  const [q, setQ] = useState("");
   const [page, setPage] = useState(1);
   const [rows, setRows] = useState<ScannerHit[]>([]);
   const [total, setTotal] = useState(0);
@@ -188,12 +197,11 @@ export default function DeskMarketMovers({
 
   useEffect(() => {
     setPage(1);
-  }, [filter]);
+  }, [filter, q]);
 
   const load = useCallback(async () => {
     try {
       if (filter === "favorites") {
-        // Favorites live client-side — fetch a wide pool, then page locally.
         const res = await api.get<{
           rows?: ScannerHit[];
           total?: number;
@@ -206,9 +214,18 @@ export default function DeskMarketMovers({
           },
         });
         const set = new Set(favorites);
-        const favRows = (res.data?.rows ?? [])
+        let favRows = (res.data?.rows ?? [])
           .filter((r) => set.has(r.symbol))
           .sort((a, b) => b.score - a.score);
+        const needle = q.trim().toUpperCase();
+        if (needle) {
+          favRows = favRows.filter(
+            (r) =>
+              r.symbol.includes(needle) ||
+              r.underlying.toUpperCase().includes(needle) ||
+              (r.displayName ?? "").toUpperCase().includes(needle),
+          );
+        }
         const tp = Math.max(1, Math.ceil(favRows.length / pageSize));
         const safe = Math.min(page, tp);
         const start = (safe - 1) * pageSize;
@@ -229,10 +246,21 @@ export default function DeskMarketMovers({
             page: showPager ? page : 1,
             pageSize: showPager ? pageSize : compact ? 100 : 160,
             enrichAi: "1",
+            ...(q.trim() ? { q: q.trim() } : {}),
           },
         });
-        setRows(res.data?.rows ?? []);
-        const tot = res.data?.total ?? res.data?.count ?? res.data?.rows?.length ?? 0;
+        let next = res.data?.rows ?? [];
+        const needle = q.trim().toUpperCase();
+        if (needle && !showPager) {
+          next = next.filter(
+            (r) =>
+              r.symbol.includes(needle) ||
+              r.underlying.toUpperCase().includes(needle) ||
+              (r.displayName ?? "").toUpperCase().includes(needle),
+          );
+        }
+        setRows(next);
+        const tot = res.data?.total ?? res.data?.count ?? next.length;
         setTotal(tot);
         setTotalPages(
           res.data?.totalPages ?? Math.max(1, Math.ceil(tot / pageSize)),
@@ -246,18 +274,17 @@ export default function DeskMarketMovers({
     } finally {
       setLoading(false);
     }
-  }, [filter, compact, page, pageSize, showPager, favorites]);
+  }, [filter, compact, page, pageSize, showPager, favorites, q]);
 
   useEffect(() => {
     setLoading(true);
     void load();
-    const t = window.setInterval(() => void load(), 18_000);
-    return () => window.clearInterval(t);
+    const timer = window.setInterval(() => void load(), 18_000);
+    return () => window.clearInterval(timer);
   }, [load]);
 
-  const visible = rows;
-
   const toggleFav = (symbol: string, e: MouseEvent) => {
+    e.preventDefault();
     e.stopPropagation();
     setFavorites((prev) => {
       const next = prev.includes(symbol)
@@ -269,6 +296,7 @@ export default function DeskMarketMovers({
   };
 
   const openExplain = async (symbol: string, e: MouseEvent) => {
+    e.preventDefault();
     e.stopPropagation();
     setExplainSym(symbol);
     setExplain(null);
@@ -295,12 +323,13 @@ export default function DeskMarketMovers({
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <div className="shrink-0 overflow-x-auto border-b border-white/[0.05] scroll-thin">
-        <div className="flex min-w-max items-center gap-0.5 px-1.5 py-1.5">
+    <div className="flex h-full min-h-0 flex-col bg-[#0b0b0d]">
+      {/* Category chips — match /market-scanner language */}
+      <div className="shrink-0 border-b border-white/[0.06] px-2 py-2">
+        <div className="flex gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {CATEGORIES.map((f) => {
-            const label =
-              labels.filters?.[f.id] ?? (isFa ? f.fa : f.en);
+            const label = labels.filters?.[f.id] ?? t(lang, f.key);
+            const active = filter === f.id;
             return (
               <button
                 key={f.id}
@@ -309,25 +338,38 @@ export default function DeskMarketMovers({
                   setFilter(f.id);
                   setPage(1);
                 }}
-                className={`rounded px-2 py-1 text-[10px] font-semibold transition whitespace-nowrap ${
-                  filter === f.id
-                    ? "bg-white/[0.1] text-white"
-                    : "text-zinc-500 hover:text-zinc-300"
+                className={`shrink-0 rounded-full px-2.5 py-1 text-[10px] font-semibold transition whitespace-nowrap ${
+                  active
+                    ? "bg-white text-[#111114]"
+                    : "text-zinc-500 ring-1 ring-white/[0.06] hover:text-zinc-200"
                 }`}
               >
-                <span className="me-1 opacity-90">{f.emoji}</span>
                 {label}
               </button>
             );
           })}
         </div>
+
+        <label className="relative mt-2 block">
+          <Search
+            size={12}
+            className="pointer-events-none absolute start-2.5 top-1/2 -translate-y-1/2 text-zinc-600"
+          />
+          <input
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            placeholder={t(lang, "nav.megaSearch")}
+            className="w-full rounded-full border border-white/[0.06] bg-black/25 py-1.5 pe-2.5 ps-7 text-[11px] text-white outline-none placeholder:text-zinc-600 focus:border-white/15"
+          />
+        </label>
       </div>
 
       {explainSym ? (
         <div className="shrink-0 border-b border-white/[0.06] bg-[#0c0c10] px-3 py-2.5">
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
-              <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-brand-400">
+              <p className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-brand-400">
+                <Sparkles size={10} />
                 AI · {explainSym.replace(/-SWAP-.*$/, "")}
               </p>
               {explainLoading ? (
@@ -374,9 +416,10 @@ export default function DeskMarketMovers({
                 setExplainSym(null);
                 setExplain(null);
               }}
-              className="shrink-0 rounded px-1.5 py-0.5 text-[11px] text-zinc-500 hover:text-white"
+              className="shrink-0 rounded p-0.5 text-zinc-500 transition hover:text-white"
+              aria-label="close"
             >
-              ✕
+              <X size={14} />
             </button>
           </div>
         </div>
@@ -385,127 +428,101 @@ export default function DeskMarketMovers({
       <div className="min-h-0 flex-1 overflow-y-auto scroll-thin">
         {loading && rows.length === 0 ? (
           <p className="px-3 py-8 text-center text-[11px] text-zinc-600">…</p>
-        ) : visible.length === 0 ? (
+        ) : rows.length === 0 ? (
           <p className="px-3 py-8 text-center text-[11px] text-zinc-600">
-            {labels.empty}
+            {labels.empty || t(lang, "scanner.empty")}
           </p>
         ) : (
           <ul className="divide-y divide-white/[0.04]">
-            {visible.map((m) => {
+            {rows.map((m) => {
               const up = m.change24hPct >= 0;
               const active = m.symbol === activeSymbol;
-              const tradeScore = Math.max(
-                1,
-                Math.round(Math.log10(Math.max(10, m.volumeQuote)) * 12),
-              );
               const fav = favorites.includes(m.symbol);
               return (
                 <li key={`${m.primarySignal}-${m.symbol}`}>
-                  <button
-                    type="button"
-                    onClick={() => onSelectSymbol(m.symbol)}
-                    className={`flex w-full items-start gap-2 px-2.5 py-2.5 text-start transition hover:bg-white/[0.04] ${
-                      active ? "bg-white/[0.05]" : ""
+                  <div
+                    className={`flex w-full items-start gap-2 px-2.5 py-2.5 transition ${
+                      active ? "bg-white/[0.05]" : "hover:bg-white/[0.035]"
                     }`}
                   >
-                    {m.iconUrl ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img
-                        src={m.iconUrl}
-                        alt=""
-                        className="mt-0.5 h-7 w-7 shrink-0 rounded-full bg-white/[0.04] object-cover"
+                    <button
+                      type="button"
+                      onClick={(e) => toggleFav(m.symbol, e)}
+                      className="mt-1 shrink-0 text-zinc-600 transition hover:text-amber-400"
+                      aria-label="favorite"
+                    >
+                      <Star
+                        size={12}
+                        className={
+                          fav ? "fill-amber-400 text-amber-400" : ""
+                        }
                       />
-                    ) : (
-                      <span className="mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-full bg-white/[0.06] text-[9px] font-bold text-zinc-400">
-                        {m.underlying.slice(0, 2)}
-                      </span>
-                    )}
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <p className="truncate text-[12px] font-semibold text-white">
-                            {m.underlying}
-                            <span className="ms-1 font-normal text-zinc-500">
-                              USDT
-                            </span>
-                          </p>
-                          <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[10px] text-zinc-500">
-                            <span className="font-mono tabular-nums">
-                              {fmtClock(m.updatedAt)}
-                            </span>
-                            <span className="text-sky-400/90">
-                              {tradeScore} {labels.trading}
-                            </span>
-                            {m.aiScore != null ? (
-                              <span className="text-violet-300/90">
-                                AI {m.aiScore}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => onSelectSymbol(m.symbol)}
+                      className="flex min-w-0 flex-1 items-start gap-2 text-start"
+                    >
+                      <AssetIcon url={m.iconUrl} label={m.underlying} />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="truncate text-[12px] font-semibold text-white">
+                              {m.displayName || m.underlying}
+                              <span className="ms-1 font-normal text-zinc-500">
+                                USDT
                               </span>
-                            ) : null}
-                          </p>
-                          {!compact && m.reasons[0] ? (
-                            <p className="mt-1 line-clamp-1 text-[10px] text-zinc-600">
-                              {m.reasons[0]}
                             </p>
-                          ) : null}
-                        </div>
-                        <div className="shrink-0 text-end">
-                          <p
-                            className={`font-mono text-[12px] font-semibold tabular-nums ${
-                              up ? "text-brand-400" : "text-loss-500"
-                            }`}
-                          >
-                            {fmtPct(m.change24hPct)}
-                          </p>
-                          <p
-                            className={`mt-0.5 text-[10px] font-medium ${signalTone(m.primarySignal)}`}
-                          >
-                            {signalLabel(m.primarySignal)}
-                          </p>
-                          <p className="mt-0.5 font-mono text-[9px] tabular-nums text-zinc-600">
-                            {fmtBookPrice(m.last)}
-                          </p>
-                          <div className="mt-1 flex items-center justify-end gap-1">
-                            <span
-                              role="button"
-                              tabIndex={0}
-                              onClick={(e) => void openExplain(m.symbol, e)}
-                              onKeyDown={(e: KeyboardEvent) => {
-                                if (e.key === "Enter") {
-                                  e.stopPropagation();
-                                  void openExplain(
-                                    m.symbol,
-                                    e as unknown as MouseEvent,
-                                  );
-                                }
-                              }}
-                              className="rounded px-1 text-[9px] font-semibold text-violet-300/90 hover:bg-white/[0.06]"
+                            <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[10px] text-zinc-500">
+                              <span className="font-mono tabular-nums">
+                                {fmtClock(m.updatedAt)}
+                              </span>
+                              <span className="font-mono tabular-nums text-zinc-600">
+                                {Math.round(m.score)}
+                              </span>
+                              {m.aiScore != null ? (
+                                <span className="text-brand-400/90">
+                                  AI {m.aiScore}
+                                </span>
+                              ) : null}
+                            </p>
+                            <p
+                              className={`mt-0.5 truncate text-[10px] font-medium uppercase tracking-wide ${signalTone(m.primarySignal)}`}
                             >
-                              AI
-                            </span>
-                            <span
-                              role="button"
-                              tabIndex={0}
-                              onClick={(e) => toggleFav(m.symbol, e)}
-                              onKeyDown={(e: KeyboardEvent) => {
-                                if (e.key === "Enter") {
-                                  e.stopPropagation();
-                                  toggleFav(
-                                    m.symbol,
-                                    e as unknown as MouseEvent,
-                                  );
-                                }
-                              }}
-                              className={`rounded px-1 text-[10px] ${
-                                fav ? "text-amber-300" : "text-zinc-600 hover:text-zinc-400"
+                              {signalLabel(m.primarySignal)}
+                            </p>
+                            {!compact && m.reasons[0] ? (
+                              <p className="mt-1 line-clamp-1 text-[10px] text-zinc-600">
+                                {m.reasons[0]}
+                              </p>
+                            ) : null}
+                          </div>
+                          <div className="shrink-0 text-end">
+                            <p className="font-mono text-[12px] font-semibold tabular-nums text-white">
+                              {fmtMarketPrice(m.last) || fmtBookPrice(m.last)}
+                            </p>
+                            <p
+                              className={`mt-0.5 font-mono text-[11px] tabular-nums ${
+                                up ? "text-brand-400" : "text-loss-500"
                               }`}
                             >
-                              {fav ? "★" : "☆"}
-                            </span>
+                              {fmtMarketPct(m.change24hPct)}
+                            </p>
                           </div>
                         </div>
                       </div>
-                    </div>
-                  </button>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={(e) => void openExplain(m.symbol, e)}
+                      className="mt-0.5 inline-flex shrink-0 items-center gap-0.5 rounded px-1 py-0.5 text-[9px] font-semibold text-zinc-500 transition hover:bg-white/[0.06] hover:text-brand-400"
+                    >
+                      <Sparkles size={9} />
+                      AI
+                    </button>
+                  </div>
                 </li>
               );
             })}
@@ -562,7 +579,16 @@ export default function DeskMarketMovers({
             </button>
           </div>
         </div>
-      ) : null}
+      ) : (
+        <div className="flex shrink-0 items-center justify-between border-t border-white/[0.06] px-3 py-1.5">
+          <p className="text-[10px] tabular-nums text-zinc-600">
+            {total} {t(lang, "scanner.statHits").toLowerCase()}
+          </p>
+          <p className="text-[10px] text-zinc-600">
+            {t(lang, "scanner.liveHint")}
+          </p>
+        </div>
+      )}
     </div>
   );
 }
@@ -583,7 +609,9 @@ function pageButtons(current: number, total: number): Array<number | "…"> {
     set.add(total - 2);
     set.add(total - 3);
   }
-  const sorted = [...set].filter((n) => n >= 1 && n <= total).sort((a, b) => a - b);
+  const sorted = [...set]
+    .filter((n) => n >= 1 && n <= total)
+    .sort((a, b) => a - b);
   const out: Array<number | "…"> = [];
   let prev = 0;
   for (const n of sorted) {

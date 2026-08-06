@@ -4,7 +4,7 @@ import MarketListClient from "./market-client";
 export const metadata: Metadata = {
   title: "Markets — CELORAX",
   description:
-    "Toobit USDT-M perpetuals on CELORAX — live prices, volume, and 24h trends.",
+    "CELORAX markets — crypto, forex, stocks, metals & commodities with live prices and taxonomy filters.",
 };
 
 export default function MarketPage() {

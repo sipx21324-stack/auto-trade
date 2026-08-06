@@ -30,10 +30,17 @@ import { ToobitFuturesTicker } from './toobit-futures-ticker.entity';
 import { ToobitCandle } from './toobit-candle.entity';
 import { resolveMarketIconUrl } from './market-icon';
 import {
+  downloadIconToUploads,
   fetchCoinGeckoIcon,
   probeIconUrl,
   tradfiIconFallback,
+  writeMonogramSvg,
 } from './icon-enrich';
+import {
+  applyTaxonomyToEntity,
+  classifyMarketTaxonomy,
+  mergeCategoryTags,
+} from '../markets/market-taxonomy';
 import { UpdateFuturesMarketDto } from './dto/update-futures-market.dto';
 import { RedisService } from '../redis/redis.service';
 import { OpenRouterService } from '../ai/openrouter.service';
@@ -48,9 +55,13 @@ export type MarketOverviewRow = {
   underlying: string;
   quoteAsset: string;
   assetClass: string;
+  quoteMarket?: string;
   categories: string[];
   forexTier: ForexTier | null;
   cryptoSector: CryptoSectorId | null;
+  metalKind?: string | null;
+  commodityKind?: string | null;
+  taxonomySource?: string | null;
   iconUrl: string | null;
   displayName: string | null;
   inverse: boolean;
@@ -125,6 +136,18 @@ export class ToobitMarketCatalogService implements OnModuleInit {
       const existing = await this.marketRepo.find();
       const prevBySym = new Map(existing.map((m) => [m.symbol, m]));
 
+      let seed = new Map<
+        string,
+        { categories: string[]; assetClass: string }
+      >();
+      try {
+        seed =
+          (await this.brokers?.getFuturesCategorySeedMap()) ??
+          new Map();
+      } catch {
+        /* optional */
+      }
+
       const rows = live.contracts.map((c) => {
         const prev = prevBySym.get(c.symbol);
         const entity = new ToobitFuturesMarket();
@@ -136,7 +159,6 @@ export class ToobitMarketCatalogService implements OnModuleInit {
         entity.inverse = c.inverse;
         entity.indexName = c.index;
         entity.contractMultiplier = c.contractMultiplier;
-        entity.categories = c.categories;
         entity.isRwa = c.isRwa;
         entity.rwaType = c.rwaType;
         entity.assetClass = c.assetClass;
@@ -150,10 +172,47 @@ export class ToobitMarketCatalogService implements OnModuleInit {
         entity.website = prev?.website ?? null;
         entity.visible = prev?.visible ?? true;
         entity.adminNote = prev?.adminNote ?? null;
+        entity.taxonomyLocked = prev?.taxonomyLocked ?? false;
         entity.iconUrl =
           prev?.iconCustom && prev.iconUrl
             ? prev.iconUrl
             : resolveMarketIconUrl(c.underlying, c.assetClass);
+
+        const base = String(c.underlying || '').toUpperCase();
+        const quote = String(c.quoteAsset || 'USDT').toUpperCase();
+        const fromBroker =
+          seed.get(`${base}|${quote}`) ||
+          seed.get(`${base}|USDT`) ||
+          seed.get(base);
+
+        if (entity.taxonomyLocked && prev) {
+          entity.categories = prev.categories;
+          entity.assetClass = prev.assetClass;
+          entity.quoteMarket = prev.quoteMarket;
+          entity.cryptoSector = prev.cryptoSector;
+          entity.forexTier = prev.forexTier;
+          entity.metalKind = prev.metalKind;
+          entity.commodityKind = prev.commodityKind;
+          entity.taxonomySource = prev.taxonomySource;
+        } else {
+          const cats = mergeCategoryTags(
+            c.categories,
+            prev?.categories,
+            fromBroker?.categories,
+          );
+          applyTaxonomyToEntity(
+            entity,
+            classifyMarketTaxonomy({
+              symbol: c.symbol,
+              baseAsset: c.underlying,
+              quoteAsset: c.quoteAsset,
+              assetClass: fromBroker?.assetClass || c.assetClass,
+              categories: cats,
+              displayName: prev?.displayName ?? c.displayName,
+              taxonomySource: 'merged',
+            }),
+          );
+        }
 
         return entity;
       });
@@ -167,7 +226,7 @@ export class ToobitMarketCatalogService implements OnModuleInit {
         await this.marketRepo.remove(stale);
         this.logger.log(`Removed ${stale.length} stale futures markets`);
       }
-      this.logger.log(`Synced ${rows.length} BingX futures markets`);
+      this.logger.log(`Synced ${rows.length} BingX futures markets (+taxonomy)`);
       return { upserted: rows.length };
     } finally {
       this.syncingMarkets = false;
@@ -652,22 +711,28 @@ export class ToobitMarketCatalogService implements OnModuleInit {
     const rows: MarketOverviewRow[] = filtered.map((m) => {
       const t = tickMap.get(m.symbol);
       const forexTier: ForexTier | null =
-        m.assetClass === 'forex'
+        (m.forexTier as ForexTier | null) ??
+        (m.assetClass === 'forex'
           ? classifyForexTier(m.underlying, m.quoteAsset)
-          : null;
+          : null);
       const cryptoSector: CryptoSectorId | null =
-        m.assetClass === 'crypto'
+        (m.cryptoSector as CryptoSectorId | null) ??
+        (m.assetClass === 'crypto'
           ? classifyCryptoSector(m.categories)
-          : null;
+          : null);
       return {
         symbol: m.symbol,
         status: m.status,
         underlying: m.underlying,
         quoteAsset: m.quoteAsset,
         assetClass: m.assetClass,
+        quoteMarket: m.quoteMarket ?? 'USDT',
         categories: m.categories ?? [],
         forexTier,
         cryptoSector,
+        metalKind: m.metalKind ?? null,
+        commodityKind: m.commodityKind ?? null,
+        taxonomySource: m.taxonomySource ?? null,
         iconUrl: m.iconUrl,
         displayName: m.displayName ?? null,
         inverse: m.inverse,
@@ -1022,14 +1087,24 @@ export class ToobitMarketCatalogService implements OnModuleInit {
       source: string,
       name?: string,
     ) => {
-      m.iconUrl = iconUrl;
+      const safeName = m.symbol.replace(/[^A-Z0-9_-]/gi, '_').toLowerCase();
+      let localUrl = iconUrl;
+      if (iconUrl.startsWith('http')) {
+        if (!(await probeIconUrl(iconUrl))) return;
+        const mirrored = await downloadIconToUploads(iconUrl, safeName);
+        if (!mirrored) return;
+        localUrl = mirrored;
+      } else if (!iconUrl.startsWith('/uploads/')) {
+        return;
+      }
+      m.iconUrl = localUrl;
       m.iconCustom = true;
       if (name && !m.displayName?.trim()) m.displayName = name;
       await this.marketRepo.save(m);
       updated++;
       try {
         await this.coins?.upsertManual(m.underlying, {
-          iconUrl,
+          iconUrl: localUrl,
           name: name || undefined,
         });
       } catch {
@@ -1039,7 +1114,7 @@ export class ToobitMarketCatalogService implements OnModuleInit {
         const r = await this.brokers?.applyFuturesIconEnrichment({
           baseAsset: m.underlying,
           toobitSymbol: m.symbol,
-          iconUrl,
+          iconUrl: localUrl,
           displayName: name,
         });
         brokerUpdated += r?.brokerUpdated ?? 0;
@@ -1049,7 +1124,7 @@ export class ToobitMarketCatalogService implements OnModuleInit {
         );
       }
       if (samples.length < 12) {
-        samples.push({ symbol: m.symbol, iconUrl, source });
+        samples.push({ symbol: m.symbol, iconUrl: localUrl, source });
       }
     };
 
@@ -1074,19 +1149,12 @@ export class ToobitMarketCatalogService implements OnModuleInit {
 
       const current =
         m.iconUrl || resolveMarketIconUrl(m.underlying, m.assetClass);
-      if (current && (await probeIconUrl(current))) {
-        // CDN already loads — still push into broker list so admin UI sees it
-        try {
-          const r = await this.brokers?.applyFuturesIconEnrichment({
-            baseAsset: m.underlying,
-            toobitSymbol: m.symbol,
-            iconUrl: current,
-          });
-          brokerUpdated += r?.brokerUpdated ?? 0;
-        } catch {
-          /* ignore */
-        }
+      if (current?.startsWith('/uploads/')) {
         skipped++;
+        continue;
+      }
+      if (current && (await probeIconUrl(current))) {
+        await persist(m, current, m.iconUrl ? 'mirror' : 'cdn');
         continue;
       }
       needAi.push(m);
@@ -1119,6 +1187,21 @@ export class ToobitMarketCatalogService implements OnModuleInit {
       );
     }
 
+    for (const m of needAi) {
+      if (updated >= limit) break;
+      if (m.iconUrl?.startsWith('/uploads/')) continue;
+      try {
+        const safeName = m.symbol.replace(/[^A-Z0-9_-]/gi, '_').toLowerCase();
+        const local = await writeMonogramSvg(
+          m.displayName || m.underlying,
+          safeName,
+        );
+        await persist(m, local, 'monogram');
+      } catch {
+        failed++;
+      }
+    }
+
     const remaining = Math.max(
       0,
       candidates.length - updated - skipped,
@@ -1136,7 +1219,7 @@ export class ToobitMarketCatalogService implements OnModuleInit {
       model: this.ai.isConfigured ? this.ai.model : null,
       samples,
       note:
-        'Admin list reads BrokerMarket — icons are dual-written. Click Enrich again for remaining symbols (limit per run).',
+        'Logos mirrored to /uploads/futures-icons. Click Enrich again for remaining.',
     };
   }
 

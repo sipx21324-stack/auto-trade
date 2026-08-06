@@ -7,6 +7,17 @@ import { api } from "@/lib/api-client";
 import { useLanguage } from "@/lib/i18n/context";
 import { t } from "@/lib/i18n/register";
 import { fmtMarketPct, fmtMarketPrice } from "@/lib/markets";
+import {
+  CRYPTO_SECTOR_OPTIONS,
+  FOREX_TIER_OPTIONS,
+  STOCK_KIND_OPTIONS,
+  classifyCryptoSector,
+  classifyForexTier,
+  classifyStockKind,
+  type CryptoSectorId,
+  type ForexTier,
+  type StockKind,
+} from "@/lib/market-taxonomy";
 
 type OverviewRow = {
   symbol: string;
@@ -14,7 +25,12 @@ type OverviewRow = {
   underlying: string;
   quoteAsset: string;
   assetClass: string;
+  quoteMarket?: string;
   categories: string[];
+  cryptoSector?: CryptoSectorId | null;
+  forexTier?: ForexTier | null;
+  metalKind?: string | null;
+  commodityKind?: string | null;
   iconUrl: string | null;
   last: number | null;
   change24hPct: number | null;
@@ -23,6 +39,53 @@ type OverviewRow = {
   volumeQuote: number | null;
   sparkline: number[];
 };
+
+type MainTab =
+  | "all"
+  | "crypto"
+  | "forex"
+  | "stocks"
+  | "metals"
+  | "commodity"
+  | "fav";
+
+type QuoteRail = "USDT" | "USDC" | "ALL";
+
+function rowQuote(row: OverviewRow): "USDT" | "USDC" | "USD" | "OTHER" {
+  const qm = (row.quoteMarket || "").toUpperCase();
+  if (qm === "USDT" || qm === "USDC" || qm === "USD") return qm;
+  const q = (row.quoteAsset || "").toUpperCase();
+  if (q === "USDT" || q === "USDC" || q === "USD") return q;
+  if (/-SWAP-USDC$/i.test(row.symbol)) return "USDC";
+  if (/-SWAP-USDT$/i.test(row.symbol)) return "USDT";
+  return "OTHER";
+}
+
+function rowSector(row: OverviewRow): CryptoSectorId {
+  return row.cryptoSector ?? classifyCryptoSector(row.categories);
+}
+
+function rowFxTier(row: OverviewRow): ForexTier | null {
+  return (
+    row.forexTier ??
+    classifyForexTier(row.underlying, row.quoteAsset)
+  );
+}
+
+function rowStockKind(row: OverviewRow): StockKind | null {
+  return classifyStockKind(row.assetClass);
+}
+
+function matchesMainTab(row: OverviewRow, tab: MainTab): boolean {
+  const ac = (row.assetClass || "").toLowerCase();
+  if (tab === "all") return true;
+  if (tab === "crypto") return ac === "crypto" || !ac;
+  if (tab === "forex") return ac === "forex";
+  if (tab === "stocks") return ac === "stock" || ac === "index";
+  if (tab === "metals") return ac === "metal";
+  if (tab === "commodity") return ac === "commodity";
+  return true;
+}
 
 type OverviewPayload = {
   count: number;
@@ -206,9 +269,11 @@ function HighlightCard({
 export default function MarketListClient() {
   const { lang } = useLanguage();
   const [q, setQ] = useState("");
-  const [mainTab, setMainTab] = useState<"futures" | "tradfi">("futures");
-  const [filter, setFilter] = useState<string>("all");
-  const [favOnly, setFavOnly] = useState(false);
+  const [mainTab, setMainTab] = useState<MainTab>("all");
+  const [cryptoSub, setCryptoSub] = useState<CryptoSectorId | "all">("all");
+  const [fxSub, setFxSub] = useState<ForexTier | "all">("all");
+  const [stockSub, setStockSub] = useState<StockKind | "all">("all");
+  const [quoteRail, setQuoteRail] = useState<QuoteRail>("USDT");
   const [favorites, setFavorites] = useState<string[]>([]);
   const [data, setData] = useState<OverviewPayload | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -228,13 +293,13 @@ export default function MarketListClient() {
     const load = async () => {
       try {
         const specs: { assetClass?: string; limit: number }[] = [
-          { limit: 200 },
-          { assetClass: "metal", limit: 20 },
-          { assetClass: "commodity", limit: 10 },
-          { assetClass: "forex", limit: 20 },
-          { assetClass: "stock", limit: 80 },
-          { assetClass: "index", limit: 20 },
-          { assetClass: "crypto", limit: 120 },
+          { limit: 400 },
+          { assetClass: "crypto", limit: 400 },
+          { assetClass: "metal", limit: 40 },
+          { assetClass: "commodity", limit: 40 },
+          { assetClass: "forex", limit: 80 },
+          { assetClass: "stock", limit: 200 },
+          { assetClass: "index", limit: 40 },
         ];
         const payloads = await Promise.all(
           specs.map((s) =>
@@ -253,11 +318,6 @@ export default function MarketListClient() {
           if (d.updatedAt) updatedAt = d.updatedAt;
           if (d.assetClasses) assetClasses = { ...assetClasses, ...d.assetClasses };
           for (const r of d.rows ?? []) {
-            // Keep USDT-M only — drop USDC twins that look like duplicates.
-            const quote = (r.quoteAsset || "").toUpperCase();
-            if (quote === "USDC") continue;
-            if (quote && quote !== "USDT") continue;
-            if (/-SWAP-USDC$/i.test(r.symbol)) continue;
             if (!bySymbol.has(r.symbol)) bySymbol.set(r.symbol, r);
           }
         }
@@ -288,6 +348,12 @@ export default function MarketListClient() {
     };
   }, [lang]);
 
+  useEffect(() => {
+    if (mainTab === "forex") setFxSub("all");
+    if (mainTab === "crypto") setCryptoSub("all");
+    if (mainTab === "stocks") setStockSub("all");
+  }, [mainTab]);
+
   function toggleFav(symbol: string) {
     setFavorites((prev) => {
       const next = prev.includes(symbol)
@@ -304,8 +370,17 @@ export default function MarketListClient() {
 
   const allRows = data?.rows ?? [];
 
+  const quoteFiltered = useMemo(() => {
+    if (quoteRail === "ALL") return allRows;
+    return allRows.filter((r) => {
+      const q = rowQuote(r);
+      if (quoteRail === "USDT") return q === "USDT" || q === "USD";
+      return q === "USDC";
+    });
+  }, [allRows, quoteRail]);
+
   const hotCoins = useMemo(() => {
-    return [...allRows]
+    return [...quoteFiltered]
       .filter((r) => r.change24hPct != null && r.volumeQuote != null)
       .sort(
         (a, b) =>
@@ -313,71 +388,99 @@ export default function MarketListClient() {
           Math.abs(a.change24hPct ?? 0) * Math.log10((a.volumeQuote ?? 1) + 1),
       )
       .slice(0, 16);
-  }, [allRows]);
+  }, [quoteFiltered]);
 
   const gainers = useMemo(
     () =>
-      [...allRows]
+      [...quoteFiltered]
         .filter((r) => (r.change24hPct ?? 0) > 0)
         .sort((a, b) => (b.change24hPct ?? 0) - (a.change24hPct ?? 0))
         .slice(0, 3),
-    [allRows],
+    [quoteFiltered],
   );
 
   const losers = useMemo(
     () =>
-      [...allRows]
+      [...quoteFiltered]
         .filter((r) => (r.change24hPct ?? 0) < 0)
         .sort((a, b) => (a.change24hPct ?? 0) - (b.change24hPct ?? 0))
         .slice(0, 3),
-    [allRows],
+    [quoteFiltered],
   );
 
   const topVolume = useMemo(
     () =>
-      [...allRows]
+      [...quoteFiltered]
         .sort((a, b) => (b.volumeQuote ?? 0) - (a.volumeQuote ?? 0))
         .slice(0, 3),
-    [allRows],
+    [quoteFiltered],
   );
 
-  const categoryChips = useMemo(() => {
-    const set = new Set<string>();
-    for (const r of allRows) {
-      for (const c of r.categories ?? []) {
-        if (c) set.add(c);
+  const cryptoSectorCounts = useMemo(() => {
+    const map = new Map<CryptoSectorId, number>();
+    for (const r of quoteFiltered) {
+      if (!matchesMainTab(r, "crypto")) continue;
+      const s = rowSector(r);
+      map.set(s, (map.get(s) ?? 0) + 1);
+    }
+    return map;
+  }, [quoteFiltered]);
+
+  const forexTierCounts = useMemo(() => {
+    const map = new Map<ForexTier, number>();
+    for (const r of quoteFiltered) {
+      if (!matchesMainTab(r, "forex")) continue;
+      const tier = rowFxTier(r);
+      if (!tier) continue;
+      map.set(tier, (map.get(tier) ?? 0) + 1);
+    }
+    return map;
+  }, [quoteFiltered]);
+
+  const stockKindCounts = useMemo(() => {
+    const map = new Map<StockKind, number>();
+    for (const r of quoteFiltered) {
+      if (!matchesMainTab(r, "stocks")) continue;
+      const kind = rowStockKind(r);
+      if (!kind) continue;
+      map.set(kind, (map.get(kind) ?? 0) + 1);
+    }
+    return map;
+  }, [quoteFiltered]);
+
+  const tabCounts = useMemo(() => {
+    const counts: Record<Exclude<MainTab, "fav">, number> = {
+      all: quoteFiltered.length,
+      crypto: 0,
+      forex: 0,
+      stocks: 0,
+      metals: 0,
+      commodity: 0,
+    };
+    for (const r of quoteFiltered) {
+      for (const tab of ["crypto", "forex", "stocks", "metals", "commodity"] as const) {
+        if (matchesMainTab(r, tab)) counts[tab]++;
       }
     }
-    const preferred = ["MEME", "RWA", "Layer 1/2", "AI", "DeFi", "GameFi"];
-    const rest = [...set].filter((c) => !preferred.includes(c)).sort();
-    return [
-      ...preferred.filter((c) => set.has(c)),
-      ...rest.slice(0, 8),
-    ];
-  }, [allRows]);
+    return counts;
+  }, [quoteFiltered]);
 
   const rows = useMemo(() => {
     const needle = q.trim().toUpperCase();
-    return allRows.filter((m) => {
-      if (favOnly && !favorites.includes(m.symbol)) return false;
-      if (mainTab === "tradfi") {
-        if (
-          !["forex", "metal", "stock", "index", "commodity"].includes(
-            m.assetClass,
-          )
-        ) {
-          return false;
-        }
-      } else if (mainTab === "futures" && filter === "tradfi") {
-        if (
-          !["forex", "metal", "stock", "index", "commodity"].includes(
-            m.assetClass,
-          )
-        ) {
-          return false;
-        }
-      } else if (filter !== "all" && filter !== "tradfi") {
-        if (!(m.categories ?? []).includes(filter)) return false;
+    return quoteFiltered.filter((m) => {
+      if (mainTab === "fav") {
+        if (!favorites.includes(m.symbol)) return false;
+      } else if (!matchesMainTab(m, mainTab)) {
+        return false;
+      }
+      if (mainTab === "crypto" && cryptoSub !== "all") {
+        if (rowSector(m) !== cryptoSub) return false;
+      }
+      if (mainTab === "forex" && fxSub !== "all") {
+        if (rowFxTier(m) !== fxSub) return false;
+      }
+      if (mainTab === "stocks" && stockSub !== "all") {
+        if (rowStockKind(m) !== stockSub) return false;
       }
       if (!needle) return true;
       return (
@@ -386,9 +489,27 @@ export default function MarketListClient() {
         displayName(m).toUpperCase().includes(needle)
       );
     });
-  }, [allRows, q, filter, mainTab, favOnly, favorites]);
+  }, [
+    quoteFiltered,
+    q,
+    mainTab,
+    cryptoSub,
+    fxSub,
+    stockSub,
+    favorites,
+  ]);
 
-  const tickerItems = hotCoins.length ? hotCoins : allRows.slice(0, 12);
+  const tickerItems = hotCoins.length ? hotCoins : quoteFiltered.slice(0, 12);
+
+  const mainTabs: { id: MainTab; key: string; count?: number }[] = [
+    { id: "fav", key: "market.tabFavorites", count: favorites.length },
+    { id: "all", key: "nav.catAll", count: tabCounts.all },
+    { id: "crypto", key: "home.catCrypto", count: tabCounts.crypto },
+    { id: "forex", key: "home.catForex", count: tabCounts.forex },
+    { id: "stocks", key: "home.catStocks", count: tabCounts.stocks },
+    { id: "metals", key: "home.catMetals", count: tabCounts.metals },
+    { id: "commodity", key: "home.catOilGold", count: tabCounts.commodity },
+  ];
 
   return (
     <div className="min-h-0 w-full bg-[#09090b] text-zinc-200">
@@ -438,38 +559,26 @@ export default function MarketListClient() {
           {t(lang, "market.title")}
         </h1>
 
-        {/* Main tabs + search */}
-        <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06]">
-          <div className="flex items-center gap-1 overflow-x-auto">
-            {(
-              [
-                { id: "fav" as const, label: t(lang, "market.tabFavorites") },
-                { id: "futures" as const, label: t(lang, "market.tabFutures") },
-                { id: "tradfi" as const, label: t(lang, "market.tabTradFi") },
-              ] as const
-            ).map((tab) => {
-              const active =
-                tab.id === "fav"
-                  ? favOnly
-                  : !favOnly && mainTab === tab.id;
+        {/* Main taxonomy tabs + search + quote rail */}
+        <div className="mt-5 flex flex-wrap items-end justify-between gap-3 border-b border-white/[0.06]">
+          <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            {mainTabs.map((tab) => {
+              const active = mainTab === tab.id;
               return (
                 <button
                   key={tab.id}
                   type="button"
-                  onClick={() => {
-                    if (tab.id === "fav") {
-                      setFavOnly(true);
-                    } else {
-                      setFavOnly(false);
-                      setMainTab(tab.id);
-                      setFilter("all");
-                    }
-                  }}
-                  className={`relative shrink-0 px-3.5 py-3 text-[14px] font-medium transition ${
+                  onClick={() => setMainTab(tab.id)}
+                  className={`relative shrink-0 px-3 py-3 text-[13px] font-medium transition sm:px-3.5 sm:text-[14px] ${
                     active ? "text-white" : "text-zinc-500 hover:text-zinc-300"
                   }`}
                 >
-                  {tab.label}
+                  {t(lang, tab.key)}
+                  {tab.count != null ? (
+                    <span className="ms-1 font-mono text-[10px] opacity-50">
+                      {tab.count}
+                    </span>
+                  ) : null}
                   {active && (
                     <span className="absolute inset-x-3 -bottom-px h-0.5 rounded-full bg-white" />
                   )}
@@ -477,19 +586,143 @@ export default function MarketListClient() {
               );
             })}
           </div>
-          <label className="relative mb-2 block w-full max-w-xs sm:mb-2">
-            <Search
-              size={15}
-              className="pointer-events-none absolute start-3 top-1/2 -translate-y-1/2 text-zinc-500"
-            />
-            <input
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-              placeholder={t(lang, "nav.megaSearch")}
-              className="w-full rounded-full border border-white/[0.08] bg-[#121214] py-2 pe-3 ps-9 text-[13px] text-white outline-none placeholder:text-zinc-500 focus:border-white/20"
-            />
-          </label>
+          <div className="mb-2 flex w-full flex-wrap items-center gap-2 sm:w-auto">
+            <div className="flex gap-0.5 rounded-full bg-black/30 p-0.5">
+              {(
+                [
+                  { id: "USDT" as const, label: "USDT" },
+                  { id: "USDC" as const, label: "USDC" },
+                  { id: "ALL" as const, label: t(lang, "nav.catAll") },
+                ] as const
+              ).map((qt) => (
+                <button
+                  key={qt.id}
+                  type="button"
+                  onClick={() => setQuoteRail(qt.id)}
+                  className={`rounded-full px-2.5 py-1 text-[11px] font-bold tracking-wide transition ${
+                    quoteRail === qt.id
+                      ? qt.id === "USDC"
+                        ? "bg-[#2775CA]/25 text-[#5B9FE3] ring-1 ring-[#2775CA]/40"
+                        : "bg-brand-500/20 text-brand-400 ring-1 ring-brand-500/30"
+                      : "text-zinc-500 hover:text-zinc-300"
+                  }`}
+                >
+                  {qt.label}
+                </button>
+              ))}
+            </div>
+            <label className="relative block min-w-[200px] flex-1 sm:max-w-xs">
+              <Search
+                size={15}
+                className="pointer-events-none absolute start-3 top-1/2 -translate-y-1/2 text-zinc-500"
+              />
+              <input
+                value={q}
+                onChange={(e) => setQ(e.target.value)}
+                placeholder={t(lang, "nav.megaSearch")}
+                className="w-full rounded-full border border-white/[0.08] bg-[#121214] py-2 pe-3 ps-9 text-[13px] text-white outline-none placeholder:text-zinc-500 focus:border-white/20"
+              />
+            </label>
+          </div>
         </div>
+
+        {/* Sub-category chips from stored taxonomy */}
+        {mainTab === "crypto" ||
+        mainTab === "forex" ||
+        mainTab === "stocks" ? (
+          <div className="mt-3 flex gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            {mainTab === "crypto"
+              ? CRYPTO_SECTOR_OPTIONS.filter(
+                  (o) =>
+                    o.id === "all" ||
+                    (cryptoSectorCounts.get(o.id as CryptoSectorId) ?? 0) > 0,
+                ).map((o) => {
+                  const active = cryptoSub === o.id;
+                  const count =
+                    o.id === "all"
+                      ? tabCounts.crypto
+                      : (cryptoSectorCounts.get(o.id as CryptoSectorId) ?? 0);
+                  return (
+                    <button
+                      key={o.id}
+                      type="button"
+                      onClick={() => setCryptoSub(o.id)}
+                      className={`shrink-0 rounded-full px-3 py-1 text-[11px] font-semibold transition ${
+                        active
+                          ? "bg-white text-[#111114]"
+                          : "bg-white/[0.04] text-zinc-400 ring-1 ring-white/[0.06] hover:text-zinc-200"
+                      }`}
+                    >
+                      {t(lang, o.key)}
+                      <span className="ms-1 font-mono text-[10px] opacity-60">
+                        {count}
+                      </span>
+                    </button>
+                  );
+                })
+              : null}
+            {mainTab === "forex"
+              ? FOREX_TIER_OPTIONS.filter(
+                  (o) =>
+                    o.id === "all" ||
+                    (forexTierCounts.get(o.id as ForexTier) ?? 0) > 0,
+                ).map((o) => {
+                  const active = fxSub === o.id;
+                  const count =
+                    o.id === "all"
+                      ? tabCounts.forex
+                      : (forexTierCounts.get(o.id as ForexTier) ?? 0);
+                  return (
+                    <button
+                      key={o.id}
+                      type="button"
+                      onClick={() => setFxSub(o.id)}
+                      className={`shrink-0 rounded-full px-3 py-1 text-[11px] font-semibold transition ${
+                        active
+                          ? "bg-white text-[#111114]"
+                          : "bg-white/[0.04] text-zinc-400 ring-1 ring-white/[0.06] hover:text-zinc-200"
+                      }`}
+                    >
+                      {t(lang, o.key)}
+                      <span className="ms-1 font-mono text-[10px] opacity-60">
+                        {count}
+                      </span>
+                    </button>
+                  );
+                })
+              : null}
+            {mainTab === "stocks"
+              ? STOCK_KIND_OPTIONS.filter(
+                  (o) =>
+                    o.id === "all" ||
+                    (stockKindCounts.get(o.id as StockKind) ?? 0) > 0,
+                ).map((o) => {
+                  const active = stockSub === o.id;
+                  const count =
+                    o.id === "all"
+                      ? tabCounts.stocks
+                      : (stockKindCounts.get(o.id as StockKind) ?? 0);
+                  return (
+                    <button
+                      key={o.id}
+                      type="button"
+                      onClick={() => setStockSub(o.id)}
+                      className={`shrink-0 rounded-full px-3 py-1 text-[11px] font-semibold transition ${
+                        active
+                          ? "bg-white text-[#111114]"
+                          : "bg-white/[0.04] text-zinc-400 ring-1 ring-white/[0.06] hover:text-zinc-200"
+                      }`}
+                    >
+                      {t(lang, o.key)}
+                      <span className="ms-1 font-mono text-[10px] opacity-60">
+                        {count}
+                      </span>
+                    </button>
+                  );
+                })
+              : null}
+          </div>
+        ) : null}
 
         {/* Highlight cards */}
         <div className="mt-5 grid gap-3 md:grid-cols-3">
@@ -510,69 +743,8 @@ export default function MarketListClient() {
           />
         </div>
 
-        {/* Filter chips */}
-        <div className="mt-5 flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              setFavOnly(false);
-              setMainTab("futures");
-              setFilter("all");
-            }}
-            className={`rounded-lg px-3 py-1.5 text-[12px] font-semibold transition ${
-              !favOnly && mainTab === "futures" && filter === "all"
-                ? "bg-white/[0.1] text-white"
-                : "text-zinc-500 hover:bg-white/[0.05] hover:text-zinc-300"
-            }`}
-          >
-            {t(lang, "market.usdtm")}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setFavOnly(false);
-              setMainTab("tradfi");
-              setFilter("tradfi");
-            }}
-            className={`rounded-lg px-3 py-1.5 text-[12px] font-semibold transition ${
-              !favOnly && (mainTab === "tradfi" || filter === "tradfi")
-                ? "bg-white/[0.1] text-white"
-                : "text-zinc-500 hover:bg-white/[0.05] hover:text-zinc-300"
-            }`}
-          >
-            {t(lang, "market.tabTradFi")}
-          </button>
-          <span className="mx-1 h-4 w-px bg-white/10" />
-          <button
-            type="button"
-            onClick={() => setFilter("all")}
-            className={`rounded-lg px-2.5 py-1.5 text-[12px] font-medium transition ${
-              filter === "all"
-                ? "text-white"
-                : "text-zinc-500 hover:text-zinc-300"
-            }`}
-          >
-            {t(lang, "nav.catAll")}
-          </button>
-          {categoryChips.map((c) => (
-            <button
-              key={c}
-              type="button"
-              onClick={() => {
-                setFavOnly(false);
-                setMainTab("futures");
-                setFilter(c);
-              }}
-              className={`rounded-lg px-2.5 py-1.5 text-[12px] font-medium transition ${
-                filter === c
-                  ? "bg-white/[0.08] text-white"
-                  : "text-zinc-500 hover:text-zinc-300"
-              }`}
-            >
-              {c}
-            </button>
-          ))}
-          <span className="ms-auto font-mono text-[11px] tabular-nums text-zinc-600">
+        <div className="mt-4 flex justify-end">
+          <span className="font-mono text-[11px] tabular-nums text-zinc-600">
             {rows.length} {t(lang, "market.pairs")}
           </span>
         </div>
@@ -667,7 +839,11 @@ export default function MarketListClient() {
                                 {displayName(m)}
                               </Link>
                               <p className="truncate font-mono text-[10px] text-zinc-600">
-                                {m.symbol}
+                                {m.assetClass}
+                                {m.cryptoSector ? ` · ${m.cryptoSector}` : ""}
+                                {m.forexTier ? ` · ${m.forexTier}` : ""}
+                                {" · "}
+                                {rowQuote(m)}
                               </p>
                             </div>
                           </div>

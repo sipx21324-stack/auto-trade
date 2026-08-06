@@ -10,7 +10,7 @@ export async function generateMetadata({
   const decoded = decodeURIComponent(symbol);
   return {
     title: `${decoded} — Markets — CELORAX`,
-    description: `Futures market details for ${decoded} on CELORAX.`,
+    description: `Coin info, scanner status, and related news for ${decoded} on CELORAX.`,
   };
 }
 

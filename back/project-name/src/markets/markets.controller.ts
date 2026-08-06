@@ -172,6 +172,17 @@ export class MarketsAdminController {
     });
   }
 
+  @Post('taxonomy/rebuild')
+  @ApiOperation({
+    summary:
+      'Admin: rebuild structured market taxonomy on broker_markets + catalog',
+  })
+  rebuildTaxonomy(@Body() body?: { forceLocked?: boolean }) {
+    return this.markets.rebuildTaxonomy({
+      forceLocked: Boolean(body?.forceLocked),
+    });
+  }
+
   @Post('coins/enrich-icons')
   enrichIcons(@Body() body?: { limit?: number }) {
     return this.coins.enrichMissingIcons(body?.limit ?? 40);

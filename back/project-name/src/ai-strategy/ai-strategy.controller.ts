@@ -57,6 +57,31 @@ export class AiStrategyController {
     });
   }
 
+  @Post('compose')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary:
+      'Context pack → AI strategy → Lean backtest gate (arm_allowed | draft_only)',
+  })
+  compose(
+    @Request() req: { user: User },
+    @Body()
+    body: {
+      symbol?: string;
+      prompt?: string;
+      lang?: 'fa' | 'en';
+      runLean?: boolean;
+    },
+  ) {
+    return this.strategies.compose(req.user, {
+      symbol: body.symbol,
+      prompt: body.prompt,
+      lang: body.lang,
+      runLean: body.runLean,
+    });
+  }
+
   @Post('chat')
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()

@@ -71,8 +71,40 @@ export class BrokerMarket {
   @Column({ type: 'varchar', length: 24, default: 'crypto' })
   assetClass: string;
 
+  /** Settlement / quote rail: USDT | USDC | USD */
+  @Index()
+  @Column({ type: 'varchar', length: 8, default: 'USDT' })
+  quoteMarket: string;
+
+  /** crypto sub-bucket: layer12 | defi | ai | meme | … */
+  @Index()
+  @Column({ type: 'varchar', length: 24, nullable: true })
+  cryptoSector: string | null;
+
+  /** forex sub-bucket: major | minor | exotic */
+  @Index()
+  @Column({ type: 'varchar', length: 16, nullable: true })
+  forexTier: string | null;
+
+  /** metal sub-bucket: precious | industrial */
+  @Column({ type: 'varchar', length: 16, nullable: true })
+  metalKind: string | null;
+
+  /** commodity sub-bucket: energy | other */
+  @Column({ type: 'varchar', length: 16, nullable: true })
+  commodityKind: string | null;
+
+  /** Raw + normalized exchange tags (AI, DeFi, Perpetual, …) */
   @Column({ type: 'simple-json', nullable: true })
   categories: string[] | null;
+
+  /** merged | toobit | heuristic | manual */
+  @Column({ type: 'varchar', length: 16, default: 'merged' })
+  taxonomySource: string;
+
+  /** When true, sync will not overwrite taxonomy fields */
+  @Column({ type: 'boolean', default: false })
+  taxonomyLocked: boolean;
 
   @Column({ type: 'double precision', default: 0 })
   contractMultiplier: number;
