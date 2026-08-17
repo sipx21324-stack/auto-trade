@@ -9,7 +9,7 @@ import { normalizeFuturesSymbol } from "@/lib/futures-symbol";
 import { useLanguage } from "@/lib/i18n/context";
 import { t } from "@/lib/i18n/register";
 import type { Account, Position } from "@/lib/types";
-import OrdersShell from "./OrdersShell";
+import OrdersShell from "../OrdersShell";
 
 function toContract(symbol: string) {
   return normalizeFuturesSymbol(symbol);

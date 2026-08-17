@@ -199,7 +199,7 @@ export default function AdminStakingPage() {
     }
   }
 
-  async function creditAsset() {
+  async function creditLedger() {
     const accountId = Number(creditAccountId);
     const amount = Number(creditAmount);
     if (!(accountId > 0) || !(amount > 0)) {
@@ -353,7 +353,7 @@ export default function AdminStakingPage() {
             <button
               type="button"
               disabled={busyId === -2}
-              onClick={() => void creditAsset()}
+              onClick={() => void creditLedger()}
               className="border border-emerald-500/40 px-2 py-1.5 text-xs text-emerald-300 hover:bg-emerald-500/10 disabled:opacity-50"
             >
               Credit ledger

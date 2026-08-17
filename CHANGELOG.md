@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.2 — 2026-08-17
+
+- Fix UI Docker build: rename duplicate `creditAsset` in staking admin, import `OrdersShell` from the parent orders folder.
+
 ## 1.0.1 — 2026-08-17
 
 - Stop ESLint from scanning the TradingView vendor bundle in `public/charting_library` (CI was reporting 12k+ false errors).
