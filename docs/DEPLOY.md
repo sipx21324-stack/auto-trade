@@ -13,17 +13,19 @@ Do **not** start the production compose file on this box. Both stacks bind `80`/
 
 1. Commit the CI/CD files.
 2. Push `main`.
-3. Tag and push the first release:
+3. Tag and push a release (builds Docker images + optional auto-deploy):
 
 ```bash
-git tag -a v1.0.0 -m "v1.0.0"
-git push origin main --tags
+git tag -a v1.0.3 -m "v1.0.3"
+git push origin v1.0.3
 ```
 
 GitHub Actions (`Release`) builds and publishes:
 
-- `ghcr.io/sipx21324-stack/auto-trade-api:v1.0.0`
-- `ghcr.io/sipx21324-stack/auto-trade-ui:v1.0.0`
+- `ghcr.io/sipx21324-stack/auto-trade-api:v1.0.3`
+- `ghcr.io/sipx21324-stack/auto-trade-ui:v1.0.3`
+
+If `PRODUCTION_HOST` + `PRODUCTION_SSH_KEY` secrets are set, the same workflow deploys to `/app/stage/auto-trade`.
 
 ## GitHub settings
 
@@ -43,7 +45,7 @@ GitHub Actions (`Release`) builds and publishes:
 | `PRODUCTION_USER` | SSH user |
 | `PRODUCTION_SSH_KEY` | Private key (full PEM) |
 | `PRODUCTION_PORT` | Optional, default `22` |
-| `PRODUCTION_APP_DIR` | Optional, default `/opt/auto-trade` |
+| `PRODUCTION_APP_DIR` | Optional, default `/app/stage/auto-trade` |
 | `GHCR_TOKEN` | PAT with `read:packages` so the server can pull private images |
 | `GHCR_USER` | GitHub username for `docker login ghcr.io` |
 
@@ -64,17 +66,17 @@ curl -fsSL https://raw.githubusercontent.com/sipx21324-stack/auto-trade/v1.0.0/s
 Or clone and run:
 
 ```bash
-git clone --branch v1.0.0 https://github.com/sipx21324-stack/auto-trade.git /opt/auto-trade
-cd /opt/auto-trade
-sudo IMAGE_TAG=v1.0.0 ./scripts/bootstrap-production.sh
+git clone --branch v1.0.3 https://github.com/sipx21324-stack/auto-trade.git /app/stage/auto-trade
+cd /app/stage/auto-trade
+sudo APP_DIR=/app/stage/auto-trade IMAGE_TAG=v1.0.3 ./scripts/bootstrap-production.sh
 ```
 
 Then:
 
-1. Edit `/opt/auto-trade/docker/.env.production`
-2. Edit `/opt/auto-trade/back/project-name/.env` (JWT, LBank/Toobit, wallet seed, SMTP, …)
-3. Copy TLS certs to `/opt/auto-trade/docker/nginx/certs/`
-4. `IMAGE_TAG=v1.0.0 ./scripts/deploy-production.sh`
+1. Edit `/app/stage/auto-trade/docker/.env.production`
+2. Edit `/app/stage/auto-trade/back/project-name/.env` (JWT, LBank/Toobit, wallet seed, SMTP, …)
+3. Copy TLS certs to `/app/stage/auto-trade/docker/nginx/certs/`
+4. `IMAGE_TAG=v1.0.3 ./scripts/deploy-production.sh`
 5. Point DNS (`celorax.com`, `sipx.ir`, `o2trade.atmp.xyz`) at the new server
 
 Later releases: create tag `v1.0.1` (or run **Deploy production** with that tag).

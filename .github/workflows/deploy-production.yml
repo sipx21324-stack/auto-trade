@@ -35,7 +35,7 @@ jobs:
           IMAGE_TAG: ${{ steps.tag.outputs.tag }}
           GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
           GHCR_USER: ${{ secrets.GHCR_USER }}
-          APP_DIR: ${{ secrets.PRODUCTION_APP_DIR || '/opt/auto-trade' }}
+          APP_DIR: ${{ secrets.PRODUCTION_APP_DIR || '/app/stage/auto-trade' }}
         with:
           host: ${{ secrets.PRODUCTION_HOST }}
           username: ${{ secrets.PRODUCTION_USER }}

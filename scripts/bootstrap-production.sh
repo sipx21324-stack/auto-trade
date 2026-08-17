@@ -3,7 +3,7 @@
 # This machine should not be the current dev server (ports 80/443 already in use there).
 set -euo pipefail
 
-APP_DIR="${APP_DIR:-/opt/auto-trade}"
+APP_DIR="${APP_DIR:-/app/stage/auto-trade}"
 REPO_URL="${REPO_URL:-https://github.com/sipx21324-stack/auto-trade.git}"
 IMAGE_TAG="${IMAGE_TAG:-v1.0.0}"
 

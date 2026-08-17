@@ -26,6 +26,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.inputs.tag || github.ref }}
+          submodules: false
 
       - name: Resolve image tag
         id: meta
@@ -95,3 +96,47 @@ jobs:
             ```bash
             IMAGE_TAG=${{ steps.meta.outputs.tag }} ./scripts/deploy-production.sh
             ```
+
+  deploy:
+    name: Deploy to server
+    needs: publish
+    runs-on: ubuntu-latest
+    if: ${{ secrets.PRODUCTION_HOST != '' && secrets.PRODUCTION_SSH_KEY != '' }}
+    steps:
+      - name: Resolve tag
+        id: tag
+        run: |
+          TAG="${{ github.event.inputs.tag }}"
+          if [ -z "$TAG" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy over SSH
+        uses: appleboy/ssh-action@v1.2.0
+        env:
+          IMAGE_TAG: ${{ steps.tag.outputs.tag }}
+          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
+          GHCR_USER: ${{ secrets.GHCR_USER }}
+          APP_DIR: ${{ secrets.PRODUCTION_APP_DIR || '/app/stage/auto-trade' }}
+        with:
+          host: ${{ secrets.PRODUCTION_HOST }}
+          username: ${{ secrets.PRODUCTION_USER }}
+          key: ${{ secrets.PRODUCTION_SSH_KEY }}
+          port: ${{ secrets.PRODUCTION_PORT || 22 }}
+          envs: IMAGE_TAG,GHCR_TOKEN,GHCR_USER,APP_DIR
+          script_stop: true
+          script: |
+            set -euo pipefail
+            if [ ! -d "${APP_DIR}/.git" ]; then
+              echo "Checkout missing at ${APP_DIR}"
+              echo "Run: APP_DIR=${APP_DIR} IMAGE_TAG=${IMAGE_TAG} ./scripts/bootstrap-production.sh"
+              exit 1
+            fi
+            cd "${APP_DIR}"
+            git fetch --tags origin
+            git checkout "${IMAGE_TAG}"
+            if [ -n "${GHCR_TOKEN:-}" ]; then
+              echo "${GHCR_TOKEN}" | docker login ghcr.io -u "${GHCR_USER:-github}" --password-stdin
+            fi
+            IMAGE_TAG="${IMAGE_TAG}" ./scripts/deploy-production.sh
