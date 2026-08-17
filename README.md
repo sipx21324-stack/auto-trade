@@ -114,8 +114,10 @@ Key routes (all prefixed with the base URL):
 
 | Domain              | Upstream          |
 | ------------------- | ----------------- |
-| `celorax.com`       | `localhost:3000`  |
-| `o2api.atmp.xyz`    | `localhost:5000`  |
+| `celorax.com`       | UI container `:3000` |
+| `/api/*`            | API container `:5000` |
+
+Dev and production are separate. This machine stays the working server; tagged releases deploy to a dedicated production host. See [docs/DEPLOY.md](docs/DEPLOY.md).
 
 ## License
 
