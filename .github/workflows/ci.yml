@@ -2,9 +2,9 @@ name: CI
 
 on:
   pull_request:
-    branches: [main, app/stage]
+    branches: [main]
   push:
-    branches: [main, app/stage]
+    branches: [main]
     paths-ignore:
       - "**.md"
       - "cdn/**"
