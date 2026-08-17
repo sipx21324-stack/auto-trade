@@ -7,11 +7,14 @@ const eslintConfig = defineConfig([
   ...nextTs,
   // Override default ignores of eslint-config-next.
   globalIgnores([
-    // Default ignores of eslint-config-next:
     ".next/**",
     "out/**",
     "build/**",
     "next-env.d.ts",
+    "public/charting_library/**",
+    "**/charting_library/**",
+    "public/**/*.js",
+    "public/**/*.d.ts",
   ]),
 ]);
 
