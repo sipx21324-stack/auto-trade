@@ -31,7 +31,10 @@ export async function closeAllPositions(): Promise<{
       return { ok: false, error: body?.message ?? "Request failed" };
     }
 
-    const data = (await res.json()) as { closed: any[]; cancelled: any[] };
+    const data = (await res.json()) as {
+      closed?: unknown[];
+      cancelled?: unknown[];
+    };
     return { ok: true, closed: data.closed?.length ?? 0, cancelled: data.cancelled?.length ?? 0 };
   } catch {
     return { ok: false, error: "Cannot reach the server" };

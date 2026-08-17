@@ -195,7 +195,7 @@ function localizeTrigger(
   isFa: boolean,
 ): string | undefined {
   if (!raw) return undefined;
-  let s = raw.replace(/\b(BTC|ETH|SOL)\b/gi, base);
+  const s = raw.replace(/\b(BTC|ETH|SOL)\b/gi, base);
   if (!isFa) return s;
   // light touch — keep readable if already English
   return s

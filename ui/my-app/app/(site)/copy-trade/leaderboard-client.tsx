@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { Trophy, Users } from "lucide-react";
+import { Trophy } from "lucide-react";
 import { useLanguage } from "@/lib/i18n/context";
 import { langMeta, t } from "@/lib/i18n/register";
 import { api } from "@/lib/api-client";

@@ -23,6 +23,8 @@ jobs:
         working-directory: back/project-name
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: false
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -39,6 +41,8 @@ jobs:
         working-directory: ui/my-app
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: false
       - uses: actions/setup-node@v4
         with:
           node-version: 24

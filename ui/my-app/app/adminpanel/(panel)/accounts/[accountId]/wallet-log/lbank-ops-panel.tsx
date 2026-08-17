@@ -11,6 +11,13 @@ import {
 
 type Props = { accountId: number };
 
+function formatLbankOrder(data: unknown) {
+  if (data && typeof data === "object" && "order" in data) {
+    return (data as { order: unknown }).order;
+  }
+  return data;
+}
+
 export function LbankOpsPanel({ accountId }: Props) {
   const [pending, startTransition] = useTransition();
   const [preview, setPreview] = useState<LbankPreview | null>(null);
@@ -99,7 +106,7 @@ export function LbankOpsPanel({ accountId }: Props) {
         setErr(res.error);
         return;
       }
-      setMsg(`Buy OK: ${JSON.stringify((res.data as any)?.order ?? res.data)}`);
+      setMsg(`Buy OK: ${JSON.stringify(formatLbankOrder(res.data))}`);
       refresh();
     });
   }
@@ -119,7 +126,7 @@ export function LbankOpsPanel({ accountId }: Props) {
         setErr(res.error);
         return;
       }
-      setMsg(`Sell OK: ${JSON.stringify((res.data as any)?.order ?? res.data)}`);
+      setMsg(`Sell OK: ${JSON.stringify(formatLbankOrder(res.data))}`);
       refresh();
     });
   }

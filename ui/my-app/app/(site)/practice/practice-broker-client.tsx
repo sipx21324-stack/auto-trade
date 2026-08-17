@@ -37,8 +37,6 @@ import { useOrderStore } from "@/stores/orderStore";
 import { useWalletStore } from "@/stores/walletStore";
 
 const MAX_LEVERAGE = 200;
-const LEVERAGE_PRESETS = [1, 5, 10, 25, 50, 75, 100, 125, 150, 200] as const;
-const MARGIN_PCTS = [25, 50, 75, 100] as const;
 
 function toPositionSymbol(contract: string) {
   const base =
@@ -309,10 +307,6 @@ export default function PracticeBrokerDesk({
         ? (qty * mid) / leverage
         : 0
       : marginInput;
-  const marginPct =
-    balanceUsdt > 0 && margin > 0
-      ? Math.min(100, (margin / balanceUsdt) * 100)
-      : 0;
   const ticketLiq = estLiqPrice(mid, side, leverage);
   const ticketSl = parseOptionalPrice(slStr);
   const ticketTp = parseOptionalPrice(tpStr);

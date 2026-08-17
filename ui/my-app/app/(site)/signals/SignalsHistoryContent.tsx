@@ -453,14 +453,17 @@ export default function SignalsHistoryContent({
     () => (range === "year" ? buildYearMonths() : []),
     [range],
   );
-  const chartBands =
-    range === "week"
-      ? weekDays
-      : range === "month"
-        ? monthWeeks
-        : range === "year"
-          ? yearMonths
-          : [];
+  const chartBands = useMemo(
+    () =>
+      range === "week"
+        ? weekDays
+        : range === "month"
+          ? monthWeeks
+          : range === "year"
+            ? yearMonths
+            : [],
+    [range, weekDays, monthWeeks, yearMonths],
+  );
 
   useEffect(() => {
     setTf("30");

@@ -100,7 +100,7 @@ export default function AutoTradeBetPage() {
         ]);
         setBets(response.data);
         if (sum?.data) setPnlSummary(sum.data);
-      } catch (err: any) {
+      } catch {
         setError('Failed to fetch bets.');
       } finally {
         setLoading(false);

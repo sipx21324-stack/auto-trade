@@ -100,11 +100,13 @@ export default function AutotradeSignalsPage() {
 
         setSignals(signalsRes.data);
         setProfitData(profitRes.data || []);
-      } catch (err: any) {
-        console.error('[Signals] Error:', err.message);
-        if (err.response) {
-          console.error('Status:', err.response.status);
-          console.error('Data:', err.response.data);
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : String(err);
+        console.error('[Signals] Error:', message);
+        if (err && typeof err === 'object' && 'response' in err) {
+          const res = (err as { response?: { status?: number; data?: unknown } }).response;
+          console.error('Status:', res?.status);
+          console.error('Data:', res?.data);
         }
         setError('Failed to fetch autotrade signals.');
       } finally {
