@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.3 — 2026-08-18
+
+- Fix remaining Next.js production TypeScript errors (blog locale fallback, deposit networks, desk i18n types, mega panel USD rail).
+- CI workflows and Docker images use Node 24 (GitHub Actions runner default).
+
 ## 1.0.2 — 2026-08-17
 
 - Fix UI Docker build: rename duplicate `creditAsset` in staking admin, import `OrdersShell` from the parent orders folder.

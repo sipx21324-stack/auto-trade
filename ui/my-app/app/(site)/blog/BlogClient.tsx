@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import ContentShell from "@/components/ContentShell";
-import { listPosts } from "@/lib/blog-posts";
+import { blogText, listPosts } from "@/lib/blog-posts";
 import { useLanguage } from "@/lib/i18n/context";
 import { t, type Lang } from "@/lib/i18n/register";
 
@@ -35,10 +35,10 @@ export default function BlogClient() {
                 <time dateTime={post.publishedAt}>{post.publishedAt}</time>
               </div>
               <h2 className="mt-2 text-[16px] font-semibold text-white">
-                {post.title[lang] ?? post.title.en}
+                {blogText(post.title, lang)}
               </h2>
               <p className="mt-1.5 text-[13px] leading-relaxed text-zinc-500">
-                {post.excerpt[lang] ?? post.excerpt.en}
+                {blogText(post.excerpt, lang)}
               </p>
             </Link>
           </li>

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import ContentShell from "@/components/ContentShell";
-import { getPost } from "@/lib/blog-posts";
+import { blogParagraphs, blogText, getPost } from "@/lib/blog-posts";
 import { useLanguage } from "@/lib/i18n/context";
 import { t } from "@/lib/i18n/register";
 
@@ -20,14 +20,14 @@ export default function BlogPostClient({ slug }: { slug: string }) {
     );
   }
 
-  const title = post.title[lang] ?? post.title.en;
-  const paragraphs = post.body[lang] ?? post.body.en;
+  const title = blogText(post.title, lang);
+  const paragraphs = blogParagraphs(post.body, lang);
 
   return (
     <ContentShell
       eyebrow={post.publishedAt}
       title={title}
-      subtitle={post.excerpt[lang] ?? post.excerpt.en}
+      subtitle={blogText(post.excerpt, lang)}
     >
       <article className="space-y-4 text-[15px] leading-relaxed text-zinc-400">
         {paragraphs.map((p) => (

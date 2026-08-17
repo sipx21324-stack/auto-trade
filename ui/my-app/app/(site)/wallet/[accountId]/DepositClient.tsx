@@ -26,7 +26,15 @@ type Props = {
   initial: { data?: DepositStatus; error?: string };
 };
 
-const NETWORK_ORDER: DepositNetwork[] = ["trc20", "bep20", "erc20"];
+const NETWORK_ORDER: DepositNetwork[] = [
+  "trc20",
+  "bep20",
+  "erc20",
+  "polygon",
+  "arbitrum",
+  "base",
+  "solana",
+];
 
 const NETWORK_META: Record<
   DepositNetwork,
@@ -55,6 +63,38 @@ const NETWORK_META: Record<
     feeNote: "Ethereum gas paid in ETH",
     hint: "فقط USDT روی شبکه Ethereum بفرستید. کارمزد گاز ETH لازم است.",
     tone: "#627eea",
+  },
+  polygon: {
+    code: "Polygon",
+    chain: "Polygon PoS",
+    fee: "~0.01–0.05 USD",
+    feeNote: "Polygon gas paid in POL/MATIC",
+    hint: "فقط USDT روی شبکه Polygon بفرستید. شبکه اشتباه قابل برگشت نیست.",
+    tone: "#8247e5",
+  },
+  arbitrum: {
+    code: "Arbitrum",
+    chain: "Arbitrum One",
+    fee: "~0.05–0.50 USD",
+    feeNote: "Arbitrum gas paid in ETH",
+    hint: "فقط USDT روی شبکه Arbitrum بفرستید. شبکه اشتباه قابل برگشت نیست.",
+    tone: "#28a0f0",
+  },
+  base: {
+    code: "Base",
+    chain: "Base",
+    fee: "~0.01–0.20 USD",
+    feeNote: "Base gas paid in ETH",
+    hint: "فقط USDT روی شبکه Base بفرستید. شبکه اشتباه قابل برگشت نیست.",
+    tone: "#0052ff",
+  },
+  solana: {
+    code: "SOL",
+    chain: "Solana",
+    fee: "~0.00001 SOL",
+    feeNote: "Solana network fee",
+    hint: "فقط USDT/SOL روی شبکه Solana بفرستید. شبکه اشتباه قابل برگشت نیست.",
+    tone: "#9945ff",
   },
 };
 

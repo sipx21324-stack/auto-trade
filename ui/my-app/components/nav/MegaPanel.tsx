@@ -395,7 +395,7 @@ export function MegaPanel({
     const rail = m.quoteMarket ?? "USDT";
     if (quoteMarket === "USDC") return rail === "USDC";
     // USDT tab also shows USD-settlement TradFi (forex / metals)
-    return rail === "USDT" || rail === "USD";
+    return rail === "USDT" || String(rail) === "USD";
   };
 
   const classRows = useMemo(() => {

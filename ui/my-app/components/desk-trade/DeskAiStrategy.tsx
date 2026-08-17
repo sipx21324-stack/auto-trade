@@ -11,7 +11,7 @@ import {
   type AiStrategySpec,
 } from "@/lib/ai-strategy";
 import { useLanguage } from "@/lib/i18n/context";
-import { t } from "@/lib/i18n/register";
+import { t, type Lang } from "@/lib/i18n/register";
 import AiStrategyConfirmModal from "./AiStrategyConfirmModal";
 
 export type StrategyApplyPayload = {
@@ -47,7 +47,7 @@ type Props = {
   mark: number | null;
   accountId: number | null;
   balanceUsdt: number;
-  lang?: string;
+  lang?: Lang;
   onApply: (s: StrategyApplyPayload) => void;
   onSwitchToTrade: () => void;
   onArmed?: (inst: AiStrategyInstance) => void;

@@ -6,6 +6,7 @@ import DeskMarketTrades from "./DeskMarketTrades";
 import DeskMarketMovers from "./DeskMarketMovers";
 import DeskMarketCoinInfo from "./DeskMarketCoinInfo";
 import type { BookLevel, MarketTrade } from "./types";
+import type { Lang } from "@/lib/i18n/register";
 
 export type DeskMarketTab = "book" | "trades" | "movers" | "info";
 
@@ -28,7 +29,7 @@ export default function DeskMarketSidebar({
   /** Live tape from parent stream — avoids empty remount on tab switch. */
   trades?: MarketTrade[];
   onSelectSymbol: (symbol: string) => void;
-  lang?: "fa" | "en" | "ar" | "ru" | string;
+  lang?: Lang;
   labels: {
     orderBook: string;
     trades: string;

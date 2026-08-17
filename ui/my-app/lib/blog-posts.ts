@@ -1,11 +1,34 @@
+import type { Lang } from "@/lib/i18n/register";
+
+export type BlogLocale = "fa" | "en" | "ar" | "ru";
+
 export type BlogPost = {
   slug: string;
   category: "news" | "product" | "market";
   publishedAt: string;
-  title: Record<"fa" | "en" | "ar" | "ru", string>;
-  excerpt: Record<"fa" | "en" | "ar" | "ru", string>;
-  body: Record<"fa" | "en" | "ar" | "ru", string[]>;
+  title: Record<BlogLocale, string>;
+  excerpt: Record<BlogLocale, string>;
+  body: Record<BlogLocale, string[]>;
 };
+
+function blogLocale(lang: Lang): BlogLocale {
+  if (lang === "fa" || lang === "ar" || lang === "ru") return lang;
+  return "en";
+}
+
+export function blogText(
+  field: Record<BlogLocale, string>,
+  lang: Lang,
+): string {
+  return field[blogLocale(lang)];
+}
+
+export function blogParagraphs(
+  field: Record<BlogLocale, string[]>,
+  lang: Lang,
+): string[] {
+  return field[blogLocale(lang)];
+}
 
 export const BLOG_POSTS: BlogPost[] = [
   {

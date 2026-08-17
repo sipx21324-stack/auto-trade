@@ -8,7 +8,7 @@ import {
 } from "react";
 import { Search, Sparkles, Star, X } from "lucide-react";
 import { api } from "@/lib/api-client";
-import { t } from "@/lib/i18n/register";
+import { t, type Lang } from "@/lib/i18n/register";
 import { fmtMarketPct, fmtMarketPrice } from "@/lib/markets";
 import { fmtBookPrice } from "./types";
 
@@ -167,7 +167,7 @@ export default function DeskMarketMovers({
   compact?: boolean;
   /** Show page controls. Defaults to true on the full page (`compact=false`). */
   paginated?: boolean;
-  lang?: "fa" | "en" | "ar" | "ru" | string;
+  lang?: Lang;
 }) {
   const isFa = lang === "fa";
   const showPager = paginated ?? !compact;

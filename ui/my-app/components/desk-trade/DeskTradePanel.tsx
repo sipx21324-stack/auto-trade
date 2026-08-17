@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
+import type { Lang } from "@/lib/i18n/register";
 import DeskAiStrategy, {
   type StrategyApplyPayload,
 } from "./DeskAiStrategy";
@@ -52,7 +53,7 @@ type Props = {
   onOpenSide: (side: "long" | "short") => void;
   futuresSymbol: string;
   mark: number | null;
-  lang?: string;
+  lang?: Lang;
   onStrategyArmed?: () => void;
   fmtQty: (n: number, max?: number) => string;
   fmtPrice: (n: number) => string;
